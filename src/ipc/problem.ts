@@ -1,6 +1,7 @@
 // 問題の読み込み（Rust 側は src-tauri/src/commands.rs の load_problem と src-tauri/src/problem.rs）
 import { invoke } from "@tauri-apps/api/core";
 import type { Language, Target } from "./workspace";
+import type { AddedCase } from "../panels/addCase";
 
 export type ProblemId = { contest: string; task: string };
 
@@ -62,6 +63,12 @@ export type SavedSamples = {
 // サンプルを、実行の対象のテストケースのフォルダ（D-106）に書く。すでにあるファイルは上書きしない
 export function saveSamples(target: Target, id: ProblemId): Promise<SavedSamples> {
   return invoke<SavedSamples>("save_samples", { target, ...id });
+}
+
+// 「テストケースを足す」（Phase 25 作業 1。D-243）：貼り付けた入力と期待出力を、実行の対象のテストケースのフォルダに
+// sample-N.in・sample-N.out として足す。上書きしない。期待出力が空なら .out は作らない
+export function addTestCase(target: Target, input: string, expected: string): Promise<AddedCase> {
+  return invoke<AddedCase>("add_test_case", { target, input, expected });
 }
 
 // 問題文から作った input! の中身（Phase 15。D-194。Rust 側は src-tauri/src/input_gen.rs）。

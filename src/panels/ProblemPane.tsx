@@ -12,8 +12,8 @@ import {
   saveSamples,
   type ProblemId,
   type ProblemView,
-  type SavedSamples,
 } from "../ipc/problem";
+import { describeSaved } from "./savedNotice";
 import { createProblemPackage, describePackage, mainFile } from "../ipc/scaffold";
 import type { Target } from "../ipc/workspace";
 import { PROBLEM_BUTTONS, type ProblemSettings } from "../ipc/state";
@@ -122,24 +122,6 @@ function Statement({ html }: { html: string }) {
   }, [html]);
   // html は Rust 側で無害化してある（D-113・D-118）
   return <div ref={ref} className="problem-statement" dangerouslySetInnerHTML={{ __html: html }} />;
-}
-
-// 保存の結果を 1 行で説明する
-function describeSaved(saved: SavedSamples): string {
-  const folder = saved.folder || "（パッケージの直下）";
-  const parts = [`${folder} に ${saved.written.length} 件書きました`];
-  if (saved.unchanged.length > 0) {
-    parts.push(`${saved.unchanged.length} 件は同じ内容なのでそのままです`);
-  }
-  if (saved.skipped.length > 0) {
-    parts.push(`${saved.skipped.join("、")} は内容が違うので上書きしていません`);
-  }
-  if (saved.leftover.length > 0) {
-    parts.push(
-      `問題のサンプルより多い ${saved.leftover.join("、")} が残っています（消していません。要らなければ消してください）`,
-    );
-  }
-  return parts.join("。");
 }
 
 // 作った input! を、そのまま貼れる形にする（テストケースが複数なら main() と solve() の 2 つ。D-195）

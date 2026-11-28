@@ -5,6 +5,7 @@ import { copyText } from "./copyText";
 import { splitLocations, type Location } from "./logLinks";
 import HistoryView from "./HistoryView";
 import TestResults, { type TestState } from "./TestResults";
+import AddCaseForm from "./AddCaseForm";
 import DebugConsole from "./DebugConsole";
 import type { ConsoleEntry } from "./debugView";
 import type { HistoryEntry } from "../ipc/history";
@@ -50,6 +51,9 @@ type Props = {
   // 「出力を期待出力として保存」（Phase 4a 作業 3）と、その結果の知らせ
   onSaveExpected: (result: CaseResult) => void;
   testNotice: string | null;
+  // 「テストケースを足す」（Phase 25 作業 1。D-243）。addCaseBlocked は「足す」を押せない理由（実行の状態・信頼・実行の対象）
+  addCaseBlocked: string | null;
+  onAddCase: (input: string, expected: string) => Promise<{ ok: boolean; message: string }>;
   // 実行履歴（Phase 4a 作業 4）。null なら作業領域を開いていない
   history: HistoryEntry[] | null;
   onClearHistory: () => void;
@@ -206,6 +210,8 @@ function BottomPanel({
   onEvaluate,
   onSaveExpected,
   testNotice,
+  addCaseBlocked,
+  onAddCase,
   history,
   onClearHistory,
   onOpenSubmission,
@@ -319,15 +325,23 @@ function BottomPanel({
           <DebugConsole entries={consoleEntries} inputBlocked={consoleBlocked} onEvaluate={onEvaluate} />
         ) : selected === "errors" && diagnostics ? (
           <DiagnosticsView diagnostics={diagnostics} onOpen={onOpenLocation} />
-        ) : selected === "results" && testState ? (
-          <TestResults
-            state={testState}
-            blocked={caseRunBlocked}
-            onRunCases={onRunCases}
-            onDebugCase={onDebugCase}
-            onSaveExpected={onSaveExpected}
-            notice={testNotice}
-          />
+        ) : selected === "results" ? (
+          <>
+            {/* テストをまだ実行していなくても使える（Phase 25 作業 1。D-243） */}
+            <AddCaseForm blocked={addCaseBlocked} onAdd={onAddCase} />
+            {testState ? (
+              <TestResults
+                state={testState}
+                blocked={caseRunBlocked}
+                onRunCases={onRunCases}
+                onDebugCase={onDebugCase}
+                onSaveExpected={onSaveExpected}
+                notice={testNotice}
+              />
+            ) : (
+              <div className="panel-empty">まだ実行していません</div>
+            )}
+          </>
         ) : (
           <div className="panel-empty">まだ実行していません</div>
         )}
