@@ -62,6 +62,11 @@ impl ProblemId {
             self.contest, self.task
         )
     }
+
+    // その問題の解説の一覧のページ（Phase 25 作業 2。D-244）
+    pub fn editorial_url(&self) -> String {
+        format!("{}/editorial?lang=ja", self.url())
+    }
 }
 
 // 読み取った問題
@@ -464,6 +469,106 @@ pub fn save_samples(folder: &Path, samples: &[Sample]) -> Result<SavedSamples, S
     Ok(saved)
 }
 
+// 貼り付けて足すテストケースの、1 つの欄の大きさの上限（改行を直す前の UTF-8 のバイト数。Phase 25 作業 1。D-243）
+pub const CASE_TEXT_LIMIT: usize = 4 * 1024 * 1024;
+
+// テストケースを足した結果（D-243）
+#[derive(Debug, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AddedCase {
+    // 足したケースの名前（sample-N）
+    pub name: String,
+    // 期待出力（.out）を作ったか。期待出力が空なら作らない（目視確認のケース）
+    pub has_expected: bool,
+}
+
+// 貼り付けた入力と期待出力を、フォルダに sample-N.in・sample-N.out として足す（D-243）。
+// N は、フォルダの sample-N.in・sample-N.out のいちばん大きい番号の次（間は詰めない。random-N などは数えない）。
+// フォルダがなければ作る。入力は空にできない。期待出力が空なら .out は作らない（目視確認のケース）。
+// 1 つの欄は、改行を直す前のバイト数で CASE_TEXT_LIMIT まで。すでにあるファイルは上書きしない。足しただけでは実行しない
+pub fn add_case(folder: &Path, input: &str, expected: &str) -> Result<AddedCase, String> {
+    if input.is_empty() {
+        return Err("入力が空です。入力を貼り付けてください".to_string());
+    }
+    for (label, text) in [("入力", input), ("期待出力", expected)] {
+        if text.len() > CASE_TEXT_LIMIT {
+            return Err(format!("{label}が 4 MiB（4,194,304 バイト）を超えています"));
+        }
+    }
+    std::fs::create_dir_all(folder)
+        .map_err(|_| "テストケースのフォルダを作れません".to_string())?;
+    let name = format!("sample-{}", next_sample_number(folder)?);
+    let input_path = folder.join(format!("{name}.in"));
+    write_new_case_file(&input_path, &case_text(input))?;
+    let has_expected = !expected.is_empty();
+    if has_expected
+        && let Err(error) =
+            write_new_case_file(&folder.join(format!("{name}.out")), &case_text(expected))
+    {
+        // 期待出力を書けなければ、いま書いた入力も残さない（半分だけのケースを残さないため）
+        let _ = std::fs::remove_file(&input_path);
+        return Err(error);
+    }
+    Ok(AddedCase { name, has_expected })
+}
+
+// 貼り付けた文を、ファイルに書く形にする。\r\n だけを \n にし（\r だけのものは残す。決めたこと F3 の 2）、
+// 最後に改行がなければ 1 つ足す。OS に依らない（compare::crlf_to_lf は Windows だけなので使わない）
+fn case_text(text: &str) -> String {
+    let mut text = text.replace("\r\n", "\n");
+    if !text.ends_with('\n') {
+        text.push('\n');
+    }
+    text
+}
+
+// 次に足す sample-N の N（.in と .out の両方を数える。決めたこと F3 の 1）
+fn next_sample_number(folder: &Path) -> Result<usize, String> {
+    let largest = std::fs::read_dir(folder)
+        .map(|entries| {
+            entries
+                .flatten()
+                .filter_map(|entry| {
+                    let name = entry.file_name().to_string_lossy().into_owned();
+                    let stem = name
+                        .strip_suffix(".in")
+                        .or_else(|| name.strip_suffix(".out"))?;
+                    let digits = stem.strip_prefix("sample-")?;
+                    if digits.is_empty() || !digits.bytes().all(|b| b.is_ascii_digit()) {
+                        return None;
+                    }
+                    digits.parse::<usize>().ok()
+                })
+                .max()
+                .unwrap_or(0)
+        })
+        .unwrap_or(0);
+    largest
+        .checked_add(1)
+        .ok_or_else(|| "足すケースの番号を決められません".to_string())
+}
+
+// 新しいファイルとして書く。「なければ作る」を 1 回の操作で行い、すでにあれば書かない（上書きしない）
+fn write_new_case_file(path: &Path, content: &str) -> Result<(), String> {
+    let name = path
+        .file_name()
+        .map(|name| name.to_string_lossy().into_owned())
+        .unwrap_or_default();
+    let mut file = std::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(path)
+        .map_err(|error| {
+            if error.kind() == std::io::ErrorKind::AlreadyExists {
+                format!("{name} がすでにあるので書きません（上書きしません）")
+            } else {
+                format!("{name} を書けません")
+            }
+        })?;
+    std::io::Write::write_all(&mut file, content.as_bytes())
+        .map_err(|_| format!("{name} を書けません"))
+}
+
 // コンテストの問題の一覧の 1 行（選択欄に出す。D-117）
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct TaskEntry {
@@ -567,6 +672,12 @@ pub fn load_task_list(
 // URL は ID を確かめてから IDE が組み立てたもの
 pub fn open_in_browser(id: &ProblemId) -> Result<(), String> {
     crate::open::url(&id.url())
+}
+
+// その問題の解説の一覧を既定のブラウザで開く（Phase 25 作業 2。D-244）。IDE は解説を読まない。
+// URL は ID を確かめてから IDE が組み立てたもの（画面からは受け取らない）
+pub fn open_editorial(id: &ProblemId) -> Result<(), String> {
+    crate::open::url(&id.editorial_url())
 }
 
 // パッケージごとに選んだ問題（D-117）。アプリのフォルダの problem-choices.json。
@@ -1017,6 +1128,189 @@ mod tests {
             vec!["sample-3.in".to_string(), "sample-10.out".to_string()]
         );
         assert!(folder.join("sample-3.in").exists());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn builds_the_editorial_url_from_the_problem_id() {
+        // AC25-09：解説の URL は、確かめた ID から IDE が組み立てる（画面から受け取らない。決めたこと F3 の 7）
+        let id = ProblemId::new("abc100", "abc100_a").unwrap();
+        assert_eq!(
+            id.editorial_url(),
+            "https://atcoder.jp/contests/abc100/tasks/abc100_a/editorial?lang=ja"
+        );
+        // 問題文のページの「解説」のリンク（/contests/abc100/tasks/abc100_a/editorial）と同じ場所
+        assert!(
+            id.editorial_url()
+                .starts_with(&format!("{}/editorial", id.url()))
+        );
+    }
+
+    // テストケースを足すテストの作業用のフォルダ（名前ごとに分け、前の残りは消してから使う）
+    fn case_dir(name: &str) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!(
+            "atcoder-studio-addcase-{name}-{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        dir
+    }
+
+    fn read(path: &Path) -> Vec<u8> {
+        std::fs::read(path).unwrap()
+    }
+
+    // フォルダの中の sample- のファイルの名前（並べたもの）
+    fn sample_files(folder: &Path) -> Vec<String> {
+        let mut names: Vec<String> = std::fs::read_dir(folder)
+            .map(|entries| {
+                entries
+                    .flatten()
+                    .map(|entry| entry.file_name().to_string_lossy().into_owned())
+                    .filter(|name| name.starts_with("sample-"))
+                    .collect()
+            })
+            .unwrap_or_default();
+        names.sort();
+        names
+    }
+
+    #[test]
+    fn adds_a_case_after_the_largest_sample_number() {
+        // AC25-01・AC25-09：sample-1〜3 があれば sample-4。random-N・形の違う名前・input.txt は数えない
+        let dir = case_dir("next");
+        let folder = dir.join("test");
+        std::fs::create_dir_all(&folder).unwrap();
+        for n in 1..=3 {
+            std::fs::write(folder.join(format!("sample-{n}.in")), "1\n").unwrap();
+            std::fs::write(folder.join(format!("sample-{n}.out")), "2\n").unwrap();
+        }
+        for other in [
+            "random-9.in",
+            "random-9.out",
+            "sample-x.in",
+            "sample-.in",
+            "sample-+7.in",
+            "sample-8.txt",
+            "input.txt",
+        ] {
+            std::fs::write(folder.join(other), "0\n").unwrap();
+        }
+        let added = add_case(&folder, "5 6", "11").unwrap();
+        assert_eq!(
+            added,
+            AddedCase {
+                name: "sample-4".to_string(),
+                has_expected: true,
+            }
+        );
+        // 最後に改行が 1 つ
+        assert_eq!(read(&folder.join("sample-4.in")), b"5 6\n");
+        assert_eq!(read(&folder.join("sample-4.out")), b"11\n");
+        // 間は詰めない。.out だけ残っている番号も数える（決めたこと F3 の 1）
+        std::fs::remove_file(folder.join("sample-2.in")).unwrap();
+        std::fs::remove_file(folder.join("sample-2.out")).unwrap();
+        std::fs::write(folder.join("sample-7.out"), "orphan\n").unwrap();
+        let added = add_case(&folder, "1\n", "2\n").unwrap();
+        assert_eq!(added.name, "sample-8");
+        assert_eq!(read(&folder.join("sample-7.out")), b"orphan\n");
+        assert!(!folder.join("sample-2.in").exists());
+        assert!(!folder.join("sample-7.in").exists());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn creates_the_folder_and_starts_from_sample_1() {
+        // AC25-04：フォルダがなければ作って sample-1。random-N だけのフォルダも sample-1 から
+        let dir = case_dir("first");
+        let folder = dir.join("test");
+        let added = add_case(&folder, "3\n", "9\n").unwrap();
+        assert_eq!(added.name, "sample-1");
+        assert_eq!(read(&folder.join("sample-1.in")), b"3\n");
+        assert_eq!(read(&folder.join("sample-1.out")), b"9\n");
+        let other = dir.join("other");
+        std::fs::create_dir_all(&other).unwrap();
+        std::fs::write(other.join("random-5.in"), "5\n").unwrap();
+        assert_eq!(add_case(&other, "1", "").unwrap().name, "sample-1");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn turns_crlf_into_lf_and_ends_with_one_newline() {
+        // AC25-03・AC25-09：\r\n だけを \n にし、\r だけのものは残す。最後に改行がなければ 1 つ足し、あれば足さない
+        let dir = case_dir("newline");
+        let folder = dir.join("test");
+        add_case(&folder, "1 2\r\n3 4\r\n", "a\rb").unwrap();
+        assert_eq!(read(&folder.join("sample-1.in")), b"1 2\n3 4\n");
+        assert_eq!(read(&folder.join("sample-1.out")), b"a\rb\n");
+        add_case(&folder, "x\n\n", "\r\n").unwrap();
+        assert_eq!(read(&folder.join("sample-2.in")), b"x\n\n");
+        assert_eq!(read(&folder.join("sample-2.out")), b"\n");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn leaves_out_the_expected_file_when_it_is_empty() {
+        // AC25-02・AC25-09：期待出力が空なら .in だけ（目視確認のケース）
+        let dir = case_dir("visual");
+        let folder = dir.join("test");
+        let added = add_case(&folder, "7\n", "").unwrap();
+        assert_eq!(
+            added,
+            AddedCase {
+                name: "sample-1".to_string(),
+                has_expected: false,
+            }
+        );
+        assert_eq!(sample_files(&folder), vec!["sample-1.in".to_string()]);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn refuses_an_empty_input() {
+        let dir = case_dir("empty");
+        let folder = dir.join("test");
+        let error = add_case(&folder, "", "1\n").unwrap_err();
+        assert!(error.contains("入力"), "{error}");
+        assert!(sample_files(&folder).is_empty());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn refuses_text_over_the_limit_before_fixing_newlines() {
+        // 1 つの欄は、改行を直す前のバイト数で 4 MiB まで（決めたこと F3 の 3）
+        let dir = case_dir("limit");
+        let folder = dir.join("test");
+        let full = "a".repeat(CASE_TEXT_LIMIT);
+        let over = "a".repeat(CASE_TEXT_LIMIT + 1);
+        let error = add_case(&folder, &over, "").unwrap_err();
+        assert!(error.contains("4,194,304"), "{error}");
+        assert!(add_case(&folder, "1\n", &over).is_err());
+        // \r\n を \n にすると上限より小さくなる文でも、直す前に上限を超えていれば断る
+        let crlf = "\r\n".repeat(CASE_TEXT_LIMIT / 2 + 1);
+        assert!(add_case(&folder, &crlf, "").is_err());
+        assert!(sample_files(&folder).is_empty());
+        // ちょうど上限なら足せる（最後に改行を足すので、ファイルは 1 バイト大きい）
+        assert_eq!(add_case(&folder, &full, &full).unwrap().name, "sample-1");
+        assert_eq!(
+            std::fs::metadata(folder.join("sample-1.in")).unwrap().len(),
+            CASE_TEXT_LIMIT as u64 + 1
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn never_overwrites_an_existing_file() {
+        // AC25-09：作る名前のファイルがすでにあれば書かない（確かめてから書くまでの間に作られた場合）
+        let dir = case_dir("overwrite");
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("sample-1.in");
+        std::fs::write(&path, "mine\n").unwrap();
+        let error = write_new_case_file(&path, "other\n").unwrap_err();
+        assert!(error.contains("sample-1.in"), "{error}");
+        assert_eq!(read(&path), b"mine\n");
+        write_new_case_file(&dir.join("sample-2.in"), "new\n").unwrap();
+        assert_eq!(read(&dir.join("sample-2.in")), b"new\n");
         let _ = std::fs::remove_dir_all(&dir);
     }
 

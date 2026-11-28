@@ -1625,6 +1625,41 @@ button.breadcrumb:focus-visible {
   color: var(--fg-secondary);
 }
 
+/* 「テストケースを足す」（Phase 25 作業 1。D-243） */
+.add-case {
+  margin-bottom: 4px;
+}
+
+.add-case .test-actions:first-child {
+  margin-top: 0;
+}
+
+.add-case-form {
+  padding: 6px 12px 4px;
+}
+
+.add-case-field {
+  display: flex;
+  flex-direction: column;
+}
+
+.add-case-text {
+  margin-top: 2px;
+  padding: 4px 6px;
+  border: 1px solid var(--border);
+  border-radius: 4px;
+  background: var(--bg-tab-active);
+  color: var(--fg-strong);
+  font-family: var(--font-code);
+  font-size: var(--font-size-code);
+  resize: vertical;
+}
+
+.add-case-text:focus {
+  outline: none;
+  border-color: var(--accent-focus);
+}
+
 .case-text {
   margin: 2px 0 0;
   font-family: var(--font-code);

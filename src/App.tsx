@@ -76,11 +76,13 @@ import BottomPanel, { type PanelTab } from "./panels/BottomPanel";
 import ProblemPane from "./panels/ProblemPane";
 import ProblemSelector from "./panels/ProblemSelector";
 import {
+  addTestCase,
   problemChoice,
   packageProblem,
   setProblemChoice,
   type ProblemId,
 } from "./ipc/problem";
+import { describeAdded } from "./panels/addCase";
 import { appendLog, describeFinish, type LogEntry } from "./panels/runLog";
 import { mergeCase, summarizeCases, summarizeInteractive } from "./panels/testCases";
 import { isReadOnlyKey } from "./editor/readOnlyKey";
@@ -951,6 +953,20 @@ function App() {
     }
   }
 
+  // 「テストケースを足す」（Phase 25 作業 1。D-243）：今の実行の対象のテストケースのフォルダに足す。足しただけでは実行しない
+  async function handleAddCase(input: string, expected: string): Promise<{ ok: boolean; message: string }> {
+    if (!target) {
+      return { ok: false, message: "実行の対象のファイルがありません" };
+    }
+    try {
+      const added = await addTestCase(target, input, expected);
+      setTreeRefreshKey((key) => key + 1);
+      return { ok: true, message: describeAdded(added) };
+    } catch (e) {
+      return { ok: false, message: `テストケースを足せません：${String(e)}` };
+    }
+  }
+
   // 信頼し直す（確認の画面は Rust 側。D-172）
   async function handleTrust() {
     try {
@@ -1798,6 +1814,8 @@ function App() {
             onEvaluate={(expression) => void handleEvaluate(expression)}
             onSaveExpected={(result) => void handleSaveExpected(result)}
             testNotice={testNotice}
+            addCaseBlocked={caseRunBlock(runState, target !== null, trusted)}
+            onAddCase={handleAddCase}
             history={workspaceName === null ? null : history}
             onClearHistory={() => void handleClearHistory()}
             onOpenSubmission={handleOpenSubmission}

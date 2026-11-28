@@ -183,12 +183,14 @@ pub struct ProblemSettings {
     pub language: Language,
 }
 
-// 見出しの行に出せるボタンの名前（input! を作る・サンプルを保存・再取得・公式ページ・この問題を作る）
-pub const PROBLEM_BUTTONS: [&str; 5] = [
+// 見出しの行に出せるボタンの名前（input! を作る・サンプルを保存・再取得・公式ページ・解説・この問題を作る）。
+// 解説（editorial）は Phase 25 作業 2（D-244）。画面の src/ipc/state.ts の PROBLEM_BUTTONS と同じ並び（tests/problemButtons.test.ts）
+pub const PROBLEM_BUTTONS: [&str; 6] = [
     "makeInput",
     "saveSamples",
     "refresh",
     "openPage",
+    "editorial",
     "createProblem",
 ];
 
@@ -1699,6 +1701,42 @@ mod tests {
             r"C:\x\basedpyright-langserver.exe"
         );
         assert_eq!(value["python"]["interpreter"], "pypy");
+    }
+
+    #[test]
+    fn reads_the_editorial_button() {
+        // Phase 25 作業 2（D-244）：「解説」（editorial）は「公式ページ」の次。既定では見出しに並べない（「…」の一覧に入る）
+        let at = |name: &str| PROBLEM_BUTTONS.iter().position(|b| *b == name);
+        assert_eq!(
+            at("editorial"),
+            at("openPage").map(|index| index + 1),
+            "{PROBLEM_BUTTONS:?}"
+        );
+        assert!(
+            !ProblemSettings::default()
+                .buttons
+                .contains(&"editorial".to_string())
+        );
+        // AC25-08：設定の「問題文」で見出しに並べたものを読める（知らない名前としては知らせない）
+        let dir = TempDir::new("problem-editorial");
+        ensure_dir(&dir.0).unwrap();
+        fs::write(
+            dir.0.join(SETTINGS_FILE),
+            r#"{"version": 1, "problem": {"buttons": ["makeInput", "editorial"]}}"#,
+        )
+        .unwrap();
+        let Ok(Loaded::Ok(loaded)) = load_settings(&dir.0) else {
+            panic!("読めるはず");
+        };
+        assert_eq!(
+            loaded.problem.buttons,
+            vec!["makeInput".to_string(), "editorial".to_string()]
+        );
+        assert!(
+            loaded.appearance_problems.is_empty(),
+            "{:?}",
+            loaded.appearance_problems
+        );
     }
 
     #[test]

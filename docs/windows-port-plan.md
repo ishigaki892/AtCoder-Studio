@@ -3373,6 +3373,36 @@ T4
   利用者は、input.txt のタブを開いた記憶はない。原因は未確認。そのあと Python を「7」にし直し、起動の直前と画面の後で、2 つのハッシュと書いた時刻が変わらないことを確かめた
 - macOS：画面は未確認。件 1・5・6・8・10 で、macOS でも文と見た目が変わる見込み。ビルド・clippy・テスト・npm test は、push のあと CI の macos-latest で確かめる
 
+### デバッグの画面の小さな直しの push と merge（2026-11-28。windows-phase25-testcase-editorial の T1 で書いた）
+
+- push の前に、利用者が自分の窓で秘密の値の照らし合わせをした（範囲 origin/main..HEAD の 5 つ。-S と -i -F --grep）。決めた語（AtCoder のユーザー名・パスワード・ユーザーのフォルダの名前・利用者のメールアドレス）は、
+  どれも中身・メッセージとも 0。Cookie の値は語で探さず、代わりに helper が 5 つのコミットで足した 601 行を見た（cookie・revel・session= は T1 の説明の 2 行だけ。英数の混ざった 24 文字以上の語は 0）。
+  io.github. は中身で 7930c0d が 1 つ（T1 で書いた照らし合わせの説明の行で、識別子ではない）、メッセージは 0。
+  やり方の確かめの語 REVEL_SESSION は、範囲の中で中身 1（7930c0d）・メッセージ 0、全体で中身 18・メッセージ 7。debug_end_note は中身 bf76a37・494bd27、メッセージ 494bd27
+- windows-debug-ui-fixes を origin へ push した（新しいブランチ。upstream を設定した）。送ったのは 7930c0d・e0008a3・494bd27・21f23c7・bf76a37 の 5 つ。終了コード 0、push のあとの status は 0 行
+- push の CI run #66 は、macOS・Windows とも success（利用者がブラウザで見た）。共通のコード（件 1・5・6・8・9・10）で、macOS のビルド・clippy・テスト・npm test が通ることを確かめた
+
+| OS | lib | 時間 | npm test |
+| --- | --- | --- | --- |
+| macOS | 312 通過・0 失敗・0 無視・1 filtered out | 37.92 秒 | 32 通過・0 失敗（735.1 ms） |
+| Windows | 426 通過・0 失敗・8 無視・1 filtered out | 68.22 秒 | 32 通過・0 失敗（446.4 ms） |
+
+- PR #15（base は利用者のリポジトリの main、compare は windows-debug-ui-fixes）。元の開発者のリポジトリには出していない
+- merge は 92aacbf（Create a merge commit。ブランチは消していない）。親は 76219f1 と bf76a37、tree は bf76a37 と同じ（fb4de434612c8348aca14f3503d02336c7b51388）。
+  手元の main は、git fetch origin（76219f1..92aacbf）のあと、親と tree を確かめ、git switch main と git merge --ff-only origin/main で 92aacbf に合わせた（14 ファイル、601 行足し・56 行消し）。main は origin/main と同じで、status は 0 行
+- merge のあとの main の CI run #68 は、macOS・Windows とも success（利用者がブラウザで見た）
+
+| OS | lib | 時間 | npm test |
+| --- | --- | --- | --- |
+| macOS | 312 通過・0 失敗・0 無視・1 filtered out | 47.66 秒 | 32 通過・0 失敗（736.8 ms） |
+| Windows | 426 通過・0 失敗・8 無視・1 filtered out | 68.73 秒 | 32 通過・0 失敗（664.7 ms） |
+
+- run #66・#68 の Annotations は、Node.js 20 の非推奨と、macOS の runner の混雑の notice だけ
+- デスクトップの exe は、76219f1 から作った EBF17207…（10,186,752 バイト）を、画面で確かめた release の exe 48542287…4FBE（21f23c7 から作ったもの。10,187,776 バイト。
+  92aacbf とはコードが同じで、違いは docs だけ）に入れ替えた。入れ替えた前の exe の控えは取っていない（76219f1 から作り直せるため）。前からの古い exe の控え（685672F5…）は残している
+- この会話の作業用の場所は、121 ファイル・880,243 バイト・フォルダ 0・リンク（reparse point）0 であることを確かめてから、利用者の許可のあと Remove-Item -LiteralPath で消した
+- これからの機能（元の版の Phase 21 以降）の計画と決めたことは、docs/windows-features-plan.md に書く（9.1 の追加 55）
+
 ---
 
 ## 8. 新しい依存の候補
@@ -3485,6 +3515,7 @@ T4
 | 追加 52（2026-11-25） | 段階 6 の Rust を、origin/main（0d0e7d4）から作った windows-stage6-rust で行う。アダプターは LLVM の公式版の lldb-dap（A。23.1.6 で確かめた）。A が足りなければ D（GNU のターゲット＋gdb）を改めて聞く。試しのための lldb は、公式のインストーラー（.msi）を動かさずに 7-Zip で %LOCALAPPDATA%\Programs\llvm-lldb-23.1.6 に取り出した（PATH には入れない）。lldb-dap の探し方は PATH → %ProgramFiles%\LLVM\bin（試しの場所は探さない。ないときは LLVM の公式版を入れる案内）。Python は python::find_interpreter の CPython のフォルダを lldb-dap の子の PATH の先頭にだけ足し、python3.dll がなければ案内。家の .lldbinit は `$__lldb_sourceInitFile: false` と `--no-lldbinit` の両方で読まない。黒い窓は lldb-dap の子の LLDB_LAUNCH_INFERIORS_WITHOUT_CONSOLE=true で隠す。rust_panic は setFunctionBreakpoints の前後だけ skip-prologue false。一時停止（exception・interrupt）は pause にし、作業領域のフレームがあるスレッド（なければ main）を選ぶ。lldb-server の決まった 4 つの文は捨て、launch の答えのあとの console のうち決まった文でないものは stdout として画面に送る（Windows の lldb-dap のときだけ。launch の答えの前の console を捨てる条件は今のまま）。K1 と symstore は usage.md に書くだけ。この機械で画面の確かめのときに lldb-dap をどう見つけさせるかは未決。試しのファイルと置いた目印は PR の終わりにまとめて相談する（どれも helper の勧めで利用者が決めた）。計画は「段階 6 の Rust（lldb-dap）の計画」の節 | 段階 6 |
 | 追加 53（2026-11-26〜27） | 段階 6 の Rust の画面の確かめと T4 で決めたこと。画面の確かめは、作業する側の PowerShell から、起動のときだけ PATH の先頭に試しの bin を足して exe を起動する形（C）で行う（場面 A〔lldb-dap がない〕だけ PATH を足さない）。普段使いでの lldb-dap の見つけさせ方（A 公式のインストーラー／B 利用者の PATH）は PR のあとに利用者が決める。見込みと違った件は、アプリを閉じてから、読むだけの確かめ（1-A）・上限つきの --version（3-A）・一時的なテスト（1-B・1-C。控えから戻し、コミットしない）で調べた。T4 で直すのは W24（表示スクリプトの Traceback を console のまま。1 つの知らせでも分かれて届いても扱える、状態を持つ形）と W25（--version の版の行）の 2 つで、T5 で記録する（前の「T4 は記録」を T5 に読み替えた）。「macOS / Unix の経路は cfg を付ける・場所を移す以外は変えない」の例外として、共通の Shared に send_output を足した（output の後ろ半分の行をそのまま移した。ロックも output で取ったものを渡す）。これに伴い output の `let mut state` の mut を外し（macOS で unused_mut になるため）、Windows の lldb-dap の段で受け取り直した。output の上の説明の 1 行も直した。macOS の動きは変わらない見込みで、CI の macos-latest で確かめる（macOS の画面は未確認）。変数の値が見えない件（件 8。App.css）は、この PR では直さず、件 1・5・6 と一緒に共通の画面の小さな PR で直す（この PR は Windows だけの直しのまま）。案内の文が 2 回出る件（件 9）は記録だけで、あとの画面の小さな PR の候補。同じ名前の変数・「q @ 0x…」は気がかりに書くだけ（どれも helper の勧めで利用者が決めた）。結果は「段階 6 の Rust（lldb-dap）の結果」の節 | 段階 6 |
 | 追加 54（2026-11-27） | 段階 6 の Rust の PR のあと。普段使いの lldb-dap は A（公式の .msi で %ProgramFiles%\LLVM に入れる。PATH には足さない）にし、デスクトップの exe は main から作り直して入れ替えた（前の exe の控えは %USERPROFILE%\Documents\acd_old_exe）。試しの lldb・tar.xz・.msi・作業用の場所は消し、試しの作業領域 3 つと %LOCALAPPDATA%\lldb は残した。次に、デバッグの画面の小さな直し（件 1・5・6・8・9 と、場面 I で見た件 10）を、origin/main（76219f1）から作った windows-debug-ui-fixes（--no-track）と PR で行う。件 2・4・7 は、このあとの別の PR。「macOS / Unix の経路は cfg を付ける・場所を移す以外は変えない」の例外として、共通の画面の TypeScript（debugView.ts・DebugPanel.tsx・useDebug.ts・App.tsx・runLog.ts）・CSS（App.css）と、OS に依らない debug.rs の行（DebugEvent::Exited と Finish::Debugged の label、debug_target の info）を変える。macOS でも、件 1 の文・件 8 の変数の欄の見た目・件 9 と件 10 の実行ログの行が変わる（macOS の画面は未確認。CI の macos-latest で確かめる）。件 6 は案 a（run::exit_code_text の label。文の決まりは実行・テストと同じ）、件 8 は形を見るテストと画面の両方、件 10 は止めていないときの info だけやめる、件 9 は画面で確かめずテストだけ（どれも helper の勧めで利用者が決めた）。計画は「デバッグの画面の小さな直し（件 1・5・6・8・9・10）の計画」の節。結果は「デバッグの画面の小さな直し（件 1・5・6・8・9・10）の結果」の節 | 段階 6 のあとの直し |
+| 追加 55（2026-11-28） | 移植（段階 1〜6）は終わり、これからは元の版の機能を参考に、Windows で使える機能を足していく。その計画・元の版との対応表・決めたことは、新しい docs/windows-features-plan.md に書く（この計画書の 9.1 には書かない）。最初は元の版の Phase 25（テストケースの追加と解説）で、Phase 21〜24 を飛ばす例外も windows-features-plan.md に書く | 機能の追加 |
 
 ---
 

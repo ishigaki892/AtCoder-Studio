@@ -1369,6 +1369,12 @@ pub fn open_problem_page(contest: String, task: String) -> Result<(), String> {
     problem::open_in_browser(&ProblemId::new(&contest, &task)?)
 }
 
+// その問題の解説の一覧を既定のブラウザで開く（Phase 25 作業 2。D-244）。画面から受け取るのは ID だけ
+#[tauri::command]
+pub fn open_editorial_page(contest: String, task: String) -> Result<(), String> {
+    problem::open_editorial(&ProblemId::new(&contest, &task)?)
+}
+
 // サンプルを、パッケージのテストケースのフォルダ（D-106）に書く（D-112。利用者が「サンプルを保存」を押したとき）。
 // フォルダは test/<バイナリ名>/ があればそれ、なければバイナリが 1 つなら test/、複数なら test/<バイナリ名>/ を作る。
 // 戻り値の folder は、パッケージのディレクトリからの相対パス。
@@ -1394,51 +1400,91 @@ pub async fn save_samples(
     let dir = package_dir(&root, &target)?;
     let app_dir = app_dir(&app)?;
     tauri::async_runtime::spawn_blocking(move || {
-        // バイナリの一覧（テストのフォルダを決めるのに使う）。C++ は main だけ（D-204）
-        let bins = match target.language {
-            Language::Rust => {
-                let cargo =
-                    toolchain::find_cargo().ok_or_else(|| "cargo が見つかりません".to_string())?;
-                toolchain::bin_names(&toolchain::metadata_json(&cargo, &dir)?, &dir)?
-            }
-            Language::Cpp => vec![cpp::BIN.to_string()],
-            Language::Python => vec![crate::python::BIN.to_string()],
-        };
-        if !bins.contains(&target.bin) {
-            return Err(format!("バイナリ「{}」が見つかりません", target.bin));
-        }
-        let folder = toolchain::test_dir(&dir, &bins, &target.bin)
-            .dir
-            .unwrap_or_else(|| {
-                if bins.len() == 1 {
-                    dir.join("test")
-                } else {
-                    dir.join("test").join(&target.bin)
-                }
-            });
-        // テストケースのフォルダ（と test/）が、リンクで作業領域の外を指していないことを確かめる
-        for path in [dir.join("test"), folder.clone()] {
-            if path.exists()
-                && !path
-                    .canonicalize()
-                    .is_ok_and(|real| real.starts_with(&root))
-            {
-                return Err("テストケースのフォルダが作業領域の外にあります".to_string());
-            }
-        }
+        let folder = test_case_folder(&root, &dir, &target)?;
         let problem = problem::load_problem(&app_dir, &id, false)?;
         let saved = problem::save_samples(&folder, &problem.samples)?;
-        let relative = folder
-            .strip_prefix(&dir)
-            .map(|path| path.to_string_lossy().into_owned())
-            .unwrap_or_default();
         Ok(SavedSamplesView {
-            folder: relative,
+            folder: relative_folder(&dir, &folder),
             saved,
         })
     })
     .await
     .map_err(|_| "サンプルを保存できません".to_string())?
+}
+
+// 実行の対象のテストケースのフォルダ（「サンプルを保存」と「テストケースを足す」で同じ決め方。D-106・D-112・D-243）。
+// test/<バイナリ名>/ があればそれ、なければバイナリが 1 つなら test/、複数なら test/<バイナリ名>/（まだ作らない）。
+// Rust では cargo metadata を動かすので、信頼した作業領域の root でだけ呼ぶ（D-128）。
+// save_samples の中にあった行を、Phase 25 作業 1 でそのまま移した
+fn test_case_folder(root: &Path, dir: &Path, target: &Target) -> Result<PathBuf, String> {
+    // バイナリの一覧（テストのフォルダを決めるのに使う）。C++ は main だけ（D-204）
+    let bins = match target.language {
+        Language::Rust => {
+            let cargo =
+                toolchain::find_cargo().ok_or_else(|| "cargo が見つかりません".to_string())?;
+            toolchain::bin_names(&toolchain::metadata_json(&cargo, dir)?, dir)?
+        }
+        Language::Cpp => vec![cpp::BIN.to_string()],
+        Language::Python => vec![crate::python::BIN.to_string()],
+    };
+    if !bins.contains(&target.bin) {
+        return Err(format!("バイナリ「{}」が見つかりません", target.bin));
+    }
+    let folder = toolchain::test_dir(dir, &bins, &target.bin)
+        .dir
+        .unwrap_or_else(|| {
+            if bins.len() == 1 {
+                dir.join("test")
+            } else {
+                dir.join("test").join(&target.bin)
+            }
+        });
+    // テストケースのフォルダ（と test/）が、リンクで作業領域の外を指していないことを確かめる
+    for path in [dir.join("test"), folder.clone()] {
+        if path.exists() && !path.canonicalize().is_ok_and(|real| real.starts_with(root)) {
+            return Err("テストケースのフォルダが作業領域の外にあります".to_string());
+        }
+    }
+    Ok(folder)
+}
+
+// 画面に出す、パッケージのディレクトリからのテストケースのフォルダの相対パス
+fn relative_folder(dir: &Path, folder: &Path) -> String {
+    folder
+        .strip_prefix(dir)
+        .map(|path| path.to_string_lossy().into_owned())
+        .unwrap_or_default()
+}
+
+// 「テストケースを足す」（Phase 25 作業 1。D-243）：貼り付けた入力と期待出力を、実行の対象のテストケースのフォルダに
+// sample-N.in・sample-N.out として足す。戻り値の folder は、パッケージのディレクトリからの相対パス。
+// cargo metadata を動かすので、信頼していない作業領域では拒否する（D-128。「サンプルを保存」と同じ）
+#[derive(serde::Serialize)]
+pub struct AddedCaseView {
+    folder: String,
+    #[serde(flatten)]
+    added: problem::AddedCase,
+}
+
+#[tauri::command]
+pub async fn add_test_case(
+    target: Target,
+    input: String,
+    expected: String,
+    workspace: State<'_, Workspace>,
+) -> Result<AddedCaseView, String> {
+    let root = workspace.trusted_root()?;
+    let dir = package_dir(&root, &target)?;
+    tauri::async_runtime::spawn_blocking(move || {
+        let folder = test_case_folder(&root, &dir, &target)?;
+        let added = problem::add_case(&folder, &input, &expected)?;
+        Ok(AddedCaseView {
+            folder: relative_folder(&dir, &folder),
+            added,
+        })
+    })
+    .await
+    .map_err(|_| "テストケースを足せません".to_string())?
 }
 
 // 選択欄で選んだ問題のパッケージ（`<コンテスト>/<問題 ID>/`）を、作業領域の直下に作る（Phase 7a。D-151）。
@@ -2018,5 +2064,38 @@ mod tests {
         assert_eq!(workspace.trusted_root(), Ok(PathBuf::from("/other")));
         workspace.set(PathBuf::from("/ws"), false).unwrap();
         assert_eq!(workspace.trusted_root(), Err(UNTRUSTED.to_string()));
+    }
+
+    #[test]
+    fn chooses_the_test_case_folder_like_saving_samples() {
+        // Phase 25 作業 1：save_samples から移した決め方（Python は main だけ。cargo を動かさずに確かめられる）
+        let base =
+            std::env::temp_dir().join(format!("atcoder-studio-testfolder-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        std::fs::create_dir_all(base.join("pkg")).unwrap();
+        std::fs::write(base.join("pkg/main.py"), "print(1)\n").unwrap();
+        let root = base.canonicalize().unwrap();
+        let dir = root.join("pkg");
+        let target = Target {
+            package: "pkg".to_string(),
+            bin: "main".to_string(),
+            language: Language::Python,
+        };
+        // test/ がまだなければ test/（作るのは足すときや保存するとき）
+        let folder = test_case_folder(&root, &dir, &target).unwrap();
+        assert_eq!(folder, dir.join("test"));
+        assert!(!folder.exists());
+        assert_eq!(relative_folder(&dir, &folder), "test");
+        // test/main/ があればそちら
+        std::fs::create_dir_all(dir.join("test").join("main")).unwrap();
+        let own = test_case_folder(&root, &dir, &target).unwrap();
+        assert_eq!(own, dir.join("test").join("main"));
+        // 知らないバイナリは断る
+        let other = Target {
+            bin: "other".to_string(),
+            ..target
+        };
+        assert!(test_case_folder(&root, &dir, &other).is_err());
+        let _ = std::fs::remove_dir_all(&base);
     }
 }
