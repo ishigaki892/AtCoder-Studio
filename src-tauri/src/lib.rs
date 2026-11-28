@@ -193,6 +193,7 @@ pub fn run() {
             commands::load_problem,
             commands::load_task_list,
             commands::open_problem_page,
+            commands::open_editorial_page,
             commands::atcoder_login,
             commands::atcoder_session,
             commands::atcoder_logout,

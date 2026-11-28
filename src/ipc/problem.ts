@@ -41,6 +41,11 @@ export function openProblemPage(id: ProblemId): Promise<void> {
   return invoke<void>("open_problem_page", { ...id });
 }
 
+// その問題の解説の一覧をブラウザで開く（Phase 25 作業 2。D-244）。渡すのは ID だけで、URL は Rust 側で組み立てる
+export function openEditorialPage(id: ProblemId): Promise<void> {
+  return invoke<void>("open_editorial_page", { ...id });
+}
+
 // パッケージで選んだ問題（D-117）。なければ null
 export function problemChoice(packagePath: string): Promise<ProblemId | null> {
   return invoke<ProblemId | null>("problem_choice", { package: packagePath });

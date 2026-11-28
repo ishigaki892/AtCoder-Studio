@@ -466,6 +466,22 @@ mod windows_tests {
     }
 
     #[test]
+    fn passes_the_editorial_url_as_it_is() {
+        // Phase 25 作業 2（D-244）：解説の URL（?lang=ja 付き）も、確かめを通って、そのまま ShellExecuteW に渡る
+        let url = crate::problem::ProblemId::new("abc100", "abc100_a")
+            .unwrap()
+            .editorial_url();
+        assert!(url.ends_with("/editorial?lang=ja"), "{url}");
+        let seen = std::cell::RefCell::new(None);
+        let result = url_with(&url, |target| {
+            *seen.borrow_mut() = Some(target.to_os_string());
+            33
+        });
+        assert_eq!(result, Ok(()));
+        assert_eq!(seen.into_inner(), Some(OsString::from(url)));
+    }
+
+    #[test]
     fn treats_shell_execute_results_of_32_or_less_as_failures() {
         for code in [33, 34, 42, 1000] {
             assert_eq!(check_shell_result(code, "開けません"), Ok(()), "{code}");

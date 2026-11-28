@@ -7,6 +7,7 @@ import {
   fillPythonInput,
   loadProblem,
   makeInput,
+  openEditorialPage,
   openProblemPage,
   type GeneratedInput,
   saveSamples,
@@ -414,6 +415,9 @@ function ProblemPane({
         break;
       case "openPage":
         openPage(problemId);
+        break;
+      case "editorial":
+        openEditorialPage(problemId).catch(() => {});
         break;
       case "createProblem":
         void create(problemId);

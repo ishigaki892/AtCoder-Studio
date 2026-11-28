@@ -50,6 +50,7 @@ fn main() {
             "load_problem",
             "load_task_list",
             "open_problem_page",
+            "open_editorial_page",
             "atcoder_login",
             "atcoder_session",
             "atcoder_logout",

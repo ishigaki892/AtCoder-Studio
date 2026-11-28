@@ -53,6 +53,7 @@
     "allow-load-problem",
     "allow-load-task-list",
     "allow-open-problem-page",
+    "allow-open-editorial-page",
     "allow-atcoder-login",
     "allow-atcoder-session",
     "allow-atcoder-logout",

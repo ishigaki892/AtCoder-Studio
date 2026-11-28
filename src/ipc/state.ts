@@ -69,6 +69,8 @@ export const PROBLEM_BUTTONS = [
   { name: "saveSamples", label: "サンプルを保存" },
   { name: "refresh", label: "再取得" },
   { name: "openPage", label: "公式ページ" },
+  // 解説の一覧を既定のブラウザで開く（Phase 25 作業 2。D-244）
+  { name: "editorial", label: "解説" },
   { name: "createProblem", label: "この問題を作る" },
 ] as const;
 

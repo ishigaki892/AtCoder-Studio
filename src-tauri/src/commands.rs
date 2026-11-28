@@ -1369,6 +1369,12 @@ pub fn open_problem_page(contest: String, task: String) -> Result<(), String> {
     problem::open_in_browser(&ProblemId::new(&contest, &task)?)
 }
 
+// その問題の解説の一覧を既定のブラウザで開く（Phase 25 作業 2。D-244）。画面から受け取るのは ID だけ
+#[tauri::command]
+pub fn open_editorial_page(contest: String, task: String) -> Result<(), String> {
+    problem::open_editorial(&ProblemId::new(&contest, &task)?)
+}
+
 // サンプルを、パッケージのテストケースのフォルダ（D-106）に書く（D-112。利用者が「サンプルを保存」を押したとき）。
 // フォルダは test/<バイナリ名>/ があればそれ、なければバイナリが 1 つなら test/、複数なら test/<バイナリ名>/ を作る。
 // 戻り値の folder は、パッケージのディレクトリからの相対パス。

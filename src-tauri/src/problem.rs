@@ -62,6 +62,11 @@ impl ProblemId {
             self.contest, self.task
         )
     }
+
+    // その問題の解説の一覧のページ（Phase 25 作業 2。D-244）
+    pub fn editorial_url(&self) -> String {
+        format!("{}/editorial?lang=ja", self.url())
+    }
 }
 
 // 読み取った問題
@@ -669,6 +674,12 @@ pub fn open_in_browser(id: &ProblemId) -> Result<(), String> {
     crate::open::url(&id.url())
 }
 
+// その問題の解説の一覧を既定のブラウザで開く（Phase 25 作業 2。D-244）。IDE は解説を読まない。
+// URL は ID を確かめてから IDE が組み立てたもの（画面からは受け取らない）
+pub fn open_editorial(id: &ProblemId) -> Result<(), String> {
+    crate::open::url(&id.editorial_url())
+}
+
 // パッケージごとに選んだ問題（D-117）。アプリのフォルダの problem-choices.json。
 // キーはパッケージのディレクトリの絶対パス
 fn choices_path(app_dir: &Path) -> PathBuf {
@@ -1118,6 +1129,21 @@ mod tests {
         );
         assert!(folder.join("sample-3.in").exists());
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn builds_the_editorial_url_from_the_problem_id() {
+        // AC25-09：解説の URL は、確かめた ID から IDE が組み立てる（画面から受け取らない。決めたこと F3 の 7）
+        let id = ProblemId::new("abc100", "abc100_a").unwrap();
+        assert_eq!(
+            id.editorial_url(),
+            "https://atcoder.jp/contests/abc100/tasks/abc100_a/editorial?lang=ja"
+        );
+        // 問題文のページの「解説」のリンク（/contests/abc100/tasks/abc100_a/editorial）と同じ場所
+        assert!(
+            id.editorial_url()
+                .starts_with(&format!("{}/editorial", id.url()))
+        );
     }
 
     // テストケースを足すテストの作業用のフォルダ（名前ごとに分け、前の残りは消してから使う）
