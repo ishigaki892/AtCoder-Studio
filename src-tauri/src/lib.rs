@@ -209,6 +209,7 @@ pub fn run() {
             commands::package_problem,
             commands::set_problem_choice,
             commands::save_samples,
+            commands::add_test_case,
             commands::lsp_start,
             commands::lsp_send,
             commands::lsp_locate,

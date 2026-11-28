@@ -69,6 +69,7 @@
     "allow-package-problem",
     "allow-set-problem-choice",
     "allow-save-samples",
+    "allow-add-test-case",
     "allow-lsp-start",
     "allow-lsp-send",
     "allow-lsp-locate",

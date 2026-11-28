@@ -66,6 +66,7 @@ fn main() {
             "package_problem",
             "set_problem_choice",
             "save_samples",
+            "add_test_case",
             "lsp_start",
             "lsp_send",
             "lsp_locate",
