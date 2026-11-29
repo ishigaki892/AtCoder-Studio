@@ -1,5 +1,6 @@
 // 順位表から、自分の順位・予想パフォーマンス・各問題の予想 diff を計算する（Phase 21。D-230〜D-233）。
 // 計算は、SPEC の D-231・D-232 と、元の版の利用者からもらった説明（2026-11-29）から書いた（元の版のコードは写していない）。
+// T5b で、元の版 0.3.9 の standings.rs を読み、初参加の APerf・Rated の範囲の読み方・AHC の見分けの決め方を合わせた（コードは写していない）。
 // SPEC との違い（docs/windows-features-plan.md の 4 章の決めたこと 7・9・10）：初参加を 1200 にする境は ABC430 を含む側、
 // 予想 diff を出さない場合に「全員が解いた」を足す、予想 perf の上限は「上端＋401」（説明の「ABC なら 2399」とは違う）。
 // どの関数もファイルを読み書きしない（順位表の中身はメモリの中だけで使う。D-233）。自分の ID は、エラーの文に出さない
@@ -137,18 +138,28 @@ fn contest_name(html: &str) -> String {
         .to_string()
 }
 
-// 「Rated対象: …」の「…」（次の < まで）。書き方は決めたこと 13
+// 「Rated対象: …」か「Rated Range: …」の「…」（次の < まで。先に出てくる方）。書き方は決めたこと 13。
+// 区切りは「~」と「-」（元の版 0.3.9 と同じ読み方。T5b）。「-」だけなら Rated でない。
+// 下端は、空か数のときだけ読む（下端の値は使わない）
 fn rated_range(html: &str) -> RatedRange {
-    const MARK: &str = "Rated対象:";
-    let Some(from) = html.find(MARK) else {
+    let Some((from, mark)) = ["Rated対象:", "Rated Range:"]
+        .iter()
+        .filter_map(|mark| html.find(mark).map(|from| (from, *mark)))
+        .min_by_key(|(from, _)| *from)
+    else {
         return RatedRange::Unknown;
     };
-    let rest = &html[from + MARK.len()..];
+    let rest = &html[from + mark.len()..];
     let text = rest[..rest.find('<').unwrap_or(rest.len())].trim();
     match text {
         "-" => RatedRange::Unrated,
         "All" => RatedRange::Rated { upper: None },
-        _ => match text.split_once('~') {
+        _ => match text.split_once(['~', '-']) {
+            Some((lower, _))
+                if !lower.trim().is_empty() && lower.trim().parse::<i64>().is_err() =>
+            {
+                RatedRange::Unknown
+            }
             Some((_, upper)) if upper.trim().is_empty() => RatedRange::Rated { upper: None },
             Some((_, upper)) => {
                 upper
@@ -163,9 +174,12 @@ fn rated_range(html: &str) -> RatedRange {
     }
 }
 
-// AHC（ヒューリスティック）か。コンテスト ID が ahc で始まるか、名前に「Heuristic」「ヒューリスティック」が入る
+// AHC（ヒューリスティック）か。コンテスト ID が ahc で始まるか、名前に「heuristic」（大文字・小文字を区別しない。
+// 元の版 0.3.9 と同じ。T5b）か「ヒューリスティック」が入る
 pub fn is_heuristic(contest: &str, name: &str) -> bool {
-    contest.starts_with("ahc") || name.contains("Heuristic") || name.contains("ヒューリスティック")
+    contest.starts_with("ahc")
+        || name.to_lowercase().contains("heuristic")
+        || name.contains("ヒューリスティック")
 }
 
 // ---- 計算 ----
@@ -193,14 +207,15 @@ pub fn inner_rating(rating: f64, competitions: u32) -> Option<f64> {
     Some(rating + adjustment)
 }
 
-// 初参加の人の APerf（決めたこと 7）。境より前は、Rated の範囲の上端で ABC 800・ARC 1000・AGC 1200 を決める（推測）
+// 初参加の人の APerf（決めたこと 7）。境より前は、Rated の範囲の上端で決める：1199・1999 なら 800（ABC）、
+// 2799 なら 1000（ARC）、ほかの数と上端なしは 1200（元の版 0.3.9 と同じ決め方。T5b）
 pub fn initial_aperf(start: i64, upper: Option<i64>) -> f64 {
     if start >= NEW_INITIAL_FROM {
         return 1200.0;
     }
     match upper {
-        Some(upper) if upper <= 1999 => 800.0,
-        Some(upper) if upper <= 2799 => 1000.0,
+        Some(1199) | Some(1999) => 800.0,
+        Some(2799) => 1000.0,
         _ => 1200.0,
     }
 }
@@ -525,6 +540,20 @@ mod tests {
     }
 
     #[test]
+    fn initial_aperf_before_the_boundary_follows_the_original() {
+        // 元の版 0.3.9 と同じ決め方（T5b）：上端が 1199・1999 なら 800、2799 なら 1000、ほかの数と上端なしは 1200
+        let before = NEW_INITIAL_FROM - 1;
+        assert_eq!(initial_aperf(before, Some(1199)), 800.0);
+        assert_eq!(initial_aperf(before, Some(1999)), 800.0);
+        assert_eq!(initial_aperf(before, Some(2799)), 1000.0);
+        assert_eq!(initial_aperf(before, Some(1599)), 1200.0);
+        assert_eq!(initial_aperf(before, Some(2399)), 1200.0);
+        assert_eq!(initial_aperf(before, None), 1200.0);
+        // 境のあとは、どれも 1200
+        assert_eq!(initial_aperf(NEW_INITIAL_FROM, Some(1199)), 1200.0);
+    }
+
+    #[test]
     fn solves_performance_and_difficulty() {
         // 同じ APerf の人が 10 人で、順位 5.5（− 0.5 で 5）なら、その APerf
         close(raw_performance(&[1500.0; 10], 5.5), 1500.0, 0.01);
@@ -575,6 +604,51 @@ mod tests {
     }
 
     #[test]
+    fn reads_the_other_rated_range_forms() {
+        // 元の版 0.3.9 と同じく、見出しの「Rated Range:」と、区切りの「-」も読む（T5b。ページそのものは使わない）
+        let page = |label: &str, text: &str| {
+            top("AtCoder Beginner Contest 430", Some(text)).replace("Rated対象:", label)
+        };
+        let cases = [
+            (
+                "Rated対象:",
+                " - 1999",
+                RatedRange::Rated { upper: Some(1999) },
+            ),
+            (
+                "Rated対象:",
+                "1200 - 2399",
+                RatedRange::Rated { upper: Some(2399) },
+            ),
+            ("Rated対象:", "1200 - ", RatedRange::Rated { upper: None }),
+            (
+                "Rated対象:",
+                "1200 ~ 2799",
+                RatedRange::Rated { upper: Some(2799) },
+            ),
+            (
+                "Rated Range:",
+                " ~ 1999",
+                RatedRange::Rated { upper: Some(1999) },
+            ),
+            (
+                "Rated Range:",
+                " - 2799",
+                RatedRange::Rated { upper: Some(2799) },
+            ),
+            ("Rated Range:", "All", RatedRange::Rated { upper: None }),
+            ("Rated Range:", "-", RatedRange::Unrated),
+            ("Rated対象:", "-", RatedRange::Unrated),
+            // 下端が数でなければ分からない
+            ("Rated対象:", "x ~ 1999", RatedRange::Unknown),
+        ];
+        for (label, text, expected) in cases {
+            let info = parse_contest_top(&page(label, text)).unwrap();
+            assert_eq!(info.rated, expected, "{label} {text:?}");
+        }
+    }
+
+    #[test]
     fn recognizes_heuristic_contests() {
         assert!(is_heuristic(
             "ahc040",
@@ -583,6 +657,14 @@ mod tests {
         assert!(is_heuristic("future2099", "Sample Heuristic Contest"));
         assert!(is_heuristic("x", "ヒューリスティック コンテスト"));
         assert!(!is_heuristic("abc430", "AtCoder Beginner Contest 430"));
+    }
+
+    #[test]
+    fn recognizes_heuristic_in_any_case() {
+        // 元の版 0.3.9 と同じく、名前を小文字にしてから探す（T5b）
+        assert!(is_heuristic("future2099", "SAMPLE HEURISTIC CONTEST"));
+        assert!(is_heuristic("future2099", "sample heuristic contest"));
+        assert!(!is_heuristic("arc180", "AtCoder Regular Contest 180"));
     }
 
     // 50 人の Rated（レート 1500、参加 100 回）と自分（25 位で、25 位の人と同じ順位）、Rated でない強い 10 人
