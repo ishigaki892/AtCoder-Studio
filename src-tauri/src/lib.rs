@@ -90,6 +90,7 @@ pub fn run() {
         .manage(debug::DebugControl::default())
         .manage(session::SessionState::default())
         .manage(submit::SubmitState::default())
+        .manage(submit::TopCache::default())
         .manage(scaffold::ScaffoldControl::default())
         .manage(commands::SettingsStamp::default())
         .manage(search::SearchControl::default())

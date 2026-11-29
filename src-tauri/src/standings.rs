@@ -3,9 +3,6 @@
 // SPEC との違い（docs/windows-features-plan.md の 4 章の決めたこと 7・9・10）：初参加を 1200 にする境は ABC430 を含む側、
 // 予想 diff を出さない場合に「全員が解いた」を足す、予想 perf の上限は「上端＋401」（説明の「ABC なら 2399」とは違う）。
 // どの関数もファイルを読み書きしない（順位表の中身はメモリの中だけで使う。D-233）。自分の ID は、エラーの文に出さない
-//
-// allow は、Phase 21 T4 で contest_status からつなぐまでの一時的なもの（T4 で外す）
-#![cfg_attr(not(test), allow(dead_code))]
 use std::collections::HashMap;
 
 use serde::{Deserialize, Serialize};

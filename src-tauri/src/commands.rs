@@ -1348,16 +1348,18 @@ pub fn open_submission_page(contest: String, submission_id: Option<u64>) -> Resu
     submit::open_submission_page(&contest, submission_id)
 }
 
-// サイドバーの「コンテスト」：コンテストの問題ごとの提出状況（Phase 18 作業 4。D-218）。
-// 「自分の提出」のページを、セッションを付けて読む（読むのは画面が頼んだときだけ）
+// サイドバーの「コンテスト」：コンテストの問題ごとの提出状況（Phase 18 作業 4。D-218）と、
+// 順位・予想 perf・予想 diff（Phase 21。D-230・D-233）。
+// 「自分の提出」のページと順位表を、セッションを付けて読む（読むのは画面が頼んだときだけ）
 #[tauri::command]
 pub async fn contest_status(
     contest: String,
     app: AppHandle,
 ) -> Result<submit::StatusOutcome, String> {
     let dir = app_dir(&app)?;
+    let tops = app.state::<submit::TopCache>().inner().clone();
     tauri::async_runtime::spawn_blocking(move || {
-        submit::contest_status(&submit::Remote::app(), &dir, &contest)
+        submit::contest_overview(&submit::Remote::app(), &dir, &contest, &tops)
     })
     .await
     .map_err(|_| "提出状況を読めません".to_string())

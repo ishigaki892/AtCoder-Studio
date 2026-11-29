@@ -125,14 +125,47 @@ export type ContestStatus = {
   // 上限のページまで読んでも続きがあった
   truncated: boolean;
   pages: number;
+  // 順位表の結果（Phase 21。D-230）
+  standings: StandingsOutcome | null;
 };
+
+// 自分の結果（Phase 21）
+export type MyResult = {
+  // 全体の順位
+  rank: number;
+  // Rated 内の順位（同順位は平均。Unrated の参加なら、Rated の人の中に入れたときの順位）
+  ratedRank: number;
+  rated: boolean;
+};
+
+export type TaskDifficulty = {
+  task: string;
+  // 予想 diff（出せなければ null）
+  difficulty: number | null;
+};
+
+export type StandingsSummary = {
+  // 参加していなければ null
+  mine: MyResult | null;
+  // 予想 perf（近似）。出さないときは null
+  performance: number | null;
+  tasks: TaskDifficulty[];
+  // 予想 perf・予想 diff を出さない理由
+  note: string | null;
+  fixed: boolean;
+};
+
+export type StandingsOutcome =
+  | { kind: "read"; summary: StandingsSummary; readAtMs: number }
+  | { kind: "notStarted" }
+  | { kind: "failed"; message: string };
 
 export type StatusOutcome =
   | { kind: "read"; status: ContestStatus }
   | { kind: "notLoggedIn" }
   | { kind: "failed"; message: string };
 
-// 「自分の提出」のページを読み、問題ごとに数える
+// 「自分の提出」のページを読み、問題ごとに数える。続けて順位表を読み、順位・予想 perf・予想 diff を計算する（Phase 21）
 export function contestStatus(contest: string): Promise<StatusOutcome> {
   return invoke<StatusOutcome>("contest_status", { contest });
 }

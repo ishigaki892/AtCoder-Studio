@@ -284,8 +284,6 @@ pub struct LargeLimits {
 }
 
 // 順位表の上限（D-233。受け取り 20 MB・展開したあと 50 MB）
-// allow は、Phase 21 T4 で contest_status からつなぐまでの一時的なもの（T4 で外す）
-#[cfg_attr(not(test), allow(dead_code))]
 pub const STANDINGS_LIMITS: LargeLimits = LargeLimits {
     received: 20_000_000,
     expanded: 50_000_000,
@@ -421,9 +419,7 @@ impl Client {
         self.request_with(url, form, None)
     }
 
-    // 大きい応答（順位表の JSON。Phase 21。D-233）を、圧縮して受け取って読む（GET）。上限は limits。ほかは request と同じ。
-    // allow は、Phase 21 T4 で contest_status からつなぐまでの一時的なもの（T4 で外す）
-    #[cfg_attr(not(test), allow(dead_code))]
+    // 大きい応答（順位表の JSON。Phase 21。D-233）を、圧縮して受け取って読む（GET）。上限は limits。ほかは request と同じ
     pub fn request_large(&self, url: &str, limits: LargeLimits) -> Result<Reply, String> {
         self.request_with(url, &[], Some(limits))
     }
