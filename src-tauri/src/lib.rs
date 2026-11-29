@@ -22,6 +22,7 @@ mod search;
 mod session;
 mod snippets;
 mod sources;
+mod standings;
 mod storage;
 mod submit;
 mod toolchain;
@@ -89,6 +90,7 @@ pub fn run() {
         .manage(debug::DebugControl::default())
         .manage(session::SessionState::default())
         .manage(submit::SubmitState::default())
+        .manage(submit::TopCache::default())
         .manage(scaffold::ScaffoldControl::default())
         .manage(commands::SettingsStamp::default())
         .manage(search::SearchControl::default())

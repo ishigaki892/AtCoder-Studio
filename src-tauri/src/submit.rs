@@ -27,7 +27,10 @@ use crate::history;
 use crate::language::Language;
 use crate::python::{self, Interpreter, PythonSettings};
 use crate::run::{Finish, SubmittedRecord};
-use crate::session::{self, Client, Keychain, NOT_LOGGED_IN, SessionState, SessionView};
+use crate::session::{
+    self, Client, Keychain, LargeLimits, NOT_LOGGED_IN, SessionState, SessionView,
+};
+use crate::standings::{self, ContestInfo, StandingsSummary};
 use crate::storage::SubmitSettings;
 use crate::toolchain::Target;
 
@@ -810,6 +813,8 @@ pub struct Remote {
     min_interval: Duration,
     // 判定を追う時間の上限（10 分）
     cap: Duration,
+    // 順位表を読むときの上限（Phase 21。D-233。受け取り 20 MB・展開したあと 50 MB）
+    large: LargeLimits,
     last: Mutex<Option<Instant>>,
 }
 
@@ -822,6 +827,7 @@ impl Remote {
             first_wait: Duration::from_secs(5),
             min_interval: Duration::from_secs(1),
             cap: Duration::from_secs(600),
+            large: session::STANDINGS_LIMITS,
             last: Mutex::new(None),
         }
     }
@@ -843,6 +849,13 @@ impl Remote {
     fn get(&self, path: &str) -> Result<session::Reply, String> {
         self.pace();
         self.client.request(&format!("{}{path}", self.base), &[])
+    }
+
+    // 大きい応答（順位表）を、セッションを付けて読む
+    fn get_large(&self, path: &str) -> Result<session::Reply, String> {
+        self.pace();
+        self.client
+            .request_large(&format!("{}{path}", self.base), self.large)
     }
 
     fn post(&self, path: &str, form: &[(&str, &str)]) -> Result<session::Reply, String> {
@@ -1882,7 +1895,7 @@ pub struct TaskStatus {
     pub count: u32,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ContestStatus {
     pub contest: String,
@@ -1892,9 +1905,54 @@ pub struct ContestStatus {
     // 上限のページまで読んでも続きがあった（新しいものだけを数えた）
     pub truncated: bool,
     pub pages: u32,
+    // 順位表の結果（Phase 21。D-230）。contest_overview のときだけ。contest_status だけでは None
+    pub standings: Option<StandingsOutcome>,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+// 順位表の結果（Phase 21。D-230・D-233）
+#[derive(Debug, Clone, PartialEq, Serialize)]
+#[serde(
+    rename_all = "camelCase",
+    rename_all_fields = "camelCase",
+    tag = "kind"
+)]
+pub enum StandingsOutcome {
+    // 読んで計算した。read_at_ms は順位表を読んだ時刻（UNIX 時間のミリ秒）
+    Read {
+        summary: StandingsSummary,
+        read_at_ms: u64,
+    },
+    // コンテストが始まる前なので、読まなかった
+    NotStarted,
+    // 順位表だけ読めなかった（画面は前の結果を残す）
+    Failed {
+        message: String,
+    },
+}
+
+// コンテストのトップから読んだもの（開始の時刻・Rated の範囲・名前）。アプリを起動している間、
+// コンテストごとに 1 回だけ読み、メモリに覚える（ディスクには書かない。始まる前なら覚えない。決めたこと 12）
+#[derive(Default, Clone)]
+pub struct TopCache(std::sync::Arc<Mutex<HashMap<String, ContestInfo>>>);
+
+impl TopCache {
+    fn get(&self, contest: &str) -> Option<ContestInfo> {
+        self.0
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .get(contest)
+            .cloned()
+    }
+
+    fn put(&self, contest: &str, info: ContestInfo) {
+        self.0
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .insert(contest.to_string(), info);
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize)]
 #[serde(
     rename_all = "camelCase",
     rename_all_fields = "camelCase",
@@ -1949,10 +2007,19 @@ pub fn summarize(tasks: &[crate::problem::TaskEntry], rows: &[MineRow]) -> Vec<T
 }
 
 // 「自分の提出」のページを 1 ページ目から読む。次のページへのリンクがない・新しい行がないところで止める。
-// 上限まで読んでも続きがあれば truncated。同じ提出が 2 つのページに出ても（読む間に提出が増えたとき）1 つと数える
-fn read_mine(remote: &Remote, contest: &str) -> Result<(Vec<MineRow>, bool, u32), String> {
+// 上限まで読んでも続きがあれば truncated。同じ提出が 2 つのページに出ても（読む間に提出が増えたとき）1 つと数える。
+// 1 ページ目の userScreenName（自分の ID）も返す（Phase 21。順位表の自分の行を探すため。メモリの中だけで使う）
+struct Mine {
+    rows: Vec<MineRow>,
+    truncated: bool,
+    pages: u32,
+    user: Option<String>,
+}
+
+fn read_mine(remote: &Remote, contest: &str) -> Result<Mine, String> {
     let mut rows = Vec::new();
     let mut seen = HashSet::new();
+    let mut user = None;
     for page in 1..=MAX_STATUS_PAGES {
         let reply = remote.get(&format!("/contests/{contest}/submissions/me?page={page}"))?;
         if reply.status != 200 {
@@ -1965,6 +2032,9 @@ fn read_mine(remote: &Remote, contest: &str) -> Result<(Vec<MineRow>, bool, u32)
                 reply.status
             ));
         }
+        if page == 1 {
+            user = session::user_screen_name(&reply.body);
+        }
         let (found, has_next) = parse_mine_page(&reply.body, contest, page);
         let before = rows.len();
         for row in found {
@@ -1973,39 +2043,138 @@ fn read_mine(remote: &Remote, contest: &str) -> Result<(Vec<MineRow>, bool, u32)
             }
         }
         if !has_next || rows.len() == before {
-            return Ok((rows, false, page));
+            return Ok(Mine {
+                rows,
+                truncated: false,
+                pages: page,
+                user,
+            });
         }
     }
-    Ok((rows, true, MAX_STATUS_PAGES))
+    Ok(Mine {
+        rows,
+        truncated: true,
+        pages: MAX_STATUS_PAGES,
+        user,
+    })
 }
 
-// コンテストの提出状況（サイドバーの「コンテスト」）。問題の一覧は覚えてあるもの（なければ読む）
-pub fn contest_status(remote: &Remote, app_dir: &Path, contest: &str) -> StatusOutcome {
-    if let Err(message) = crate::problem::ProblemId::new(contest, "x") {
-        return StatusOutcome::Failed { message };
+// 提出状況を読めなかったとき（StatusOutcome の Read でないもの）
+enum NotRead {
+    NotLoggedIn,
+    Failed(String),
+}
+
+impl From<NotRead> for StatusOutcome {
+    fn from(not_read: NotRead) -> Self {
+        match not_read {
+            NotRead::NotLoggedIn => StatusOutcome::NotLoggedIn,
+            NotRead::Failed(message) => StatusOutcome::Failed { message },
+        }
     }
+}
+
+// 提出状況を読み、自分の ID と一緒に返す
+fn read_status(
+    remote: &Remote,
+    app_dir: &Path,
+    contest: &str,
+) -> Result<(ContestStatus, Option<String>), NotRead> {
+    crate::problem::ProblemId::new(contest, "x").map_err(NotRead::Failed)?;
     match remote.logged_in() {
         Ok(true) => {}
-        Ok(false) => return StatusOutcome::NotLoggedIn,
-        Err(message) => return StatusOutcome::Failed { message },
+        Ok(false) => return Err(NotRead::NotLoggedIn),
+        Err(message) => return Err(NotRead::Failed(message)),
     }
-    let tasks = match crate::problem::load_task_list(app_dir, contest, false) {
-        Ok(tasks) => tasks,
-        Err(message) => return StatusOutcome::Failed { message },
-    };
+    let tasks = crate::problem::load_task_list(app_dir, contest, false).map_err(NotRead::Failed)?;
     match read_mine(remote, contest) {
-        Ok((rows, truncated, pages)) => StatusOutcome::Read {
-            status: ContestStatus {
+        Ok(mine) => Ok((
+            ContestStatus {
                 contest: contest.to_string(),
-                tasks: summarize(&tasks, &rows),
+                tasks: summarize(&tasks, &mine.rows),
                 read_at_ms: now_ms(),
-                truncated,
-                pages,
+                truncated: mine.truncated,
+                pages: mine.pages,
+                standings: None,
             },
-        },
-        Err(message) if message == NOT_LOGGED_IN => StatusOutcome::NotLoggedIn,
-        Err(message) => StatusOutcome::Failed { message },
+            mine.user,
+        )),
+        Err(message) if message == NOT_LOGGED_IN => Err(NotRead::NotLoggedIn),
+        Err(message) => Err(NotRead::Failed(message)),
     }
+}
+
+// コンテストの提出状況だけ（Phase 18 の形）。問題の一覧は覚えてあるもの（なければ読む）。
+// 画面からは contest_overview を使う（Phase 21）。これは、提出状況だけを確かめる今までのテストのために残す
+#[cfg(test)]
+pub fn contest_status(remote: &Remote, app_dir: &Path, contest: &str) -> StatusOutcome {
+    match read_status(remote, app_dir, contest) {
+        Ok((status, _)) => StatusOutcome::Read { status },
+        Err(not_read) => not_read.into(),
+    }
+}
+
+// サイドバーの「コンテスト」（Phase 21。D-230・D-233）：「自分の提出」を読んだあと、続けて順位表を 1 回読み、
+// 自分の順位・予想 perf・予想 diff を計算する。コンテストのトップは tops に覚える（ログインなしで読む）。
+// 順位表の中身はメモリの中だけで使い、ディスクに書かない。自分の ID（userScreenName）は返さない
+pub fn contest_overview(
+    remote: &Remote,
+    app_dir: &Path,
+    contest: &str,
+    tops: &TopCache,
+) -> StatusOutcome {
+    let (mut status, user) = match read_status(remote, app_dir, contest) {
+        Ok(read) => read,
+        Err(not_read) => return not_read.into(),
+    };
+    status.standings = Some(
+        match read_standings(remote, contest, user.as_deref(), tops) {
+            Ok(outcome) => outcome,
+            // 順位表でログインのページへ移された（Keychain の値も消えている）
+            Err(message) if message == NOT_LOGGED_IN => return StatusOutcome::NotLoggedIn,
+            Err(message) => StandingsOutcome::Failed { message },
+        },
+    );
+    StatusOutcome::Read { status }
+}
+
+// コンテストのトップ（覚えていればそれ）を見て、始まっていれば順位表を 1 回読み、計算する
+fn read_standings(
+    remote: &Remote,
+    contest: &str,
+    user: Option<&str>,
+    tops: &TopCache,
+) -> Result<StandingsOutcome, String> {
+    let info = match tops.get(contest) {
+        Some(info) => info,
+        None => {
+            let reply = remote.public(&format!("/contests/{contest}?lang=ja"))?;
+            if reply.status != 200 {
+                return Err(format!(
+                    "コンテストのページを読めません（HTTP {}）",
+                    reply.status
+                ));
+            }
+            let info = standings::parse_contest_top(&reply.body).ok_or_else(|| {
+                "コンテストのページから開催期間が分かりません（ページの作りが変わったのかもしれません）"
+                    .to_string()
+            })?;
+            if now_secs() < info.start {
+                return Ok(StandingsOutcome::NotStarted);
+            }
+            tops.put(contest, info.clone());
+            info
+        }
+    };
+    let reply = remote.get_large(&format!("/contests/{contest}/standings/json"))?;
+    if reply.status != 200 {
+        return Err(format!("順位表を読めません（HTTP {}）", reply.status));
+    }
+    let summary = standings::summarize(&reply.body, user, contest, &info)?;
+    Ok(StandingsOutcome::Read {
+        summary,
+        read_at_ms: now_ms(),
+    })
 }
 
 #[cfg(test)]
@@ -2176,6 +2345,7 @@ mod tests {
             first_wait: Duration::ZERO,
             min_interval: Duration::from_millis(1),
             cap: Duration::from_secs(5),
+            large: session::STANDINGS_LIMITS,
             last: Mutex::new(None),
         }
     }
@@ -3578,6 +3748,297 @@ mod tests {
             StatusOutcome::Failed { .. }
         ));
         assert!(seen.lock().unwrap().is_empty());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    // ---- Phase 21 T4：順位表（D-230・D-233）。名前はどれも偽のもの ----
+
+    const STANDINGS_ME: &str = "tester_me";
+
+    // コンテストのトップ（名前・開催期間・Rated対象）
+    fn rated_top(start: i64, end: i64, rated: &str) -> String {
+        format!(
+            "<title>AtCoder Beginner Contest 999 - AtCoder</title>{}<p class=\"small\"><span class=\"mr-2\">Rated対象: {rated}</span></p>",
+            top_page(start, end)
+        )
+    }
+
+    // 自分の提出の 1 ページ目（ページの userScreenName 付き）
+    fn mine_with_user(user: &str) -> String {
+        format!(
+            "<script>var userScreenName = \"{user}\";</script>{}",
+            status_page(&[(5, "x_a", "AC")], None)
+        )
+    }
+
+    // 順位表：Rated の 50 人（user01〜50。user01〜25 が x_b を解いた）と、自分（10 位）
+    fn standings_json() -> String {
+        let row = |name: &str, rank: u32, solved: bool| {
+            serde_json::json!({
+                "Rank": rank,
+                "UserScreenName": name,
+                "IsRated": true,
+                "Rating": 1500,
+                "OldRating": 1500,
+                "Competitions": 100,
+                "TaskResults": {
+                    "x_a": { "Score": 10000 },
+                    "x_b": { "Score": if solved { 10000 } else { 0 } },
+                },
+                "TotalResult": { "Count": 1 },
+            })
+        };
+        let mut rows: Vec<Value> = (1..=50u32)
+            .map(|i| row(&format!("user{i:02}"), i, i <= 25))
+            .collect();
+        rows.push(row(STANDINGS_ME, 10, true));
+        serde_json::json!({
+            "Fixed": true,
+            "TaskInfo": [
+                { "Assignment": "A", "TaskScreenName": "x_a" },
+                { "Assignment": "B", "TaskScreenName": "x_b" },
+            ],
+            "StandingsData": rows,
+        })
+        .to_string()
+    }
+
+    // アプリのフォルダの中のファイル（相対パスと大きさ）
+    fn list_files(dir: &Path) -> Vec<(PathBuf, u64)> {
+        let mut found = Vec::new();
+        let mut stack = vec![dir.to_path_buf()];
+        while let Some(folder) = stack.pop() {
+            for entry in std::fs::read_dir(&folder).unwrap() {
+                let path = entry.unwrap().path();
+                if path.is_dir() {
+                    stack.push(path);
+                } else {
+                    let size = std::fs::metadata(&path).unwrap().len();
+                    found.push((path.strip_prefix(dir).unwrap().to_path_buf(), size));
+                }
+            }
+        }
+        found.sort();
+        found
+    }
+
+    fn targets(seen: &Arc<Mutex<Vec<Request>>>) -> Vec<String> {
+        seen.lock()
+            .unwrap()
+            .iter()
+            .map(|request| request.target.clone())
+            .collect()
+    }
+
+    #[test]
+    fn reads_the_standings_once_after_the_submissions() {
+        let dir = status_app_dir("standings");
+        let before = list_files(&dir);
+        let keychain = TestKeychain::new("standings-read");
+        keychain.0.save("session").unwrap();
+        let now = now_secs();
+        let json = standings_json();
+        let (base, seen) = fake(Arc::new(move |request: &Request, _| {
+            match request.target.as_str() {
+                "/contests/x/submissions/me?page=1" => ok(&mine_with_user(STANDINGS_ME)),
+                "/contests/x?lang=ja" => ok(&rated_top(now - 7200, now - 600, " ~ 1999")),
+                "/contests/x/standings/json" => ok(&json),
+                _ => not_found(),
+            }
+        }));
+        let tops = TopCache::default();
+        let remote = remote(&keychain, &base);
+        let StatusOutcome::Read { status } = contest_overview(&remote, &dir, "x", &tops) else {
+            panic!("読めるはず");
+        };
+        assert_eq!(status.tasks.len(), 3);
+        let Some(StandingsOutcome::Read {
+            summary,
+            read_at_ms,
+        }) = status.standings.clone()
+        else {
+            panic!("順位表も読めるはず：{:?}", status.standings);
+        };
+        assert_eq!(summary.mine.as_ref().map(|mine| mine.rank), Some(10));
+        assert!(summary.performance.is_some());
+        assert_eq!(summary.note, None);
+        assert!(read_at_ms > 0);
+        // 自分の ID は、画面に渡すものに入れない
+        assert!(
+            !serde_json::to_string(&status)
+                .unwrap()
+                .contains(STANDINGS_ME)
+        );
+        // 自分の提出 → トップ → 順位表の順に 1 回ずつ。トップはセッションなしで読む
+        assert_eq!(
+            targets(&seen),
+            [
+                "/contests/x/submissions/me?page=1",
+                "/contests/x?lang=ja",
+                "/contests/x/standings/json"
+            ]
+        );
+        {
+            let seen = seen.lock().unwrap();
+            assert!(seen[0].head.contains("Cookie: REVEL_SESSION=session"));
+            assert!(!seen[1].head.contains("Cookie:"), "{}", seen[1].head);
+            assert!(seen[2].head.contains("Cookie: REVEL_SESSION=session"));
+        }
+        // 2 回目は、トップを覚えているので読まない
+        let StatusOutcome::Read { status } = contest_overview(&remote, &dir, "x", &tops) else {
+            panic!("読めるはず");
+        };
+        assert!(matches!(
+            status.standings,
+            Some(StandingsOutcome::Read { .. })
+        ));
+        assert_eq!(
+            targets(&seen)[3..],
+            [
+                "/contests/x/submissions/me?page=1",
+                "/contests/x/standings/json"
+            ]
+        );
+        // AC21-09：アプリのフォルダに、増えたファイル・大きさの変わったファイルがない
+        assert_eq!(list_files(&dir), before);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn does_not_read_the_standings_before_the_start() {
+        let dir = status_app_dir("standings-early");
+        let keychain = TestKeychain::new("standings-early");
+        keychain.0.save("session").unwrap();
+        let now = now_secs();
+        let (base, seen) = fake(Arc::new(move |request: &Request, _| {
+            match request.target.as_str() {
+                "/contests/x/submissions/me?page=1" => ok(&mine_with_user(STANDINGS_ME)),
+                "/contests/x?lang=ja" => ok(&rated_top(now + 3600, now + 9600, " ~ 1999")),
+                _ => not_found(),
+            }
+        }));
+        let tops = TopCache::default();
+        let remote = remote(&keychain, &base);
+        for _ in 0..2 {
+            let StatusOutcome::Read { status } = contest_overview(&remote, &dir, "x", &tops) else {
+                panic!("読めるはず");
+            };
+            assert_eq!(status.standings, Some(StandingsOutcome::NotStarted));
+        }
+        // 始まる前のトップは覚えないので、2 回とも読む。順位表は読まない
+        assert_eq!(
+            targets(&seen),
+            [
+                "/contests/x/submissions/me?page=1",
+                "/contests/x?lang=ja",
+                "/contests/x/submissions/me?page=1",
+                "/contests/x?lang=ja"
+            ]
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn keeps_the_status_when_only_the_standings_fail() {
+        let dir = status_app_dir("standings-fail");
+        let keychain = TestKeychain::new("standings-fail");
+        keychain.0.save("session").unwrap();
+        let now = now_secs();
+        // 順位表が 404
+        let (base, _) = fake(Arc::new(move |request: &Request, _| {
+            match request.target.as_str() {
+                "/contests/x/submissions/me?page=1" => ok(&mine_with_user(STANDINGS_ME)),
+                "/contests/x?lang=ja" => ok(&rated_top(now - 7200, now - 600, " ~ 1999")),
+                _ => not_found(),
+            }
+        }));
+        let StatusOutcome::Read { status } =
+            contest_overview(&remote(&keychain, &base), &dir, "x", &TopCache::default())
+        else {
+            panic!("提出状況は読めるはず");
+        };
+        assert_eq!(status.tasks.len(), 3);
+        let Some(StandingsOutcome::Failed { message }) = status.standings else {
+            panic!("順位表は失敗するはず");
+        };
+        assert!(message.contains("HTTP 404"), "{message}");
+        // トップが読めない
+        let (base, _) = fake(Arc::new(|request: &Request, _| {
+            match request.target.as_str() {
+                "/contests/x/submissions/me?page=1" => ok(&mine_with_user(STANDINGS_ME)),
+                _ => not_found(),
+            }
+        }));
+        let StatusOutcome::Read { status } =
+            contest_overview(&remote(&keychain, &base), &dir, "x", &TopCache::default())
+        else {
+            panic!("提出状況は読めるはず");
+        };
+        let Some(StandingsOutcome::Failed { message }) = status.standings else {
+            panic!("順位表は失敗するはず");
+        };
+        assert!(message.contains("コンテストのページ"), "{message}");
+        assert!(!message.contains(STANDINGS_ME));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    // 決めたこと 17：順位表が上限を超えても止まらず、「大きすぎる」の形の理由が出る（提出状況は残る）
+    #[test]
+    fn refuses_too_large_standings_without_stopping() {
+        let dir = status_app_dir("standings-large");
+        let keychain = TestKeychain::new("standings-large");
+        keychain.0.save("session").unwrap();
+        let now = now_secs();
+        let json = standings_json();
+        assert!(json.len() > 2000);
+        let (base, seen) = fake(Arc::new(move |request: &Request, _| {
+            match request.target.as_str() {
+                "/contests/x/submissions/me?page=1" => ok(&mine_with_user(STANDINGS_ME)),
+                "/contests/x?lang=ja" => ok(&rated_top(now - 7200, now - 600, " ~ 1999")),
+                "/contests/x/standings/json" => ok(&json),
+                _ => not_found(),
+            }
+        }));
+        let small = Remote {
+            large: LargeLimits {
+                received: 20_000_000,
+                expanded: 2000,
+            },
+            ..remote(&keychain, &base)
+        };
+        let StatusOutcome::Read { status } =
+            contest_overview(&small, &dir, "x", &TopCache::default())
+        else {
+            panic!("提出状況は読めるはず");
+        };
+        assert_eq!(status.tasks.len(), 3);
+        let Some(StandingsOutcome::Failed { message }) = status.standings else {
+            panic!("順位表は断るはず");
+        };
+        assert!(message.starts_with(session::TOO_LARGE), "{message}");
+        assert_eq!(targets(&seen).len(), 3);
+        // セッションは消さない
+        assert_eq!(keychain.0.load().unwrap().as_deref(), Some("session"));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn standings_login_redirect_means_not_logged_in() {
+        let dir = status_app_dir("standings-login");
+        let keychain = TestKeychain::new("standings-login");
+        keychain.0.save("session").unwrap();
+        let now = now_secs();
+        let (base, _) = fake(Arc::new(move |request: &Request, _| {
+            match request.target.as_str() {
+                "/contests/x/submissions/me?page=1" => ok(&mine_with_user(STANDINGS_ME)),
+                "/contests/x?lang=ja" => ok(&rated_top(now - 7200, now - 600, " ~ 1999")),
+                _ => redirect("/login?continue=x", None),
+            }
+        }));
+        assert_eq!(
+            contest_overview(&remote(&keychain, &base), &dir, "x", &TopCache::default()),
+            StatusOutcome::NotLoggedIn
+        );
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

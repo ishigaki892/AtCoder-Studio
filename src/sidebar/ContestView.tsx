@@ -1,14 +1,13 @@
 // サイドバーの「コンテスト」（Phase 18 作業 4。D-218。docs/phase18/05-contest-plan.md）。
 // 問題文の欄の問題のコンテストについて、問題ごとに AC・最後の判定・回数を出す。
 // 読むのは、開いたとき（前に読んでから 1 分たっていれば）・コンテストが替わったとき・「更新」・ログインしたときだけ。
-// IDE から出した提出は、通信せずに行に重ねる（判定を追っている間も、その表記を出す）
+// IDE から出した提出は、通信せずに行に重ねる（判定を追っている間も、その表記を出す）。
+// Phase 21（D-230・D-233）：続けて読んだ順位表から、順位・予想 perf・各問題の予想 diff を出す。順位表だけ読めなかったときは、前の結果を残す
 import { useEffect, useRef, useState } from "react";
 import type { ProblemId } from "../ipc/problem";
 import { contestStatus, openSubmissionPage, type ContestStatus, type SubmissionView } from "../ipc/submit";
 import { overlaySubmissions } from "./contestStatus";
-
-// 開き直したときに読み直すまでの間
-const STALE_MS = 60_000;
+import { difficultyOf, nextStandings, rankText, ratingColor, shouldReload, type StandingsView } from "./standingsView";
 
 type Props = {
   // 問題文の欄の問題のコンテスト。なければ null
@@ -26,6 +25,8 @@ type Props = {
 
 type Entry = {
   status: ContestStatus | null;
+  // 順位表の結果（Phase 21）
+  standings: StandingsView | null;
   // 最後に読もうとしたときの知らせ
   error: string | null;
   notLoggedIn: boolean;
@@ -51,17 +52,30 @@ function ContestView({ contest, currentTask, visible, loggedIn, submissions, onS
     const mine = ++seq.current;
     setLoading(true);
     const previous = cache.get(target)?.status ?? null;
+    const previousStandings = cache.get(target)?.standings ?? null;
     let next: Entry;
     try {
       const outcome = await contestStatus(target);
       next =
         outcome.kind === "read"
-          ? { status: outcome.status, error: null, notLoggedIn: false, triedAt: Date.now() }
+          ? {
+              status: outcome.status,
+              standings: nextStandings(previousStandings, outcome.status.standings),
+              error: null,
+              notLoggedIn: false,
+              triedAt: Date.now(),
+            }
           : outcome.kind === "notLoggedIn"
-            ? { status: previous, error: null, notLoggedIn: true, triedAt: Date.now() }
-            : { status: previous, error: outcome.message, notLoggedIn: false, triedAt: Date.now() };
+            ? { status: previous, standings: previousStandings, error: null, notLoggedIn: true, triedAt: Date.now() }
+            : {
+                status: previous,
+                standings: previousStandings,
+                error: outcome.message,
+                notLoggedIn: false,
+                triedAt: Date.now(),
+              };
     } catch (e) {
-      next = { status: previous, error: String(e), notLoggedIn: false, triedAt: Date.now() };
+      next = { status: previous, standings: previousStandings, error: String(e), notLoggedIn: false, triedAt: Date.now() };
     }
     cache.set(target, next);
     if (mine === seq.current) {
@@ -76,7 +90,7 @@ function ContestView({ contest, currentTask, visible, loggedIn, submissions, onS
       return;
     }
     const cached = cache.get(contest);
-    if (cached && Date.now() - cached.triedAt < STALE_MS) {
+    if (cached && !shouldReload(cached.triedAt, Date.now())) {
       seq.current += 1;
       setEntry(cached);
       setLoading(false);
@@ -103,6 +117,10 @@ function ContestView({ contest, currentTask, visible, loggedIn, submissions, onS
   }
   const status = entry?.status && entry.status.contest === contest ? entry.status : null;
   const tasks = status ? overlaySubmissions(status.tasks, contest, submissions) : [];
+  const standings = status ? (entry?.standings ?? null) : null;
+  const summary = standings?.summary ?? null;
+  // 予想 diff の列は、出せるコンテスト（理由がない）のときだけ出す
+  const showDifficulty = summary !== null && summary.note === null;
   return (
     <div className="contest-view">
       <div className="contest-header">
@@ -128,11 +146,37 @@ function ContestView({ contest, currentTask, visible, loggedIn, submissions, onS
           {entry.error}
         </p>
       )}
+      {standings && (
+        <div className="contest-standings">
+          {standings.notStarted && <p className="contest-note">コンテストが始まる前なので、順位表は読みません。</p>}
+          {summary && (
+            <>
+              <div className="contest-rank">{rankText(summary.mine)}</div>
+              {summary.performance !== null && (
+                <div className="contest-perf">
+                  予想 perf{" "}
+                  <span className="contest-rating" style={{ color: ratingColor(summary.performance) }}>
+                    {summary.performance}
+                  </span>
+                  （近似）
+                </div>
+              )}
+              {summary.note && <p className="contest-note">{summary.note}</p>}
+            </>
+          )}
+          {standings.error && (
+            <p className="contest-error" role="alert">
+              順位表：{standings.error}
+            </p>
+          )}
+        </div>
+      )}
       <ul className="contest-tasks">
         {tasks.map((task) => {
           const mark = task.accepted ? "✓" : task.count > 0 ? "✗" : "・";
           const state = task.accepted ? "accepted" : task.count > 0 ? "tried" : "none";
           const verdict = task.accepted ? "AC" : task.last ? `${task.last}（${task.count} 回）` : "未提出";
+          const difficulty = showDifficulty ? difficultyOf(summary, task.task) : null;
           return (
             <li key={task.task}>
               <button
@@ -147,6 +191,15 @@ function ContestView({ contest, currentTask, visible, loggedIn, submissions, onS
                 <span className="contest-label">{task.label}</span>
                 <span className="contest-name">{task.title}</span>
                 <span className="contest-verdict">{verdict}</span>
+                {showDifficulty && (
+                  <span
+                    className="contest-diff"
+                    title="予想 diff（近似）"
+                    style={difficulty !== null ? { color: ratingColor(difficulty) } : undefined}
+                  >
+                    {difficulty !== null ? `diff ${difficulty}` : "—"}
+                  </span>
+                )}
               </button>
             </li>
           );

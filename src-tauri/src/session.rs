@@ -7,8 +7,8 @@
 // - ログインのページへ移されたら、ログインが切れたとみなし、Keychain の値を消す
 //
 // 限界：/usr/bin/security で作った項目は、同じ利用者の権限で動くほかのプログラムが確認なしに読める【推測】（D-147）
-use std::io::Write;
-use std::process::{Command, Stdio};
+use std::io::{Read, Write};
+use std::process::{Child, Command, Output, Stdio};
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, Ordering};
 
@@ -274,6 +274,24 @@ pub struct Reply {
     pub body: String,
 }
 
+// 大きい応答（順位表の JSON。Phase 21。D-233）を読むときの上限。
+// received は受け取る（圧縮した）大きさで、curl の --max-filesize に渡す（curl はこちらにしか効かない）。
+// expanded は展開したあとの curl の出力（見出しを含む）の大きさで、超えたら curl を止めて使わない
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct LargeLimits {
+    pub received: u64,
+    pub expanded: usize,
+}
+
+// 順位表の上限（D-233。受け取り 20 MB・展開したあと 50 MB）
+pub const STANDINGS_LIMITS: LargeLimits = LargeLimits {
+    received: 20_000_000,
+    expanded: 50_000_000,
+};
+
+// 応答が上限を超えたときの文の頭
+pub const TOO_LARGE: &str = "応答が大きすぎるので使いません";
+
 // curl の設定の引用符の中に書けるようにする（curl の設定では \\ \" \t \n \r \v が使える）
 fn quote_config(value: &str) -> String {
     let mut quoted = String::with_capacity(value.len() + 2);
@@ -309,6 +327,10 @@ pub(crate) fn curl_failure(prefix: &str, code: Option<i32>, stderr: &str) -> Str
         Some(35) => Some(
             "安全な接続（TLS）を始められませんでした。ネットワークの状態を確かめて、もう一度試してください",
         ),
+        // 受け取る大きさが --max-filesize を超えた（Phase 21。順位表。D-233）
+        Some(63) => {
+            Some("応答が大きすぎるので、読むのをやめました（受け取る大きさの上限を超えています）")
+        }
         _ => None,
     };
     let detail = stderr.trim();
@@ -394,11 +416,25 @@ impl Client {
     // セッションを付けて url を読む（form があれば POST）。リダイレクトはたどらない。
     // ログインしていない・ログインのページへ移されたら Err(NOT_LOGGED_IN)（Keychain の値も消す）
     pub fn request(&self, url: &str, form: &[(&str, &str)]) -> Result<Reply, String> {
+        self.request_with(url, form, None)
+    }
+
+    // 大きい応答（順位表の JSON。Phase 21。D-233）を、圧縮して受け取って読む（GET）。上限は limits。ほかは request と同じ
+    pub fn request_large(&self, url: &str, limits: LargeLimits) -> Result<Reply, String> {
+        self.request_with(url, &[], Some(limits))
+    }
+
+    fn request_with(
+        &self,
+        url: &str,
+        form: &[(&str, &str)],
+        large: Option<LargeLimits>,
+    ) -> Result<Reply, String> {
         let session = self
             .keychain
             .load()?
             .ok_or_else(|| NOT_LOGGED_IN.to_string())?;
-        let (status, headers, body) = self.send(url, Some(&session), form)?;
+        let (status, headers, body) = self.send(url, Some(&session), form, large)?;
         if let Some(value) = rotated_session(&headers)
             && value != session
         {
@@ -418,7 +454,7 @@ impl Client {
 
     // セッションを付けずに url を読む（ログインなしで読めるページ。コンテストのトップなど）
     pub fn public(&self, url: &str) -> Result<Reply, String> {
-        let (status, headers, body) = self.send(url, None, &[])?;
+        let (status, headers, body) = self.send(url, None, &[], None)?;
         Ok(Reply {
             status,
             location: header(&headers, "location").next().map(str::to_string),
@@ -432,8 +468,9 @@ impl Client {
         url: &str,
         session: Option<&str>,
         form: &[(&str, &str)],
+        large: Option<LargeLimits>,
     ) -> Result<(u16, Vec<String>, String), String> {
-        run_curl(curl_command()?, self.proto, url, session, form)
+        run_curl(curl_command()?, self.proto, url, session, form, large)
     }
 }
 
@@ -473,13 +510,16 @@ fn windows_curl() -> Result<std::path::PathBuf, String> {
     }
 }
 
-// curl を 1 回動かす。設定（Cookie・URL・フォーム）は標準入力から渡す。引数には入れない
+// curl を 1 回動かす。設定（Cookie・URL・フォーム）は標準入力から渡す。引数には入れない。
+// large があれば（順位表。D-233）、圧縮を頼み（--compressed）、受け取る大きさの上限を large.received にし、
+// 展開したあとの出力を少しずつ読んで large.expanded を超えたら curl を止める。なければ今までどおり（8 MB・圧縮なし）
 fn run_curl(
     mut curl: Command,
     proto: &str,
     url: &str,
     session: Option<&str>,
     form: &[(&str, &str)],
+    large: Option<LargeLimits>,
 ) -> Result<(u16, Vec<String>, String), String> {
     let mut config = String::new();
     if let Some(session) = session {
@@ -495,22 +535,28 @@ fn run_curl(
             quote_config(&format!("{key}={value}"))
         ));
     }
+    let max_filesize = large.map_or_else(
+        || "8000000".to_string(),
+        |limits| limits.received.to_string(),
+    );
+    curl.args([
+        "--silent",
+        "--show-error",
+        "--include",
+        // 状態の JSON の URL の `sids[]` を、curl の範囲の書き方として読ませない
+        "--globoff",
+        "--proto",
+        proto,
+        "--max-time",
+        "30",
+        "--max-filesize",
+        &max_filesize,
+    ]);
+    if large.is_some() {
+        curl.arg("--compressed");
+    }
     let mut child = curl
-        .args([
-            "--silent",
-            "--show-error",
-            "--include",
-            // 状態の JSON の URL の `sids[]` を、curl の範囲の書き方として読ませない
-            "--globoff",
-            "--proto",
-            proto,
-            "--max-time",
-            "30",
-            "--max-filesize",
-            "8000000",
-            "--config",
-            "-",
-        ])
+        .args(["--config", "-"])
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
@@ -522,9 +568,12 @@ fn run_curl(
         .ok_or_else(|| "curl に渡せません".to_string())?
         .write_all(config.as_bytes())
         .map_err(|error| format!("curl に渡せません：{error}"))?;
-    let output = child
-        .wait_with_output()
-        .map_err(|error| format!("curl が終わりません：{error}"))?;
+    let output = match large {
+        None => child
+            .wait_with_output()
+            .map_err(|error| format!("curl が終わりません：{error}"))?,
+        Some(limits) => read_limited(child, limits.expanded)?,
+    };
     if !output.status.success() {
         return Err(curl_failure(
             "AtCoder につながりません",
@@ -534,6 +583,45 @@ fn run_curl(
     }
     let text = String::from_utf8_lossy(&output.stdout);
     Ok(split_response(&text))
+}
+
+// curl の出力（展開したあと）を、上限まで少しずつ読む。上限を超えたら curl を止めて断る。
+// 全部を読んでから比べると、圧縮で小さくした大きなデータでメモリを使い切るおそれがあるため（D-233）。
+// 標準エラーは、詰まらないように別のスレッドで読む
+fn read_limited(mut child: Child, limit: usize) -> Result<Output, String> {
+    let mut stdout = child
+        .stdout
+        .take()
+        .ok_or_else(|| "curl の出力を読めません".to_string())?;
+    let mut stderr = child
+        .stderr
+        .take()
+        .ok_or_else(|| "curl の出力を読めません".to_string())?;
+    let errors = std::thread::spawn(move || {
+        let mut text = Vec::new();
+        let _ = stderr.read_to_end(&mut text);
+        text
+    });
+    let mut body = Vec::new();
+    let read = (&mut stdout).take(limit as u64 + 1).read_to_end(&mut body);
+    if body.len() > limit {
+        let _ = child.kill();
+        let _ = child.wait();
+        let _ = errors.join();
+        return Err(format!(
+            "{TOO_LARGE}（展開したあとの大きさが上限の {limit} バイトを超えました）"
+        ));
+    }
+    read.map_err(|error| format!("curl の出力を読めません：{error}"))?;
+    let status = child
+        .wait()
+        .map_err(|error| format!("curl が終わりません：{error}"))?;
+    let stderr = errors.join().unwrap_or_default();
+    Ok(Output {
+        status,
+        stdout: body,
+        stderr,
+    })
 }
 
 // ログインのページへの移動か（/login、https://atcoder.jp/login?...）
@@ -711,7 +799,7 @@ fn confirm_session(client: &Client, url: &str, value: &str) -> Result<String, St
     if !valid_cookie_value(value) {
         return Err("ログインのセッションを読めません".to_string());
     }
-    let (status, headers, body) = client.send(url, Some(value), &[])?;
+    let (status, headers, body) = client.send(url, Some(value), &[], None)?;
     match user_screen_name(&body) {
         Some(name) if status == 200 => {
             let session = rotated_session(&headers).unwrap_or_else(|| value.to_string());
@@ -1448,6 +1536,174 @@ pub(crate) mod tests {
         (url, handle)
     }
 
+    // 手元の http の口（1 回だけ）。応答はバイト列で、書けなくても（curl が先に止めても）panic しない。受け取った要求の見出しを返す
+    pub(crate) fn serve_bytes(response: Vec<u8>) -> (String, std::thread::JoinHandle<String>) {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let url = format!(
+            "http://127.0.0.1:{}/contests/x/standings/json",
+            listener.local_addr().unwrap().port()
+        );
+        let handle = std::thread::spawn(move || {
+            let (stream, _) = listener.accept().unwrap();
+            let mut reader = BufReader::new(stream);
+            let mut head = String::new();
+            loop {
+                let mut line = String::new();
+                if reader.read_line(&mut line).unwrap_or(0) == 0 || line == "\r\n" {
+                    break;
+                }
+                head.push_str(&line);
+            }
+            let _ = reader.get_mut().write_all(&response);
+            head
+        });
+        (url, handle)
+    }
+
+    // CRC-32（gzip の終わりに付ける。多項式 0xEDB88320）
+    fn crc32(data: &[u8]) -> u32 {
+        let mut crc = 0xFFFF_FFFFu32;
+        for &byte in data {
+            crc ^= u32::from(byte);
+            for _ in 0..8 {
+                let mask = (crc & 1).wrapping_neg();
+                crc = (crc >> 1) ^ (0xEDB8_8320 & mask);
+            }
+        }
+        !crc
+    }
+
+    // 新しい依存を足さずに gzip を作る：圧縮しない形（stored）の deflate のブロックを並べる（RFC 1951・1952）
+    pub(crate) fn gzip_stored(data: &[u8]) -> Vec<u8> {
+        let mut out = vec![0x1f, 0x8b, 8, 0, 0, 0, 0, 0, 0, 0xff];
+        let chunks: Vec<&[u8]> = if data.is_empty() {
+            vec![&[][..]]
+        } else {
+            data.chunks(65_535).collect()
+        };
+        for (index, chunk) in chunks.iter().enumerate() {
+            out.push(u8::from(index + 1 == chunks.len()));
+            let length = chunk.len() as u16;
+            out.extend_from_slice(&length.to_le_bytes());
+            out.extend_from_slice(&(!length).to_le_bytes());
+            out.extend_from_slice(chunk);
+        }
+        out.extend_from_slice(&crc32(data).to_le_bytes());
+        out.extend_from_slice(&(data.len() as u32).to_le_bytes());
+        out
+    }
+
+    // gzip で圧縮した本文の応答
+    pub(crate) fn gzip_reply(body: &[u8]) -> Vec<u8> {
+        let compressed = gzip_stored(body);
+        let mut response = format!(
+            "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Encoding: gzip\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+            compressed.len()
+        )
+        .into_bytes();
+        response.extend_from_slice(&compressed);
+        response
+    }
+
+    #[test]
+    fn crc32_matches_the_known_value() {
+        // よく知られた確かめの値（"123456789" → CBF43926）
+        assert_eq!(crc32(b"123456789"), 0xCBF4_3926);
+    }
+
+    // Phase 21 T2（D-233）：大きい応答は圧縮を頼み、展開した本文を読む。セッションも付ける
+    #[test]
+    fn reads_compressed_large_responses() {
+        let keychain = TestKeychain::new("large-gzip");
+        keychain.0.save("large-session").unwrap();
+        let client = keychain.client();
+        let body = "{\"Fixed\":true,\"StandingsData\":[]}".repeat(50);
+        let (url, server) = serve_bytes(gzip_reply(body.as_bytes()));
+        // 先に結果を見る（つながらずに失敗したとき、つながりを待つ join で止まらないように）
+        let reply = client.request_large(&url, STANDINGS_LIMITS).unwrap();
+        let request = server.join().unwrap();
+        assert_eq!(reply.status, 200);
+        assert_eq!(reply.body, body);
+        assert!(
+            request.to_ascii_lowercase().contains("accept-encoding:"),
+            "{request}"
+        );
+        assert!(
+            request.contains("Cookie: REVEL_SESSION=large-session"),
+            "{request}"
+        );
+    }
+
+    // 展開したあとが上限を超えたら、curl を止めて使わない（理由は「大きすぎる」の形）。セッションは消さない
+    #[test]
+    fn refuses_large_responses_over_the_expanded_limit() {
+        let keychain = TestKeychain::new("large-expanded");
+        keychain.0.save("large-session").unwrap();
+        let client = keychain.client();
+        let limits = LargeLimits {
+            received: 20_000_000,
+            expanded: 1000,
+        };
+        let (url, server) = serve_bytes(gzip_reply("a".repeat(5000).as_bytes()));
+        let result = client.request_large(&url, limits);
+        // 先に結果を見る（つながらずに失敗したとき、つながりを待つ join で止まらないように）
+        let message = result.err().unwrap();
+        assert!(message.starts_with(TOO_LARGE), "{message}");
+        assert!(message.contains("1000"), "{message}");
+        server.join().unwrap();
+        assert_eq!(keychain.0.load().unwrap().as_deref(), Some("large-session"));
+    }
+
+    // 受け取る大きさが上限（--max-filesize）を超えたら、curl が止まり、「大きすぎる」の形の理由になる
+    #[test]
+    fn refuses_large_responses_over_the_received_limit() {
+        let keychain = TestKeychain::new("large-received");
+        keychain.0.save("large-session").unwrap();
+        let client = keychain.client();
+        let limits = LargeLimits {
+            received: 1000,
+            expanded: 50_000_000,
+        };
+        let (url, server) = serve_bytes(gzip_reply("a".repeat(5000).as_bytes()));
+        let result = client.request_large(&url, limits);
+        // 先に結果を見る（つながらずに失敗したとき、つながりを待つ join で止まらないように）
+        let message = result.err().unwrap();
+        assert!(message.contains("大きすぎる"), "{message}");
+        assert!(
+            !message.contains("large-session"),
+            "エラーの文に値が出ました"
+        );
+        server.join().unwrap();
+    }
+
+    // 今までの読み方（request）は、圧縮を頼まない（Phase 21 で変えていない）
+    #[test]
+    fn plain_requests_do_not_ask_for_compression() {
+        let keychain = TestKeychain::new("plain");
+        keychain.0.save("plain-session").unwrap();
+        let client = keychain.client();
+        let (url, server) = serve_bytes(
+            b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\nok".to_vec(),
+        );
+        let reply = client.request(&url, &[]).unwrap();
+        let request = server.join().unwrap();
+        assert_eq!(reply.body, "ok");
+        assert!(
+            !request.to_ascii_lowercase().contains("accept-encoding:"),
+            "{request}"
+        );
+    }
+
+    #[test]
+    fn explains_the_received_size_limit() {
+        let text = curl_failure("x", Some(63), "curl: (63) Maximum file size exceeded\n");
+        assert!(text.contains("大きすぎる"), "{text}");
+        assert!(
+            text.ends_with("（curl: (63) Maximum file size exceeded）"),
+            "{text}"
+        );
+    }
+
     #[test]
     fn posts_with_session_and_rotates_cookie() {
         let keychain = TestKeychain::new("post");
@@ -1597,7 +1853,7 @@ pub(crate) mod tests {
             serve_once("HTTP/1.1 200 OK\r\nContent-Length: 0\r\nConnection: close\r\n\r\n");
         let mut curl = curl_command().unwrap();
         curl.env("CURL_HOME", &dir);
-        let result = run_curl(curl, "=http", &url, Some("fake-value"), &[]);
+        let result = run_curl(curl, "=http", &url, Some("fake-value"), &[], None);
         let _ = std::fs::remove_dir_all(&dir);
         // curl が応答を受け取っていれば、サーバーは接続を受けて終わっているので、join で待ち続けない
         assert!(result.is_ok(), "{:?}", result.err());
@@ -1628,6 +1884,7 @@ pub(crate) mod tests {
             "http://127.0.0.1:9/x",
             Some(MARK),
             &[("key", "form-value")],
+            None,
         );
         let recorded = std::fs::read_to_string(&path);
         let _ = std::fs::remove_file(&path);
@@ -1658,6 +1915,54 @@ pub(crate) mod tests {
             format!(
                 "cookie = \"REVEL_SESSION={MARK}\"\nurl = \"http://127.0.0.1:9/x\"\ndata-urlencode = \"key=form-value\"\n"
             )
+        );
+    }
+
+    // Phase 21 T2：大きい応答の読み方の引数。圧縮を頼み、受け取る大きさの上限は 20,000,000 バイト。Cookie は今までどおり標準入力だけ
+    #[cfg(windows)]
+    #[test]
+    fn large_reads_ask_for_compression_with_the_standings_limit() {
+        const MARK: &str = "secret-mark-cookie";
+        let path = std::env::temp_dir().join(format!(
+            "atcoder-studio-curl-record-large-{}",
+            std::process::id()
+        ));
+        let mut child = Command::new(crate::process::test_child_path());
+        child.arg(format!("record:{}", path.display()));
+        let result = run_curl(
+            child,
+            "=http",
+            "http://127.0.0.1:9/x",
+            Some(MARK),
+            &[],
+            Some(STANDINGS_LIMITS),
+        );
+        let recorded = std::fs::read_to_string(&path);
+        let _ = std::fs::remove_file(&path);
+        assert!(result.is_ok(), "{result:?}");
+        let recorded = recorded.unwrap();
+        let (args, stdin) = recorded.split_once("\n\n").unwrap();
+        assert_eq!(
+            args.lines().collect::<Vec<_>>(),
+            [
+                "--silent",
+                "--show-error",
+                "--include",
+                "--globoff",
+                "--proto",
+                "=http",
+                "--max-time",
+                "30",
+                "--max-filesize",
+                "20000000",
+                "--compressed",
+                "--config",
+                "-",
+            ]
+        );
+        assert_eq!(
+            stdin,
+            format!("cookie = \"REVEL_SESSION={MARK}\"\nurl = \"http://127.0.0.1:9/x\"\n")
         );
     }
 

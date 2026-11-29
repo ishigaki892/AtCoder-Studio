@@ -866,6 +866,35 @@ body.dragging-horizontal * {
   white-space: nowrap;
 }
 
+/* 順位・予想 perf・予想 diff（Phase 21。D-230）。数字の色はレートの色（standingsView.ts） */
+.contest-standings {
+  padding: 0 12px 6px;
+  font-size: 12px;
+}
+
+.contest-standings .contest-note,
+.contest-standings .contest-error {
+  margin: 4px 0;
+}
+
+.contest-rank,
+.contest-perf {
+  color: var(--fg-default);
+  overflow-wrap: anywhere;
+}
+
+.contest-rating {
+  font-weight: 600;
+}
+
+.contest-diff {
+  flex: none;
+  min-width: 56px;
+  color: var(--fg-muted);
+  text-align: right;
+  white-space: nowrap;
+}
+
 .contest-link {
   align-self: flex-start;
   margin: 8px 12px;
