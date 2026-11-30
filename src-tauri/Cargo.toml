@@ -28,6 +28,8 @@ trash = "5.2.9"
 dom_query = { version = "0.28.0", default-features = false }
 # フォルダ全体の検索の正規表現（Phase 12 作業 2。D-183）。Tauri の依存として Cargo.lock にあった版と同じ
 regex = "1.13.1"
+# 判定・コンテストの開始の通知（Phase 22。docs/windows-features-plan.md 5 章の決めたこと 1）。元の版と同じ 2.7.0。Rust 側だけで使う
+tauri-plugin-notification = "=2.7.0"
 
 [target.'cfg(unix)'.dependencies]
 libc = "0.2.190"

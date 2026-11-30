@@ -169,6 +169,35 @@ fn parse_submit(value: &Value, problems: &mut Vec<String>) -> SubmitSettings {
     submit
 }
 
+// settings.json の通知の設定（Phase 22。元の版の D-239。docs/windows-features-plan.md 5 章）。
+// 書いていない・読めない項目は false（通知しない）
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct NotifySettings {
+    // IDE から出した提出の判定が決まったとき
+    pub judge: bool,
+    // 残り時間を出しているコンテストが始まったとき
+    pub contest_start: bool,
+}
+
+fn parse_notify(value: &Value, problems: &mut Vec<String>) -> NotifySettings {
+    let mut notify = NotifySettings::default();
+    if let Some(section) = section(value, "notify", problems) {
+        // flag は「なければ・読めなければ true」なので使わない（通知は、なければ・読めなければ false）
+        let mut read = |key: &str| match section.get(key) {
+            None => false,
+            Some(Value::Bool(on)) => *on,
+            Some(_) => {
+                problems.push(format!("notify.{key}（true か false にしてください）"));
+                false
+            }
+        };
+        notify.judge = read("judge");
+        notify.contest_start = read("contestStart");
+    }
+    notify
+}
+
 // settings.json の問題文の欄の設定（Phase 15 作業 3。D-196・D-197）
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -372,6 +401,14 @@ pub fn submit_settings(dir: &Path) -> SubmitSettings {
     match reread_settings(dir) {
         Ok(Some(loaded)) => loaded.submit,
         _ => SubmitSettings::default(),
+    }
+}
+
+// 通知を出すときに読む（Phase 22）。読めない・ないときは既定（通知しない）
+pub fn notify_settings(dir: &Path) -> NotifySettings {
+    match reread_settings(dir) {
+        Ok(Some(loaded)) => loaded.notify,
+        _ => NotifySettings::default(),
     }
 }
 
@@ -744,6 +781,7 @@ pub struct LoadedSettings {
     pub invalid: Vec<String>,
     pub appearance: Appearance,
     pub submit: SubmitSettings,
+    pub notify: NotifySettings,
     pub problem: ProblemSettings,
     pub cpp: CppSettings,
     pub python: PythonSettings,
@@ -770,6 +808,7 @@ fn parse_settings(value: Value) -> Option<LoadedSettings> {
     }
     let (appearance, mut appearance_problems) = parse_appearance(&value);
     let submit = parse_submit(&value, &mut appearance_problems);
+    let notify = parse_notify(&value, &mut appearance_problems);
     let problem = parse_problem_settings(&value, &mut appearance_problems);
     let cpp = parse_cpp_settings(&value, &mut appearance_problems);
     let python = parse_python_settings(&value, &mut appearance_problems);
@@ -780,6 +819,7 @@ fn parse_settings(value: Value) -> Option<LoadedSettings> {
         invalid,
         appearance,
         submit,
+        notify,
         problem,
         cpp,
         python,
@@ -817,13 +857,14 @@ pub fn settings_stamp(dir: &Path) -> Option<(SystemTime, u64)> {
     Some((metadata.modified().ok()?, metadata.len()))
 }
 
-// 設定の画面の保存（作業 6b。D-159）。今のファイルの keyBindings・colors と、editor・problem・submit・python の
+// 設定の画面の保存（作業 6b。D-159）。今のファイルの keyBindings・colors と、editor・problem・submit・notify・python の
 // 設定の画面で扱う項目だけを入れ替え、ほかの項目は残す（python は interpreter だけ。処理系のパスは残す。Phase 19 作業 3。D-221）。読めないファイル（JSON の誤り・版の違い）には書かない
 pub fn write_settings(
     dir: &Path,
     key_bindings: &[KeyBinding],
     appearance: &Appearance,
     submit: &SubmitSettings,
+    notify: &NotifySettings,
     problem_settings: &ProblemSettings,
     interpreter: Interpreter,
 ) -> Result<(), String> {
@@ -887,6 +928,14 @@ pub fn write_settings(
     );
     merge_section(
         object,
+        "notify",
+        serde_json::json!({
+            "judge": notify.judge,
+            "contestStart": notify.contest_start,
+        }),
+    );
+    merge_section(
+        object,
         "python",
         serde_json::json!({ "interpreter": interpreter }),
     );
@@ -924,6 +973,7 @@ pub fn write_default_settings(dir: &Path) -> Result<(), String> {
             "language": "rust",
         },
         "submit": { "testBeforeSubmit": true, "confirmDialog": true },
+        "notify": { "judge": false, "contestStart": false },
         "cpp": { "compiler": "" },
         "python": { "interpreter": "cpython", "cpython": "", "pypy": "" },
     });
@@ -1383,6 +1433,7 @@ mod tests {
             &bindings,
             &appearance,
             &SubmitSettings::default(),
+            &NotifySettings::default(),
             &ProblemSettings::default(),
             Interpreter::Cpython,
         )
@@ -1419,6 +1470,7 @@ mod tests {
                 &bindings,
                 &bad,
                 &SubmitSettings::default(),
+                &NotifySettings::default(),
                 &ProblemSettings::default(),
                 Interpreter::Cpython
             )
@@ -1433,6 +1485,7 @@ mod tests {
                 &bindings,
                 &appearance,
                 &SubmitSettings::default(),
+                &NotifySettings::default(),
                 &ProblemSettings::default(),
                 Interpreter::Cpython
             )
@@ -1446,6 +1499,7 @@ mod tests {
             &bindings,
             &appearance,
             &SubmitSettings::default(),
+            &NotifySettings::default(),
             &ProblemSettings::default(),
             Interpreter::Cpython,
         )
@@ -1491,6 +1545,7 @@ mod tests {
             &[],
             &Appearance::default(),
             &submit,
+            &NotifySettings::default(),
             &ProblemSettings::default(),
             Interpreter::Cpython,
         )
@@ -1499,6 +1554,98 @@ mod tests {
         // 初めての起動で作る settings.json にも書く
         write_default_settings(&dir.0).unwrap();
         assert_eq!(submit_settings(&dir.0), SubmitSettings::default());
+    }
+
+    // Phase 22：通知の設定。書いていない・読めないときは通知しない（false）
+    #[test]
+    fn reads_and_writes_notify_settings() {
+        let dir = TempDir::new("notify");
+        let off = NotifySettings {
+            judge: false,
+            contest_start: false,
+        };
+        assert_eq!(NotifySettings::default(), off);
+        assert_eq!(notify_settings(&dir.0), off);
+        ensure_dir(&dir.0).unwrap();
+        fs::write(dir.0.join(SETTINGS_FILE), "{ broken").unwrap();
+        assert_eq!(notify_settings(&dir.0), off);
+        // 片方だけ書いてある（書いていない方は false）
+        fs::write(
+            dir.0.join(SETTINGS_FILE),
+            r#"{"version": 1, "notify": {"judge": true}}"#,
+        )
+        .unwrap();
+        assert_eq!(
+            notify_settings(&dir.0),
+            NotifySettings {
+                judge: true,
+                contest_start: false
+            }
+        );
+        // 片方だけ書いてある・片方が読めない
+        fs::write(
+            dir.0.join(SETTINGS_FILE),
+            r#"{"version": 1, "notify": {"judge": true, "contestStart": "yes"}}"#,
+        )
+        .unwrap();
+        let Ok(Loaded::Ok(loaded)) = load_settings(&dir.0) else {
+            panic!("読めるはず");
+        };
+        assert_eq!(
+            loaded.notify,
+            NotifySettings {
+                judge: true,
+                contest_start: false
+            }
+        );
+        assert_eq!(
+            loaded.appearance_problems,
+            vec!["notify.contestStart（true か false にしてください）".to_string()]
+        );
+        // notify がオブジェクトでなければ、読めない項目として知らせる
+        fs::write(
+            dir.0.join(SETTINGS_FILE),
+            r#"{"version": 1, "notify": true, "submit": {"testBeforeSubmit": true}}"#,
+        )
+        .unwrap();
+        let Ok(Loaded::Ok(loaded)) = load_settings(&dir.0) else {
+            panic!("読めるはず");
+        };
+        assert_eq!(loaded.notify, off);
+        assert_eq!(loaded.appearance_problems, vec!["notify".to_string()]);
+        // 書いて読み直す。notify の欄のほかの項目と、ほかの欄は残る
+        fs::write(
+            dir.0.join(SETTINGS_FILE),
+            r#"{"version": 1, "notify": {"judge": true, "extra": 1}, "standings": {"follow": []}}"#,
+        )
+        .unwrap();
+        let notify = NotifySettings {
+            judge: false,
+            contest_start: true,
+        };
+        write_settings(
+            &dir.0,
+            &[],
+            &Appearance::default(),
+            &SubmitSettings::default(),
+            &notify,
+            &ProblemSettings::default(),
+            Interpreter::Cpython,
+        )
+        .unwrap();
+        assert_eq!(notify_settings(&dir.0), notify);
+        let written: Value =
+            serde_json::from_slice(&fs::read(dir.0.join(SETTINGS_FILE)).unwrap()).unwrap();
+        assert_eq!(written["notify"]["extra"], 1);
+        assert_eq!(written["notify"]["contestStart"], true);
+        assert!(written["standings"].is_object());
+        // 初めての起動で作る settings.json には、どちらも false で書く
+        write_default_settings(&dir.0).unwrap();
+        let written: Value =
+            serde_json::from_slice(&fs::read(dir.0.join(SETTINGS_FILE)).unwrap()).unwrap();
+        assert_eq!(written["notify"]["judge"], false);
+        assert_eq!(written["notify"]["contestStart"], false);
+        assert_eq!(notify_settings(&dir.0), off);
     }
 
     #[test]
@@ -1539,6 +1686,7 @@ mod tests {
                 &[],
                 &Appearance::default(),
                 &SubmitSettings::default(),
+                &NotifySettings::default(),
                 &ProblemSettings::default(),
                 interpreter,
             )
@@ -1688,6 +1836,7 @@ mod tests {
             &[],
             &Appearance::default(),
             &SubmitSettings::default(),
+            &NotifySettings::default(),
             &ProblemSettings::default(),
             Interpreter::Pypy,
         )
@@ -1808,6 +1957,7 @@ mod tests {
             &[],
             &appearance,
             &SubmitSettings::default(),
+            &NotifySettings::default(),
             &problem,
             Interpreter::Cpython,
         )
@@ -1829,6 +1979,7 @@ mod tests {
                 &[],
                 &appearance,
                 &SubmitSettings::default(),
+                &NotifySettings::default(),
                 &bad,
                 Interpreter::Cpython
             )

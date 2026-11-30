@@ -31,8 +31,8 @@ use crate::session::{self, Keychain, SessionState, SessionView};
 use crate::snippets;
 use crate::sources::{self, ReadOnlySource};
 use crate::storage::{
-    self, Appearance, KeyBinding, Layout, Loaded, LoadedSettings, ProblemSettings, SavedState,
-    SubmitSettings,
+    self, Appearance, KeyBinding, Layout, Loaded, LoadedSettings, NotifySettings, ProblemSettings,
+    SavedState, SubmitSettings,
 };
 use crate::submit::{self, SubmissionView, SubmitOutcome};
 use crate::toolchain::{self, Target};
@@ -1639,6 +1639,8 @@ pub struct SettingsView {
     appearance: Appearance,
     // 提出の設定（D-162）。画面は表示と設定の画面に使うだけで、提出のときは Rust 側が読み直す
     submit: SubmitSettings,
+    // 通知の設定（Phase 22）。画面は設定の画面に使うだけで、通知を出すときは Rust 側が読み直す
+    notify: NotifySettings,
     // 問題文の欄の設定（D-196・D-197）
     problem: ProblemSettings,
     // Python の設定（Phase 19 作業 3。D-221）。設定の画面は処理系を選ぶのに使う。動かすときは Rust 側が読み直す
@@ -1654,6 +1656,7 @@ impl SettingsView {
             invalid_key_bindings: loaded.invalid,
             appearance: loaded.appearance,
             submit: loaded.submit,
+            notify: loaded.notify,
             problem: loaded.problem,
             python: loaded.python,
             appearance_problems: loaded.appearance_problems,
@@ -1666,6 +1669,7 @@ impl SettingsView {
             invalid_key_bindings: Vec::new(),
             appearance: Appearance::default(),
             submit: SubmitSettings::default(),
+            notify: NotifySettings::default(),
             problem: ProblemSettings::default(),
             python: PythonSettings::default(),
             appearance_problems: Vec::new(),
@@ -1954,14 +1958,17 @@ pub enum SaveSettingsOutcome {
 
 // 設定の画面の保存（作業 6b。D-159）。提出の確認のダイアログを省く設定（submit.confirmDialog を false）に
 // 変えるときは、OS のダイアログで確かめる（D-162。画面だけでは省くようにできない）。
-// async のコマンドはメインスレッドの外で動くので、確認の画面を待ってもメインスレッドは止まらない
+// async のコマンドはメインスレッドの外で動くので、確認の画面を待ってもメインスレッドは止まらない。
+// 通知（Phase 22）：画面が notify を渡さなければ、今のファイルの値のまま。どちらかをオフからオンにして保存したら、テストの通知を 1 回出す
 #[tauri::command]
+#[allow(clippy::too_many_arguments)]
 pub async fn save_settings(
     app: AppHandle,
     stamp: State<'_, SettingsStamp>,
     key_bindings: Vec<KeyBinding>,
     appearance: Appearance,
     submit: SubmitSettings,
+    notify: Option<NotifySettings>,
     problem: ProblemSettings,
     interpreter: Interpreter,
 ) -> Result<SaveSettingsOutcome, String> {
@@ -1970,6 +1977,8 @@ pub async fn save_settings(
     if !stamp.is_current(&dir)? {
         return Ok(SaveSettingsOutcome::ChangedOutside);
     }
+    let notify_before = storage::notify_settings(&dir);
+    let notify = notify.unwrap_or(notify_before);
     if storage::submit_settings(&dir).confirm_dialog && !submit.confirm_dialog {
         let confirmed = app
             .dialog()
@@ -1996,10 +2005,14 @@ pub async fn save_settings(
         &key_bindings,
         &appearance,
         &submit,
+        &notify,
         &problem,
         interpreter,
     )?;
     stamp.update(&dir)?;
+    if crate::notify::turned_on(&notify_before, &notify) {
+        crate::notify::show(&app, crate::notify::test_message());
+    }
     Ok(SaveSettingsOutcome::Saved)
 }
 

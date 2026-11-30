@@ -10,6 +10,7 @@ mod interactive;
 mod language;
 mod lsp;
 mod menu;
+mod notify;
 mod open;
 mod problem;
 mod process;
@@ -83,6 +84,8 @@ pub fn run() {
     tauri::Builder::default()
         // フォルダ選択の画面を Rust 側から開くために使う。WebView には dialog の権限を与えない（capability に入れない）
         .plugin(tauri_plugin_dialog::init())
+        // 判定・コンテストの開始の通知（Phase 22。notify.rs）。Rust 側からだけ使う。WebView には notification の権限を与えない（capability に入れない）
+        .plugin(tauri_plugin_notification::init())
         .manage(commands::Workspace::default())
         .manage(Closing::default())
         .manage(run::RunControl::default())
