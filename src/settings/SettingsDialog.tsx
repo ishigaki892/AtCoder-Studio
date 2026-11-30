@@ -15,6 +15,7 @@ import {
   type Appearance,
   type Interpreter,
   type LoadedKeyBinding,
+  type NotifySettings,
   type ProblemSettings,
   type PythonSettings,
   type SubmitSettings,
@@ -38,6 +39,7 @@ import {
 import { remeasureEditor } from "../editor/Editor";
 import { IS_WINDOWS } from "../panels/logLinks";
 import { pythonSearchNote } from "./pythonNote";
+import { notifyNote, SETTINGS_SECTIONS, willTestNotify, type Section } from "./notifySettings";
 
 // 言語ごとの、今読めているスニペットと、ファイルを読めなかったときの理由（D-187・D-213）
 export type SnippetsViews = Record<Language, { loaded: LoadedSnippets | null; error: string | null }>;
@@ -45,8 +47,6 @@ export type SnippetsViews = Record<Language, { loaded: LoadedSnippets | null; er
 type Keys = Omit<KeyBinding, "command">;
 // コマンドごとの割り当て。null は「なし」
 type Assigned = Record<Command, Keys | null>;
-
-type Section = "keys" | "colors" | "view" | "problem" | "submit" | "python" | "snippets" | "templates";
 
 const MIN_FONT_SIZE = 8;
 const MAX_FONT_SIZE = 32;
@@ -105,6 +105,8 @@ type Props = {
   appearance: Appearance;
   // 今使っている提出の設定（D-162）
   submit: SubmitSettings;
+  // 今の通知の設定（Phase 22）
+  notify: NotifySettings;
   // 今使っている問題文の欄の設定（D-196・D-197）
   problem: ProblemSettings;
   // 今の Python の設定（D-221）。画面で変えるのは処理系だけ
@@ -113,7 +115,13 @@ type Props = {
   resetSeq: number;
   onClose: () => void;
   // 保存できた。App は見た目と提出の設定を覚える
-  onSaved: (appearance: Appearance, submit: SubmitSettings, problem: ProblemSettings, interpreter: Interpreter) => void;
+  onSaved: (
+    appearance: Appearance,
+    submit: SubmitSettings,
+    notify: NotifySettings,
+    problem: ProblemSettings,
+    interpreter: Interpreter,
+  ) => void;
   // 外で変わっていて保存できなかった。App が読み直す（resetSeq が進む）
   onReload: () => Promise<void>;
   onOpenJson: () => void;
@@ -127,6 +135,7 @@ type Props = {
 function SettingsDialog({
   appearance,
   submit,
+  notify,
   problem,
   python,
   resetSeq,
@@ -142,6 +151,7 @@ function SettingsDialog({
   const [assigned, setAssigned] = useState<Assigned>(currentAssigned);
   const [draft, setDraft] = useState<Appearance>(appearance);
   const [submitDraft, setSubmitDraft] = useState<SubmitSettings>(submit);
+  const [notifyDraft, setNotifyDraft] = useState<NotifySettings>(notify);
   const [problemDraft, setProblemDraft] = useState<ProblemSettings>(problem);
   const [interpreterDraft, setInterpreterDraft] = useState<Interpreter>(python.interpreter);
   const [capturing, setCapturing] = useState<Command | null>(null);
@@ -157,6 +167,7 @@ function SettingsDialog({
     setAssigned(currentAssigned());
     setDraft(appearance);
     setSubmitDraft(submit);
+    setNotifyDraft(notify);
     setProblemDraft(problem);
     setInterpreterDraft(python.interpreter);
     setCapturing(null);
@@ -257,7 +268,7 @@ function SettingsDialog({
     });
     setSaving(true);
     try {
-      const outcome = await saveSettings(bindings, draft, submitDraft, problemDraft, interpreterDraft);
+      const outcome = await saveSettings(bindings, draft, submitDraft, notifyDraft, problemDraft, interpreterDraft);
       if (outcome === "changedOutside") {
         await onReload();
         return;
@@ -267,7 +278,7 @@ function SettingsDialog({
         return;
       }
       setKeyBindings(bindings);
-      onSaved(draft, submitDraft, problemDraft, interpreterDraft);
+      onSaved(draft, submitDraft, notifyDraft, problemDraft, interpreterDraft);
       onClose();
     } catch (e) {
       setNotice(String(e));
@@ -281,18 +292,7 @@ function SettingsDialog({
       <div className="settings-dialog" role="dialog" aria-modal="true" aria-label="設定">
         <div className="settings-head">
           <div className="settings-tabs" role="tablist">
-            {(
-              [
-                ["keys", "キー"],
-                ["colors", "色"],
-                ["view", "表示"],
-                ["problem", "問題文"],
-                ["submit", "提出"],
-                ["python", "Python"],
-                ["snippets", "スニペット"],
-                ["templates", "テンプレート"],
-              ] as const
-            ).map(([id, label]) => (
+            {SETTINGS_SECTIONS.map(([id, label]) => (
               <button
                 key={id}
                 type="button"
@@ -327,6 +327,13 @@ function SettingsDialog({
             <SubmitSection
               draft={submitDraft}
               onToggle={(which, on) => setSubmitDraft((current) => ({ ...current, [which]: on }))}
+            />
+          )}
+          {section === "notify" && (
+            <NotifySection
+              draft={notifyDraft}
+              testOnSave={willTestNotify(notify, notifyDraft)}
+              onToggle={(which, on) => setNotifyDraft((current) => ({ ...current, [which]: on }))}
             />
           )}
           {section === "snippets" && (
@@ -601,6 +608,36 @@ function SubmitSection({
         サンプルがない問題・目視確認のケースがある問題・注意があるときは、今までどおり確認します。出さないようにして保存するときは、OS
         の確認が出ます。
       </p>
+    </div>
+  );
+}
+
+// 通知（Phase 22。元の版の D-239）。出すのは Rust 側（notify.rs）。オフからオンにして保存したら、Rust 側がテストの通知を出す
+function NotifySection({
+  draft,
+  testOnSave,
+  onToggle,
+}: {
+  draft: NotifySettings;
+  testOnSave: boolean;
+  onToggle: (which: "judge" | "contestStart", on: boolean) => void;
+}) {
+  return (
+    <div className="settings-view">
+      <label className="settings-check">
+        <input type="checkbox" checked={draft.judge} onChange={(event) => onToggle("judge", event.target.checked)} />
+        IDE から提出したものの判定が決まったら知らせる
+      </label>
+      <label className="settings-check">
+        <input
+          type="checkbox"
+          checked={draft.contestStart}
+          onChange={(event) => onToggle("contestStart", event.target.checked)}
+        />
+        ツールバーに残り時間を出しているコンテストが始まったら知らせる（1 回だけ）
+      </label>
+      <p className="settings-note">{notifyNote(IS_WINDOWS)}</p>
+      {testOnSave && <p className="settings-note">保存すると、テストの通知を 1 回出します。</p>}
     </div>
   );
 }
