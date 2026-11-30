@@ -26,9 +26,9 @@ test("テストの通知は、どちらかをオフからオンにして保存�
   assert.equal(willTestNotify(s(false, true), s(false, true)), false);
 });
 
-test("説明：Windows は Windows の設定の「通知」と応答不可を書き、macOS の言葉は出さない", () => {
+test("説明：Windows は通知領域のアイコン・Windows の設定の「通知」・応答不可を書き、macOS の言葉は出さない", () => {
   const note = notifyNote(true);
-  for (const part of ["IDE の窓が手前にないときだけ", "テストの通知", "Windows の設定", "応答不可"]) {
+  for (const part of ["IDE の窓が手前にないときだけ", "テストの通知", "通知領域", "10 秒", "Windows の設定", "応答不可"]) {
     assert.ok(note.includes(part), `「${part}」がない：${note}`);
   }
   for (const part of ["macOS", "システム設定", "Mac"]) {

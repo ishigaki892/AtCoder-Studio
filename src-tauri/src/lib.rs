@@ -81,11 +81,14 @@ fn disable_browser_keys<R: tauri::Runtime>(window: &tauri::WebviewWindow<R>) {
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
-    tauri::Builder::default()
+    let builder = tauri::Builder::default();
+    // 判定・コンテストの開始の通知（Phase 22。notify.rs）。macOS だけ（Windows は Shell_NotifyIconW）。
+    // Rust 側からだけ使う。WebView には notification の権限を与えない（capability に入れない）
+    #[cfg(target_os = "macos")]
+    let builder = builder.plugin(tauri_plugin_notification::init());
+    builder
         // フォルダ選択の画面を Rust 側から開くために使う。WebView には dialog の権限を与えない（capability に入れない）
         .plugin(tauri_plugin_dialog::init())
-        // 判定・コンテストの開始の通知（Phase 22。notify.rs）。Rust 側からだけ使う。WebView には notification の権限を与えない（capability に入れない）
-        .plugin(tauri_plugin_notification::init())
         .manage(commands::Workspace::default())
         .manage(Closing::default())
         .manage(run::RunControl::default())
@@ -233,6 +236,9 @@ pub fn run() {
                 app.state::<run::RunControl>().stop_and_wait();
                 // rust-analyzer も止める（D-124）
                 app.state::<lsp::LspControl>().stop();
+                // 通知領域のアイコンを消す（Phase 22。Windows の通知）
+                #[cfg(windows)]
+                notify::remove_icon();
             }
         });
 }

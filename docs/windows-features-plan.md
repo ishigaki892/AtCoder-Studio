@@ -499,6 +499,9 @@ macOS への影響
 - T2：通知の依存・notify.rs（テストの通知）・設定の notify（storage.rs）とテスト
 - T3：設定の画面の「通知」のタブ（オフからオンにして保存したらテストの通知）と TS のテスト
 - T3 のあと：release の exe を作り、テストの通知を画面で確かめる（CP3a）。入れていない exe で通知が出ない・ほかのアプリの名前で出るとわかったら、止まって B（Shell_NotifyIconW）を相談する
+  - 追記：CP3a は「Windows PowerShell」の名前で出て、target\release の外に写した exe（CP3b）では出なかった。CP2 で B1 に決めた（決めたこと 1 の追記）
+- T3b：Windows の通知を Shell_NotifyIconW に替え、プラグインを macOS だけにした所と、題・本文の切り方のテスト。usage.md の通知の説明と、設定の画面の Windows の説明の文
+- T3b のあと：release の exe を作り、target\release の中と、作業用の場所に写したものの両方で、テストの通知を画面で確かめる（CP3c）。「AtCoder Studio」の名前で出たら T4 へ進み、出ない・違う名前なら止まる
 - T4：残り時間の Rust（TopCache の印と忘れ方・contest_period・登録）とテスト
 - T5：残り時間の画面（ContestClock・表示の形・選択欄の「一覧」）と TS のテスト
 - T6：判定の通知・開始の通知のスレッドとテスト
@@ -508,6 +511,14 @@ macOS への影響
 
 決めたこと（F6。CP1 の返事で、利用者が決めた。2026-11-30）
 1. 通知は tauri-plugin-notification 2.7.0（上の「新しい依存」）。T1 のあと、通知の依存とテストの通知だけを先に作り、CP3a で確かめる。capabilities/default.json と build.rs を変えるときは、わけを CP の報告に書く
+   - 追記（2026-12-01。CP3a・CP3b のあとの CP2 で、利用者が A〔B1〕を選んだ）：**例外として、Windows と macOS で通知の出し方を分ける**。
+     Windows は、通知領域のアイコンの吹き出し（Shell_NotifyIconW。windows-sys の今の機能 Win32_UI_Shell・Win32_UI_WindowsAndMessaging。新しい依存・機能は足さない）。
+     macOS は tauri-plugin-notification 2.7.0 のまま（Cargo.toml の `[target.'cfg(target_os = "macos")'.dependencies]` に移した。lib.rs の .plugin(...) も cfg(target_os = "macos")）。ほか（Linux など）は何もしない
+   - わけ：プラグインは、インストーラーで入れていない exe では、target\release の中なら AUMID を付けず「Windows PowerShell」の名前で出し（CP3a）、
+     外では identifier を AUMID に付けるが、Windows に登録されていないので通知が出なかった（CP3b）。利用者はデスクトップの exe（target\release の外。入れていない）を使うので、そのままでは通知が出ない
+   - Windows の吹き出しの決め方：題は 63、本文は 255 の UTF-16 の数まで（szInfoTitle は 64、szInfo は 256 の WCHAR で、終わりの 0 を含む）。サロゲートの対は割らない（notify::utf16_truncate。テストで確かめる）。
+     アイコンは窓のアイコン（WM_GETICON。なければ Windows の既定のアプリのアイコン）。最後の通知から 10 秒で消し、アプリを終えるとき（RunEvent::Exit）も消す
+   - macOS の通知の画面は未確認（元の版と同じプラグインの作り。CI の macos-latest でビルド・clippy・テストを確かめる）
 2. THIRD_PARTY_LICENSES はこのフェーズでは作り直さない。AC22-12 は「未確認（Python がなく作り直せない）」。Python は入れない。
    今の scripts/third-party-licenses.py は macOS（aarch64-apple-darwin）の依存だけを数えるので、今の THIRD_PARTY_LICENSES.txt には、Windows だけの crate（windows-sys・webview2-com など）が入っていない（前からのこと。trash はある）。
    ライセンスの作り直しは、別の作業として、あとで相談する
@@ -519,3 +530,51 @@ macOS への影響
    開始の通知のスレッドは時計だけを見て、AtCoder は読まない
 8. 「通知」のタブは「提出」の次。オフからオンにして保存したときだけ、テストの通知を 1 回出す（settings.json を手で true にしたときは出さない）
 9. 「1 人」の AC は、テストで確かめられる所を済ませたうえで「未確認（利用者が 1 人で確かめる）」と書いて merge してよい。結果は次のフェーズの T1 で書く
+
+### Phase 22 の途中の結果（2026-11-30。windows-phase22-contest-clock）
+
+| T | コミット | 中身 |
+| --- | --- | --- |
+| T1 | c239904 | PR #17 の push と merge の記録（4 章の終わり）、対応表、この章、決めたこと F6 |
+| T2 | 3c7ec67 | 通知のプラグイン（tauri-plugin-notification 2.7.0）、notify.rs（テストの通知）、settings.json の notify、save_settings のテストの通知とテスト |
+| T3 | 35f97f0 | 設定の画面の「通知」のタブ（notifySettings.ts・SettingsDialog.tsx・state.ts・App.tsx）とテスト |
+
+新しい依存（T2）
+- Cargo.toml は `tauri-plugin-notification = "=2.7.0"`。cargo fetch で 51 個の crate が Cargo.lock に足された（前からある 425 個の名前と版は、控えと比べて 1 つも変わっていない）。
+  足された crate の名前と版の一覧は CP3a の報告に書いた。cargo は「v2.7.0 (available: v2.8.1)」と出した。足された crate それぞれの公開日は未確認
+- capabilities/default.json と build.rs は変えていない（通知は Rust 側からだけ出し、WebView からは使わない。新しいコマンドもない）
+
+CP3a：テストの通知の画面の確かめ（2026-11-30。35f97f0 から `npm run tauri build -- --no-bundle`〔AC 電源、360 秒〕で作った release の exe dd53b287…e095〔10,562,048 バイト〕。
+利用者がデスクトップの exe を閉じてから、エクスプローラーで target\release の exe を起動した。PATH は足していない。提出・ログインはしていない）
+
+| # | 見たこと | 結果 |
+| --- | --- | --- |
+| 起動 | 黒い窓 | 利用者の結果の欄が空だった（CP3b で聞く） |
+| タブ | 設定のタブは 9 つで 1 行に収まり、「JSON で開く」も途切れていない。「通知」は「提出」の次 | 期待どおり |
+| 「通知」のタブ | 2 つのしるしは、どちらも外れていた。しるしを付けると「保存すると、テストの通知を 1 回出します。」が出た | 期待どおり |
+| AC22-07 | 保存すると、手順のとおりの題と本文で Windows の通知が出た。黒い窓は出なかった。**通知の上のアプリの名前とアイコンは「Windows PowerShell」だった**。通知を押したときは、利用者の結果の欄が空だった（CP3b で聞く） | 出たが、名前が違う |
+| オンのまま保存 | 通知は出なかった | 期待どおり |
+| もう片方もオン | 1 回出た（上と同じ形） | 期待どおり |
+| 両方オフ | 通知は出なかった | 期待どおり |
+
+- 名前が「Windows PowerShell」になったわけ（読むだけで確かめた）：tauri-plugin-notification 2.7.0 の src/desktop.rs（506〜517 行）は、Windows で exe のフォルダが \target\debug か \target\release で終わるときは app_id を付けない。
+  付けないときは、notify-rust 4.19.0 の src/windows.rs（79 行）で PowerShell の AUMID（Toast::POWERSHELL_APP_ID）を使う。それ以外の場所の exe では、tauri.conf の identifier を app_id に付ける。
+  インストーラーで入れていない exe をほかの場所から起動したときに、Windows がどの名前で出すかは未確認（CP3b で見る）
+- 前と後（読むだけの命令。後は、利用者がアプリを閉じてから）：atcoder-studio.exe のプロセスは 1（利用者のデスクトップの exe）→ 0。
+  アプリのフォルダの settings.json は 6b2b9ef9…→ ae81568e…（notify の欄ができて、judge・contestStart とも false。手順 9 で両方外したため。見込みどおり）。アプリのフォルダのファイルは 652 → 652。git は 35f97f0・status 0 行のまま
+- CP3a で空だった 2 つの欄は、CP3b のあとで利用者から聞いた：起動のときの黒い窓は出なかった。通知を押すことは試していない
+
+CP3b：target\release の外の exe（2026-11-30。同じ exe dd53b287…e095 を、作業の Claude が作業用の場所の新しいフォルダ cp3b に写した〔ハッシュが同じことを確かめた〕。
+利用者がエクスプローラーで起動した。デスクトップの exe は閉じたまま。提出・ログインはしていない）
+
+| # | 見たこと | 結果 |
+| --- | --- | --- |
+| 起動 | 黒い窓も SmartScreen などの確認も出なかった | 期待どおり |
+| 「通知」のタブ | 2 つのしるしは、どちらも外れていた | 期待どおり |
+| AC22-07 | 「判定が決まったら知らせる」を付けて保存しても、「コンテストが始まったら知らせる」を付けて保存しても、Windows の通知は来なかった（通知センターは見ていない） | **出なかった** |
+| 両方オフ | 両方外して保存した | — |
+
+- 推測：target\release の外では、プラグインが identifier を app_id（AUMID）に付けるが、その AUMID が Windows に登録されていない（インストーラーで入れていない）ので、Windows が通知を出さなかった
+- 前と後（読むだけの命令）：atcoder-studio.exe のプロセスは 0 → 0。settings.json は ae81568e… のまま（notify は両方 false）。アプリのフォルダのファイルは 652 のまま。git は 35f97f0（計画書の書き足しの 1 行だけ）
+- 参考（読むだけで見た）：release の exe の版の情報の FileDescription と ProductName は「AtCoder Studio」
+- このあとの進め方は、CP の相談（B・AUMID の登録・そのまま）で決める。cp3b の写しは、まだ消さない

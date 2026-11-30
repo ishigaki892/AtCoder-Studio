@@ -29,9 +29,10 @@ const COMMON_NOTE =
 const MAC_NOTE =
   "初めてのときは、macOS が通知を許可するかを聞くので「許可」を押してください。出ないときは、システム設定の「通知」で AtCoder Studio を許可してください（IDE からは、許可されているかが分かりません）。集中モードの間は、バナーが出ません。";
 
-// Windows（Phase 22）：許可の確認は出ない見込み（推測）。通知の出方は docs/windows-features-plan.md 5 章で確かめる
+// Windows（Phase 22）：通知領域のアイコンの吹き出し（src-tauri/src/notify.rs の balloon）。許可の確認は出ない見込み（推測）。
+// 出方は docs/windows-features-plan.md 5 章の CP3c で確かめる
 const WINDOWS_NOTE =
-  "出ないときは、Windows の設定の「システム」→「通知」で、このアプリの通知がオンになっているかを確かめてください（IDE からは、オンかどうかが分かりません）。応答不可（集中モード）の間は、バナーが出ません。";
+  "知らせるときは、タスクバーの右の通知領域に AtCoder Studio のアイコンを出し（隠れているアイコンの中に入ることがあります）、10 秒ほどで消します。出ないときは、Windows の設定の「システム」→「通知」で、このアプリの通知がオンになっているかを確かめてください（IDE からは、オンかどうかが分かりません）。応答不可（集中モード）の間は、バナーが出ません。";
 
 // 「通知」のタブの説明。windows は Windows で動いているか（画面からは panels/logLinks.ts の IS_WINDOWS を渡す）
 export function notifyNote(windows: boolean): string {
