@@ -178,6 +178,12 @@ export function contestPeriod(contest: string, refresh: boolean): Promise<Contes
   return invoke<ContestPeriod>("contest_period", { contest, refresh });
 }
 
+// 開始の通知（Phase 22）：残り時間を出している、始まる前のコンテストを Rust に伝える（なくなったら null）。
+// 待つのは Rust のスレッドで、時計だけを見る（AtCoder は読まない）
+export function watchContestStart(contest: string | null): Promise<void> {
+  return invoke("watch_contest_start", { contest });
+}
+
 // ログインの状態が変わった（ログインの窓・提出のとき）
 export function onSession(handler: (view: SessionView) => void): Promise<UnlistenFn> {
   return listen<SessionView>("atcoder-session", (event) => handler(event.payload));

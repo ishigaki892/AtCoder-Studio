@@ -8,6 +8,7 @@ import {
   formatDuration,
   formatPeriod,
   needsRefresh,
+  startWatchTarget,
   WARN_SECONDS,
   type Period,
 } from "../src/panels/contestClockView.ts";
@@ -70,6 +71,15 @@ test("0 になったら 1 回だけ読み直す。読んだときに終わって
   assert.equal(needsRefresh(period, START + 6000, START + 7000, false), false);
   // 開始前に読んだものも、終わりを過ぎたら読み直す
   assert.equal(needsRefresh(period, START - 100, START + 6000, false), true);
+});
+
+test("開始の通知のために Rust に伝えるのは、始まる前のコンテストだけ（AC22-11）", () => {
+  assert.equal(startWatchTarget(period, START - 1), "abc999");
+  assert.equal(startWatchTarget(period, START - 86400), "abc999");
+  // 始まったあと・終わったあとは伝えない（見ていたコンテストが始まったときだけ知らせるため）
+  assert.equal(startWatchTarget(period, START), null);
+  assert.equal(startWatchTarget(period, START + 99999), null);
+  assert.equal(startWatchTarget(null, START - 1), null);
 });
 
 test("出すコンテスト：「一覧」を押したコンテストが先。なければ今の問題のコンテスト", () => {

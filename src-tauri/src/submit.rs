@@ -1518,6 +1518,17 @@ fn emit<R: Runtime>(app: &AppHandle<R>, view: &SubmissionView) {
     let _ = app.emit_to("main", SUBMISSION_EVENT, view);
 }
 
+// 判定の通知：settings.json の notify.judge がオンで、IDE の窓が手前にないときだけ（設定は出すときに読み直す）
+fn notify_judge<R: Runtime>(app: &AppHandle<R>, task: &str, task_title: &str, judge: &Judge) {
+    let Ok(dir) = app.path().app_config_dir() else {
+        return;
+    };
+    let enabled = crate::storage::notify_settings(&dir).judge;
+    if crate::notify::should_notify(enabled, crate::notify::main_window_focused(app)) {
+        crate::notify::show(app, crate::notify::judge_message(task, task_title, judge));
+    }
+}
+
 // 判定を追う処理を、別のスレッドで動かす。決まったら実行履歴に判定を書き足す
 fn spawn_tracker<R: Runtime>(
     app: AppHandle<R>,
@@ -1533,6 +1544,12 @@ fn spawn_tracker<R: Runtime>(
         let remote = Remote::app();
         let state = app.state::<SubmitState>();
         let place = state.place(key);
+        // 判定の通知（Phase 22。元の版の D-239）は、この追跡で判定が決まったときに 1 回だけ。
+        // すでに決まっていた提出を「更新」したときは出さない
+        let mut notified = state
+            .views()
+            .iter()
+            .any(|view| view.key == key && view.state == SubmissionState::Done);
         track(&remote, &contest, id, first_wait, &mut |update| {
             let Some(view) = state.update(key, |view| apply(view, update)) else {
                 return;
@@ -1549,6 +1566,13 @@ fn spawn_tracker<R: Runtime>(
                 );
             }
             emit(&app, &view);
+            if view.state == SubmissionState::Done
+                && !notified
+                && let Some(judge) = &view.judge
+            {
+                notified = true;
+                notify_judge(&app, &view.task, &view.task_title, judge);
+            }
         });
         state.stop_tracking(key);
     });
@@ -1993,6 +2017,16 @@ pub struct ContestPeriod {
     // UNIX 時間（秒）
     pub start: i64,
     pub end: i64,
+}
+
+// 覚えている開催期間（読まない）。開始の通知の待ち（Phase 22）が使う
+pub fn remembered_period(tops: &TopCache, contest: &str) -> Option<ContestPeriod> {
+    tops.get(contest).map(|top| ContestPeriod {
+        contest: contest.to_string(),
+        name: top.info.name,
+        start: top.info.start,
+        end: top.info.end,
+    })
 }
 
 // コンテストの開催期間。覚えていればそれを返し、なければトップを 1 回読んで覚える（ログインなし）。

@@ -27,6 +27,117 @@ pub fn test_message() -> Message {
     }
 }
 
+// 判定・開始の通知を出すか：設定でオンで、IDE の窓が手前にないときだけ（元の版の D-239）
+pub fn should_notify(enabled: bool, focused: bool) -> bool {
+    enabled && !focused
+}
+
+// 判定の通知の中身。題は「AC：abc480_c」、本文は「C - 問題名・300 点・123 ms・3600 KiB」（分からない所は書かない）
+pub fn judge_message(task: &str, task_title: &str, judge: &crate::submit::Judge) -> Message {
+    let parts: Vec<String> = [
+        (!task_title.is_empty()).then(|| task_title.to_string()),
+        judge.score.as_ref().map(|score| format!("{score} 点")),
+        judge.time_ms.map(|ms| format!("{ms} ms")),
+        judge.memory_kib.map(|kib| format!("{kib} KiB")),
+    ]
+    .into_iter()
+    .flatten()
+    .collect();
+    Message {
+        title: format!("{}：{task}", judge.label),
+        body: parts.join("・"),
+    }
+}
+
+// 開始の通知の中身。名前が分からなければ ID を使う
+pub fn start_message(contest: &str, name: &str) -> Message {
+    let name = if name.is_empty() { contest } else { name };
+    Message {
+        title: format!("{name} が始まりました"),
+        body: format!("{contest}：ツールバーに残り時間を出していたコンテストです"),
+    }
+}
+
+// 始まってからこの秒数より後に気づいたとき（PC が眠っていたなど）は、開始の通知を出さない
+pub const LATE_SECONDS: i64 = 60;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum StartWait {
+    // 始まった（出してよい）
+    Started,
+    // 始まって LATE_SECONDS より後に気づいた
+    Late,
+    // 待つのをやめた（ほかのコンテストに替わった・残り時間を出さなくなった）
+    Stopped,
+}
+
+// 開始の時刻まで待つ。時計だけを見て、AtCoder は読まない（5 章の決めたこと 7）。
+// now は今の時刻（UNIX 時間の秒）、pause は 1 回の待ち（本物は 1 秒）、watching は、まだそのコンテストを見ているか
+pub fn wait_for_start(
+    start: i64,
+    now: impl Fn() -> i64,
+    pause: impl Fn(),
+    watching: impl Fn() -> bool,
+) -> StartWait {
+    loop {
+        if !watching() {
+            return StartWait::Stopped;
+        }
+        let time = now();
+        if time >= start {
+            return if time - start > LATE_SECONDS {
+                StartWait::Late
+            } else {
+                StartWait::Started
+            };
+        }
+        pause();
+    }
+}
+
+// 開始の通知の待ち。generation は、画面が見ているコンテストを伝えるたびに進め、前の待ちをやめさせる。
+// claimed は、開始の通知を出したコンテスト（同じコンテストでは 1 回だけ）
+#[derive(Default)]
+pub struct StartWatch(std::sync::Mutex<WatchState>);
+
+#[derive(Default)]
+struct WatchState {
+    generation: u64,
+    claimed: std::collections::HashSet<String>,
+}
+
+impl StartWatch {
+    fn lock(&self) -> std::sync::MutexGuard<'_, WatchState> {
+        self.0
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+    }
+
+    // 新しく見始める（前の待ちはやめる）。返す数は is_current に渡す
+    pub fn begin(&self) -> u64 {
+        let mut state = self.lock();
+        state.generation += 1;
+        state.generation
+    }
+
+    pub fn is_current(&self, generation: u64) -> bool {
+        self.lock().generation == generation
+    }
+
+    // そのコンテストで初めてなら true
+    pub fn claim(&self, contest: &str) -> bool {
+        self.lock().claimed.insert(contest.to_string())
+    }
+}
+
+// IDE の窓（main）が手前にあるか。分からないときは手前でないとする
+pub fn main_window_focused<R: Runtime>(app: &AppHandle<R>) -> bool {
+    use tauri::Manager;
+    app.get_webview_window("main")
+        .and_then(|window| window.is_focused().ok())
+        .unwrap_or(false)
+}
+
 // Windows の吹き出し（NOTIFYICONDATAW）の題と本文に入る、UTF-16 の数（終わりの 0 を除く）。
 // szInfoTitle は 64、szInfo は 256 の WCHAR（終わりの 0 を含む）
 pub const TITLE_UNITS: usize = 63;
@@ -280,6 +391,111 @@ mod tests {
             utf16_truncate(&message.body, BODY_UNITS),
             units(&message.body)
         );
+    }
+
+    // AC22-09・10：設定でオンで、窓が手前にないときだけ
+    #[test]
+    fn notifies_only_when_enabled_and_in_the_background() {
+        assert!(should_notify(true, false));
+        assert!(!should_notify(true, true));
+        assert!(!should_notify(false, false));
+        assert!(!should_notify(false, true));
+    }
+
+    fn judge(
+        label: &str,
+        score: Option<&str>,
+        time_ms: Option<u64>,
+        memory_kib: Option<u64>,
+    ) -> crate::submit::Judge {
+        crate::submit::Judge {
+            waiting: false,
+            label: label.to_string(),
+            title: None,
+            score: score.map(str::to_string),
+            time_ms,
+            memory_kib,
+        }
+    }
+
+    #[test]
+    fn writes_the_judge_message() {
+        assert_eq!(
+            judge_message(
+                "abc480_c",
+                "C - 問題名",
+                &judge("AC", Some("300"), Some(123), Some(3600))
+            ),
+            Message {
+                title: "AC：abc480_c".to_string(),
+                body: "C - 問題名・300 点・123 ms・3600 KiB".to_string(),
+            }
+        );
+        // 分からない所は書かない
+        assert_eq!(
+            judge_message("abc480_c", "C - 問題名", &judge("CE", None, None, None)),
+            Message {
+                title: "CE：abc480_c".to_string(),
+                body: "C - 問題名".to_string(),
+            }
+        );
+        assert_eq!(
+            judge_message("abc480_c", "", &judge("WA", Some("0"), Some(5), None)).body,
+            "0 点・5 ms"
+        );
+    }
+
+    #[test]
+    fn writes_the_start_message() {
+        let message = start_message("abc999", "AtCoder Beginner Contest 999");
+        assert_eq!(message.title, "AtCoder Beginner Contest 999 が始まりました");
+        assert!(message.body.contains("abc999"), "{}", message.body);
+        // 名前が分からなければ ID を使う
+        assert_eq!(start_message("abc999", "").title, "abc999 が始まりました");
+    }
+
+    // AC22-11：開始まで時計だけを見て待つ。60 秒より遅れて気づいたら出さない。見るのをやめたら止まる
+    #[test]
+    fn waits_for_the_start_by_the_clock() {
+        use std::cell::Cell;
+        // 1 回の待ちで 1 秒進む時計
+        let run = |start: i64, from: i64, step: i64, stop_after: u32| {
+            let clock = Cell::new(from);
+            let pauses = Cell::new(0u32);
+            let outcome = wait_for_start(
+                start,
+                || clock.get(),
+                || {
+                    clock.set(clock.get() + step);
+                    pauses.set(pauses.get() + 1);
+                },
+                || pauses.get() < stop_after,
+            );
+            (outcome, pauses.get())
+        };
+        assert_eq!(run(100, 97, 1, 99), (StartWait::Started, 3));
+        assert_eq!(run(100, 100, 1, 99), (StartWait::Started, 0));
+        // PC が眠っていて、61 秒後に気づいた
+        assert_eq!(run(100, 90, 71, 99), (StartWait::Late, 1));
+        // ちょうど 60 秒後なら出す
+        assert_eq!(run(100, 90, 70, 99), (StartWait::Started, 1));
+        // 見るのをやめた
+        assert_eq!(run(100, 0, 1, 5), (StartWait::Stopped, 5));
+        assert_eq!(LATE_SECONDS, 60);
+    }
+
+    // 同じコンテストでは 1 回だけ。見始めるたびに前の待ちをやめる
+    #[test]
+    fn claims_each_contest_once() {
+        let watch = StartWatch::default();
+        let first = watch.begin();
+        assert!(watch.is_current(first));
+        let second = watch.begin();
+        assert!(!watch.is_current(first));
+        assert!(watch.is_current(second));
+        assert!(watch.claim("abc999"));
+        assert!(!watch.claim("abc999"));
+        assert!(watch.claim("abc1000"));
     }
 
     #[test]

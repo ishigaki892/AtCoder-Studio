@@ -3,8 +3,8 @@
 // - 数えるのは、この部品の中で 1 秒ごと（App 全体は描き直さない）。時計は PC の時計
 // - 残り時間が 0 になったら、延長に備えて 1 回だけ読み直す（読んだときにもう終わっていたものは読み直さない）
 import { useEffect, useRef, useState } from "react";
-import { contestPeriod } from "../ipc/submit";
-import { clockView, formatPeriod, needsRefresh, type Period } from "./contestClockView";
+import { contestPeriod, watchContestStart } from "../ipc/submit";
+import { clockView, formatPeriod, needsRefresh, startWatchTarget, type Period } from "./contestClockView";
 
 const nowSeconds = () => Math.floor(Date.now() / 1000);
 
@@ -33,6 +33,20 @@ function ContestClock({ contest }: { contest: string | null }) {
         // 読めないときは何も出さない（理由も出さない。D-238）
       });
   }, [contest]);
+
+  // 開始の通知（Phase 22。D-239）：始まる前のコンテストの時間を出している間、そのコンテストを Rust に伝える。
+  // 替わったら・出さなくなったら、前の待ちをやめさせる（null を伝える）。
+  // 始まる前かは「読んだ時刻」で決める（今の時刻で決めると、開始の時刻を過ぎた瞬間に待ちをやめさせてしまうため）
+  const watchTarget = loaded ? startWatchTarget(loaded.period, loaded.fetchedAt) : null;
+  useEffect(() => {
+    if (!watchTarget) {
+      return;
+    }
+    void watchContestStart(watchTarget).catch(() => {});
+    return () => {
+      void watchContestStart(null).catch(() => {});
+    };
+  }, [watchTarget, loaded?.period.start]);
 
   // 出すものがあるときだけ、1 秒ごとに数える
   useEffect(() => {

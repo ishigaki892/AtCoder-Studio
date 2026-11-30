@@ -62,6 +62,11 @@ export function needsRefresh(period: Period, fetchedAt: number, now: number, ref
   return !refreshed && fetchedAt < period.end && now >= period.end;
 }
 
+// 開始の通知（Phase 22。D-239）のために Rust に伝えるコンテスト。始まる前のものだけ（ほかは null）
+export function startWatchTarget(period: Period | null, now: number): string | null {
+  return period !== null && now < period.start ? period.contest : null;
+}
+
 // どのコンテストの時間を出すか。選択欄で「一覧」を押したコンテスト（listed）があればそれ、なければ今の問題のコンテスト
 export function clockContest(problemContest: string | null, listed: string | null): string | null {
   const chosen = listed?.trim();

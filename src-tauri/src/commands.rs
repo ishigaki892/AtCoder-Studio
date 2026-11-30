@@ -1381,6 +1381,52 @@ pub async fn contest_period(
     .map_err(|_| "コンテストの開催期間を読めません".to_string())?
 }
 
+// 開始の通知（Phase 22。元の版の D-239）：画面が、ツールバーに残り時間を出しているコンテストを伝える（出さなくなったら None）。
+// 伝えるたびに前の待ちをやめる。始まる前のコンテストなら、Rust のスレッドが時計だけを見て開始まで待ち（AtCoder は読まない）、
+// 始まったら同じコンテストで 1 回だけ、設定でオンで窓が手前にないときに知らせる。始まって 60 秒より後に気づいたら出さない
+#[tauri::command]
+pub fn watch_contest_start(contest: Option<String>, app: AppHandle) {
+    let generation = app.state::<crate::notify::StartWatch>().begin();
+    let Some(contest) = contest else {
+        return;
+    };
+    let tops = app.state::<submit::TopCache>();
+    let Some(period) = submit::remembered_period(&tops, &contest) else {
+        return;
+    };
+    let now = || {
+        SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|elapsed| elapsed.as_secs() as i64)
+            .unwrap_or(0)
+    };
+    if now() >= period.start {
+        return;
+    }
+    std::thread::spawn(move || {
+        let watch = app.state::<crate::notify::StartWatch>();
+        let outcome = crate::notify::wait_for_start(
+            period.start,
+            now,
+            || std::thread::sleep(std::time::Duration::from_secs(1)),
+            || watch.is_current(generation),
+        );
+        if outcome != crate::notify::StartWait::Started || !watch.claim(&contest) {
+            return;
+        }
+        let Ok(dir) = app_dir(&app) else {
+            return;
+        };
+        let enabled = storage::notify_settings(&dir).contest_start;
+        if crate::notify::should_notify(enabled, crate::notify::main_window_focused(&app)) {
+            crate::notify::show(
+                &app,
+                crate::notify::start_message(&period.contest, &period.name),
+            );
+        }
+    });
+}
+
 // 公式の問題ページをブラウザで開く（取得・読み取りに失敗したときの代替手段。D-110）
 #[tauri::command]
 pub fn open_problem_page(contest: String, task: String) -> Result<(), String> {
@@ -2114,6 +2160,7 @@ mod tests {
         assert_eq!(listed, allowed, "build.rs と capability");
         // Phase 22 で足したもの
         assert!(registered.contains("contest_period"));
+        assert!(registered.contains("watch_contest_start"));
     }
 
     #[test]

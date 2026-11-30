@@ -97,6 +97,7 @@ pub fn run() {
         .manage(session::SessionState::default())
         .manage(submit::SubmitState::default())
         .manage(submit::TopCache::default())
+        .manage(notify::StartWatch::default())
         .manage(scaffold::ScaffoldControl::default())
         .manage(commands::SettingsStamp::default())
         .manage(search::SearchControl::default())
@@ -209,6 +210,7 @@ pub fn run() {
             commands::atcoder_submissions,
             commands::contest_status,
             commands::contest_period,
+            commands::watch_contest_start,
             commands::atcoder_refresh_submission,
             commands::open_submit_page,
             commands::open_submission_page,
