@@ -1727,6 +1727,20 @@ button.breadcrumb:focus-visible {
 }
 
 /* 問題の選択欄（Phase 3a 作業 4。D-115） */
+/* ツールバーの右端の残り時間（Phase 22。元の版の D-238）。残り 5 分を切ったら注意の色 */
+.contest-clock {
+  margin-left: auto;
+  padding-left: 12px;
+  color: var(--fg-secondary);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+.contest-clock.warn {
+  color: var(--lens-warning);
+  font-weight: 600;
+}
+
 .problem-selector {
   display: flex;
   align-items: center;

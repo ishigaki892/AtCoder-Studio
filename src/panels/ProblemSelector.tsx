@@ -12,9 +12,11 @@ type Props = {
   onRelink?: () => void;
   onChoose: (id: ProblemId) => void;
   onError: (message: string) => void;
+  // 「一覧」を押した（Phase 22。一覧が読めなくても〔開始前でも〕、そのコンテストの残り時間を出すため）
+  onList?: (contest: string) => void;
 };
 
-function ProblemSelector({ current, fromFolder, onUnlink, onRelink, onChoose, onError }: Props) {
+function ProblemSelector({ current, fromFolder, onUnlink, onRelink, onChoose, onError, onList }: Props) {
   const [contest, setContest] = useState(current?.contest ?? "");
   // 読み込んだ一覧と、そのコンテスト ID
   const [tasks, setTasks] = useState<{ contest: string; list: TaskEntry[] } | null>(null);
@@ -34,6 +36,7 @@ function ProblemSelector({ current, fromFolder, onUnlink, onRelink, onChoose, on
     if (!id) {
       return;
     }
+    onList?.(id);
     setLoading(true);
     try {
       setTasks({ contest: id, list: await loadTaskList(id, false) });

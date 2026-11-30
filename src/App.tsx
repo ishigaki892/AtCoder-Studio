@@ -111,6 +111,8 @@ import {
 import { clearHistory, loadHistory, type HistoryEntry } from "./ipc/history";
 import { startDebug, type FrameView, type StepAction } from "./ipc/debug";
 import RunButtons from "./panels/RunButtons";
+import ContestClock from "./panels/ContestClock";
+import { clockContest } from "./panels/contestClockView";
 import {
   caseRunBlock,
   debugButtons,
@@ -432,6 +434,11 @@ function App() {
   const [unlinkedProblem, setUnlinkedProblem] = useState<ProblemId | null>(null);
   const currentProblem =
     folderProblem !== null && unlinked ? (unlinkedProblem ?? folderProblem) : (folderProblem ?? chosenProblem);
+  // ツールバーの残り時間（Phase 22）：選択欄で「一覧」を押したコンテスト。問題が変わったら、その問題のコンテストに戻る
+  const [listedContest, setListedContest] = useState<string | null>(null);
+  useEffect(() => {
+    setListedContest(null);
+  }, [currentProblem?.contest, currentProblem?.task]);
   // 対象のパッケージが変わったら、フォルダから決まる問題と、そのパッケージで前に選んだ問題を読む
   // （フォルダから決まれば、そちらを使う）。読み終わるまで（読めなければそのまま）、前のパッケージの問題は使わない
   useEffect(() => {
@@ -1713,6 +1720,7 @@ function App() {
           }
           onChoose={chooseProblem}
           onError={showError}
+          onList={setListedContest}
         />
         <RunButtons
           run={buttons.run}
@@ -1738,6 +1746,7 @@ function App() {
           }}
           onSubmit={() => void handleSubmit()}
         />
+        <ContestClock contest={clockContest(currentProblem?.contest ?? null, listedContest)} />
         </PaneBoundary>
       </div>
 

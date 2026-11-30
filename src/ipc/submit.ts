@@ -170,6 +170,14 @@ export function contestStatus(contest: string): Promise<StatusOutcome> {
   return invoke<StatusOutcome>("contest_status", { contest });
 }
 
+// コンテストの開催期間（Phase 22。ツールバーの残り時間）。トップをログインなしで読み、Rust 側がアプリを開いている間は覚える。
+// refresh は、残り時間が 0 になったとき（延長に備えて 1 回だけ読み直す）。時刻は UNIX 時間の秒
+export type ContestPeriod = { contest: string; name: string; start: number; end: number };
+
+export function contestPeriod(contest: string, refresh: boolean): Promise<ContestPeriod> {
+  return invoke<ContestPeriod>("contest_period", { contest, refresh });
+}
+
 // ログインの状態が変わった（ログインの窓・提出のとき）
 export function onSession(handler: (view: SessionView) => void): Promise<UnlistenFn> {
   return listen<SessionView>("atcoder-session", (event) => handler(event.payload));
