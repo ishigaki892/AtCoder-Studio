@@ -1931,12 +1931,21 @@ pub enum StandingsOutcome {
 }
 
 // コンテストのトップから読んだもの（開始の時刻・Rated の範囲・名前）。アプリを起動している間、
-// コンテストごとに 1 回だけ読み、メモリに覚える（ディスクには書かない。始まる前なら覚えない。決めたこと 12）
+// コンテストごとに 1 回だけ読み、メモリに覚える（ディスクには書かない。Phase 21 の決めたこと 12）。
+// Phase 22（5 章の決めたこと 3）：始まる前に読んだものも、読んだ時刻（read_at）を付けて覚える。
+// 順位表のためには、始まったあと 1 回だけ読み直す（始まってからのページで Rated の範囲を見る）
+#[derive(Debug, Clone)]
+struct CachedTop {
+    info: ContestInfo,
+    // 読んだ時刻（UNIX 時間の秒）
+    read_at: i64,
+}
+
 #[derive(Default, Clone)]
-pub struct TopCache(std::sync::Arc<Mutex<HashMap<String, ContestInfo>>>);
+pub struct TopCache(std::sync::Arc<Mutex<HashMap<String, CachedTop>>>);
 
 impl TopCache {
-    fn get(&self, contest: &str) -> Option<ContestInfo> {
+    fn get(&self, contest: &str) -> Option<CachedTop> {
         self.0
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner())
@@ -1944,12 +1953,71 @@ impl TopCache {
             .cloned()
     }
 
-    fn put(&self, contest: &str, info: ContestInfo) {
+    fn put(&self, contest: &str, info: ContestInfo, read_at: i64) -> CachedTop {
+        let top = CachedTop { info, read_at };
         self.0
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner())
-            .insert(contest.to_string(), info);
+            .insert(contest.to_string(), top.clone());
+        top
     }
+}
+
+// コンテストのトップをログインなしで読む（覚えない）
+fn read_top(remote: &Remote, contest: &str) -> Result<ContestInfo, String> {
+    let reply = remote.public(&format!("/contests/{contest}?lang=ja"))?;
+    if reply.status != 200 {
+        return Err(format!(
+            "コンテストのページを読めません（HTTP {}）",
+            reply.status
+        ));
+    }
+    standings::parse_contest_top(&reply.body).ok_or_else(|| {
+        "コンテストのページから開催期間が分かりません（ページの作りが変わったのかもしれません）"
+            .to_string()
+    })
+}
+
+// トップを読んで覚える
+fn read_and_remember(remote: &Remote, contest: &str, tops: &TopCache) -> Result<CachedTop, String> {
+    let info = read_top(remote, contest)?;
+    Ok(tops.put(contest, info, now_secs()))
+}
+
+// ツールバーの残り時間（Phase 22。元の版の D-238）に渡す、コンテストの開催期間
+#[derive(Debug, Clone, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ContestPeriod {
+    pub contest: String,
+    pub name: String,
+    // UNIX 時間（秒）
+    pub start: i64,
+    pub end: i64,
+}
+
+// コンテストの開催期間。覚えていればそれを返し、なければトップを 1 回読んで覚える（ログインなし）。
+// refresh（残り時間が 0 になったとき）は、覚えている終了の時刻を過ぎていて、終わる前に読んだものだけを 1 回読み直す
+// （延長に備える。読んだときにもう終わっていたものは読み直さない。5 章の決めたこと 5）
+pub fn contest_period(
+    remote: &Remote,
+    contest: &str,
+    tops: &TopCache,
+    refresh: bool,
+) -> Result<ContestPeriod, String> {
+    crate::problem::ProblemId::new(contest, "x")?;
+    let top = match tops.get(contest) {
+        Some(top) if refresh && top.read_at < top.info.end && top.info.end <= now_secs() => {
+            read_and_remember(remote, contest, tops)?
+        }
+        Some(top) => top,
+        None => read_and_remember(remote, contest, tops)?,
+    };
+    Ok(ContestPeriod {
+        contest: contest.to_string(),
+        name: top.info.name,
+        start: top.info.start,
+        end: top.info.end,
+    })
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize)]
@@ -2145,27 +2213,21 @@ fn read_standings(
     user: Option<&str>,
     tops: &TopCache,
 ) -> Result<StandingsOutcome, String> {
-    let info = match tops.get(contest) {
-        Some(info) => info,
-        None => {
-            let reply = remote.public(&format!("/contests/{contest}?lang=ja"))?;
-            if reply.status != 200 {
-                return Err(format!(
-                    "コンテストのページを読めません（HTTP {}）",
-                    reply.status
-                ));
-            }
-            let info = standings::parse_contest_top(&reply.body).ok_or_else(|| {
-                "コンテストのページから開催期間が分かりません（ページの作りが変わったのかもしれません）"
-                    .to_string()
-            })?;
-            if now_secs() < info.start {
-                return Ok(StandingsOutcome::NotStarted);
-            }
-            tops.put(contest, info.clone());
-            info
-        }
+    let mut top = match tops.get(contest) {
+        Some(top) => top,
+        None => read_and_remember(remote, contest, tops)?,
     };
+    if now_secs() < top.info.start {
+        return Ok(StandingsOutcome::NotStarted);
+    }
+    // 始まる前に読んだものは、始まったあと 1 回だけ読み直す（5 章の決めたこと 3）
+    if top.read_at < top.info.start {
+        top = read_and_remember(remote, contest, tops)?;
+        if now_secs() < top.info.start {
+            return Ok(StandingsOutcome::NotStarted);
+        }
+    }
+    let info = top.info;
     let reply = remote.get_large(&format!("/contests/{contest}/standings/json"))?;
     if reply.status != 200 {
         return Err(format!("順位表を読めません（HTTP {}）", reply.status));
@@ -3925,17 +3987,173 @@ mod tests {
             };
             assert_eq!(status.standings, Some(StandingsOutcome::NotStarted));
         }
-        // 始まる前のトップは覚えないので、2 回とも読む。順位表は読まない
+        // Phase 22（5 章の決めたこと 3）：始まる前のトップも覚えるので、トップは 1 回だけ読む。順位表は読まない
         assert_eq!(
             targets(&seen),
             [
                 "/contests/x/submissions/me?page=1",
                 "/contests/x?lang=ja",
+                "/contests/x/submissions/me?page=1"
+            ]
+        );
+        // 残り時間も、覚えたものを使う（読まない）
+        let period = contest_period(&remote, "x", &tops, false).unwrap();
+        assert_eq!((period.start, period.end), (now + 3600, now + 9600));
+        assert_eq!(targets(&seen).len(), 3);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    // 始まる前に読んだトップを覚えている。始まったあとの順位表のためには、トップを 1 回だけ読み直す
+    #[test]
+    fn rereads_the_top_once_after_the_start() {
+        let dir = status_app_dir("standings-started");
+        let keychain = TestKeychain::new("standings-started");
+        keychain.0.save("session").unwrap();
+        let now = now_secs();
+        let json = standings_json();
+        let (base, seen) = fake(Arc::new(move |request: &Request, _| {
+            match request.target.as_str() {
+                "/contests/x/submissions/me?page=1" => ok(&mine_with_user(STANDINGS_ME)),
+                "/contests/x?lang=ja" => ok(&rated_top(now - 600, now + 6000, " ~ 1999")),
+                "/contests/x/standings/json" => ok(&json),
+                _ => not_found(),
+            }
+        }));
+        let tops = TopCache::default();
+        // 開始の 1 時間前に読んで覚えた（開始は 10 分前）
+        let early =
+            standings::parse_contest_top(&rated_top(now - 600, now + 6000, " ~ 1999")).unwrap();
+        tops.put("x", early, now - 4200);
+        let remote = remote(&keychain, &base);
+        for _ in 0..2 {
+            let StatusOutcome::Read { status } = contest_overview(&remote, &dir, "x", &tops) else {
+                panic!("読めるはず");
+            };
+            assert!(matches!(
+                status.standings,
+                Some(StandingsOutcome::Read { .. })
+            ));
+        }
+        assert_eq!(
+            targets(&seen),
+            [
                 "/contests/x/submissions/me?page=1",
-                "/contests/x?lang=ja"
+                "/contests/x?lang=ja",
+                "/contests/x/standings/json",
+                "/contests/x/submissions/me?page=1",
+                "/contests/x/standings/json"
             ]
         );
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    // 残り時間（Phase 22。AC22-04）：同じコンテストでは読み直さない。トップはログインなしで読む
+    #[test]
+    fn reads_the_contest_period_once() {
+        let keychain = TestKeychain::new("period-once");
+        keychain.0.save("session").unwrap();
+        let now = now_secs();
+        let (base, seen) = fake(Arc::new(move |request: &Request, _| {
+            match request.target.as_str() {
+                "/contests/x?lang=ja" => ok(&rated_top(now - 600, now + 6000, " ~ 1999")),
+                "/contests/y?lang=ja" => ok(&rated_top(now + 600, now + 7200, " ~ 1999")),
+                _ => not_found(),
+            }
+        }));
+        let tops = TopCache::default();
+        let remote = remote(&keychain, &base);
+        let period = contest_period(&remote, "x", &tops, false).unwrap();
+        assert_eq!(
+            period,
+            ContestPeriod {
+                contest: "x".to_string(),
+                name: "AtCoder Beginner Contest 999".to_string(),
+                start: now - 600,
+                end: now + 6000,
+            }
+        );
+        // 2 回目と、まだ終わっていないときの refresh は読まない
+        assert_eq!(contest_period(&remote, "x", &tops, false).unwrap(), period);
+        assert_eq!(contest_period(&remote, "x", &tops, true).unwrap(), period);
+        // 別のコンテストは、そのコンテストのトップを読む
+        let other = contest_period(&remote, "y", &tops, false).unwrap();
+        assert_eq!((other.start, other.end), (now + 600, now + 7200));
+        assert_eq!(
+            targets(&seen),
+            ["/contests/x?lang=ja", "/contests/y?lang=ja"]
+        );
+        assert!(!seen.lock().unwrap()[0].head.contains("Cookie:"));
+        // 形の正しくない ID は読まない
+        assert!(contest_period(&remote, "../x", &tops, false).is_err());
+        assert_eq!(targets(&seen).len(), 2);
+    }
+
+    // 残り時間が 0 になったとき（refresh）：終わる前に読んだものだけ 1 回読み直し、延びていればその時刻を返す
+    #[test]
+    fn rereads_the_period_once_at_the_end() {
+        let keychain = TestKeychain::new("period-end");
+        keychain.0.save("session").unwrap();
+        let now = now_secs();
+        let (base, seen) = fake(Arc::new(move |request: &Request, _| {
+            match request.target.as_str() {
+                // 10 分延びた
+                "/contests/x?lang=ja" => ok(&rated_top(now - 7200, now + 600, " ~ 1999")),
+                "/contests/z?lang=ja" => ok(&rated_top(now - 7200, now - 60, " ~ 1999")),
+                _ => not_found(),
+            }
+        }));
+        let tops = TopCache::default();
+        let remote = remote(&keychain, &base);
+        // 開催中に読んで覚えた終了の時刻（10 秒前）を過ぎた
+        let ended =
+            standings::parse_contest_top(&rated_top(now - 7200, now - 10, " ~ 1999")).unwrap();
+        tops.put("x", ended.clone(), now - 3600);
+        // refresh でないときは読まない
+        assert_eq!(
+            contest_period(&remote, "x", &tops, false).unwrap().end,
+            now - 10
+        );
+        assert!(targets(&seen).is_empty());
+        let period = contest_period(&remote, "x", &tops, true).unwrap();
+        assert_eq!(period.end, now + 600);
+        // 延びた終了の前の refresh は、読み直さない（くり返さない）
+        assert_eq!(
+            contest_period(&remote, "x", &tops, true).unwrap().end,
+            now + 600
+        );
+        assert_eq!(targets(&seen), ["/contests/x?lang=ja"]);
+        // 終わったあとに読んだものは、refresh でも読み直さない
+        tops.put("x", ended, now - 5);
+        assert_eq!(
+            contest_period(&remote, "x", &tops, true).unwrap().end,
+            now - 10
+        );
+        assert_eq!(targets(&seen).len(), 1);
+        // まだ読んでいない、終わったコンテストは 1 回読む（refresh でも 1 回）
+        assert_eq!(
+            contest_period(&remote, "z", &tops, true).unwrap().end,
+            now - 60
+        );
+        assert_eq!(
+            contest_period(&remote, "z", &tops, true).unwrap().end,
+            now - 60
+        );
+        assert_eq!(targets(&seen)[1..], ["/contests/z?lang=ja"]);
+    }
+
+    // 読めなかったとき（AC22-05）：理由を返し、覚えない（次にまた読む）
+    #[test]
+    fn does_not_remember_a_failed_period() {
+        let keychain = TestKeychain::new("period-fail");
+        keychain.0.save("session").unwrap();
+        let (base, seen) = fake(Arc::new(|_: &Request, _| not_found()));
+        let tops = TopCache::default();
+        let remote = remote(&keychain, &base);
+        for _ in 0..2 {
+            let message = contest_period(&remote, "x", &tops, false).unwrap_err();
+            assert!(message.contains("HTTP 404"), "{message}");
+        }
+        assert_eq!(targets(&seen).len(), 2);
     }
 
     #[test]

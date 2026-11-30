@@ -1365,6 +1365,22 @@ pub async fn contest_status(
     .map_err(|_| "提出状況を読めません".to_string())
 }
 
+// ツールバーの残り時間（Phase 22。元の版の D-238）：コンテストの開催期間。トップをログインなしで読み、
+// アプリを起動している間は覚える（TopCache。順位表のための読み込みと同じもの）。refresh は残り時間が 0 になったとき
+#[tauri::command]
+pub async fn contest_period(
+    contest: String,
+    refresh: bool,
+    app: AppHandle,
+) -> Result<submit::ContestPeriod, String> {
+    let tops = app.state::<submit::TopCache>().inner().clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        submit::contest_period(&submit::Remote::app(), &contest, &tops, refresh)
+    })
+    .await
+    .map_err(|_| "コンテストの開催期間を読めません".to_string())?
+}
+
 // 公式の問題ページをブラウザで開く（取得・読み取りに失敗したときの代替手段。D-110）
 #[tauri::command]
 pub fn open_problem_page(contest: String, task: String) -> Result<(), String> {
@@ -2064,6 +2080,41 @@ pub fn cancel_close(closing: State<'_, crate::Closing>) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    // 画面から呼ぶコマンドが、lib.rs の登録・build.rs の一覧・capability の許可（D-055）の 3 か所でそろっている（Phase 22。
+    // 元の版は Phase 22 作業 1 で、build.rs と capability に足し忘れて画面から呼べなかったので、このテストを足した）
+    #[test]
+    fn commands_are_registered_listed_and_allowed() {
+        use std::collections::BTreeSet;
+        let between = |text: &'static str, start: &str, end: &str| -> &'static str {
+            let from = text.find(start).expect(start) + start.len();
+            &text[from..from + text[from..].find(end).expect(end)]
+        };
+        let lib = include_str!("lib.rs");
+        let registered: BTreeSet<String> = between(lib, "generate_handler![", "])")
+            .split(',')
+            .map(|item| item.trim().trim_start_matches("commands::").to_string())
+            .filter(|name| !name.is_empty())
+            .collect();
+        let build = include_str!("../build.rs");
+        let listed: BTreeSet<String> = between(build, "commands(&[", "])")
+            .split(',')
+            .map(|item| item.trim().trim_matches('"').to_string())
+            .filter(|name| !name.is_empty())
+            .collect();
+        let capability = include_str!("../capabilities/default.json");
+        let allowed: BTreeSet<String> = between(capability, "\"permissions\": [", "]")
+            .split(',')
+            .map(|item| item.trim().trim_matches('"'))
+            .filter_map(|item| item.strip_prefix("allow-"))
+            .map(|name| name.replace('-', "_"))
+            .collect();
+        assert!(registered.len() > 60, "{registered:?}");
+        assert_eq!(registered, listed, "lib.rs と build.rs");
+        assert_eq!(listed, allowed, "build.rs と capability");
+        // Phase 22 で足したもの
+        assert!(registered.contains("contest_period"));
+    }
 
     #[test]
     fn refuses_to_run_code_in_an_untrusted_workspace() {
