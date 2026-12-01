@@ -31,8 +31,8 @@ use crate::session::{self, Keychain, SessionState, SessionView};
 use crate::snippets;
 use crate::sources::{self, ReadOnlySource};
 use crate::storage::{
-    self, Appearance, KeyBinding, Layout, Loaded, LoadedSettings, ProblemSettings, SavedState,
-    SubmitSettings,
+    self, Appearance, KeyBinding, Layout, Loaded, LoadedSettings, NotifySettings, ProblemSettings,
+    SavedState, SubmitSettings,
 };
 use crate::submit::{self, SubmissionView, SubmitOutcome};
 use crate::toolchain::{self, Target};
@@ -1365,6 +1365,68 @@ pub async fn contest_status(
     .map_err(|_| "提出状況を読めません".to_string())
 }
 
+// ツールバーの残り時間（Phase 22。元の版の D-238）：コンテストの開催期間。トップをログインなしで読み、
+// アプリを起動している間は覚える（TopCache。順位表のための読み込みと同じもの）。refresh は残り時間が 0 になったとき
+#[tauri::command]
+pub async fn contest_period(
+    contest: String,
+    refresh: bool,
+    app: AppHandle,
+) -> Result<submit::ContestPeriod, String> {
+    let tops = app.state::<submit::TopCache>().inner().clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        submit::contest_period(&submit::Remote::app(), &contest, &tops, refresh)
+    })
+    .await
+    .map_err(|_| "コンテストの開催期間を読めません".to_string())?
+}
+
+// 開始の通知（Phase 22。元の版の D-239）：画面が、ツールバーに残り時間を出しているコンテストを伝える（出さなくなったら None）。
+// 伝えるたびに前の待ちをやめる。始まる前のコンテストなら、Rust のスレッドが時計だけを見て開始まで待ち（AtCoder は読まない）、
+// 始まったら同じコンテストで 1 回だけ、設定でオンで窓が手前にないときに知らせる。始まって 60 秒より後に気づいたら出さない
+#[tauri::command]
+pub fn watch_contest_start(contest: Option<String>, app: AppHandle) {
+    let generation = app.state::<crate::notify::StartWatch>().begin();
+    let Some(contest) = contest else {
+        return;
+    };
+    let tops = app.state::<submit::TopCache>();
+    let Some(period) = submit::remembered_period(&tops, &contest) else {
+        return;
+    };
+    let now = || {
+        SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|elapsed| elapsed.as_secs() as i64)
+            .unwrap_or(0)
+    };
+    if now() >= period.start {
+        return;
+    }
+    std::thread::spawn(move || {
+        let watch = app.state::<crate::notify::StartWatch>();
+        let outcome = crate::notify::wait_for_start(
+            period.start,
+            now,
+            || std::thread::sleep(std::time::Duration::from_secs(1)),
+            || watch.is_current(generation),
+        );
+        if outcome != crate::notify::StartWait::Started || !watch.claim(&contest) {
+            return;
+        }
+        let Ok(dir) = app_dir(&app) else {
+            return;
+        };
+        let enabled = storage::notify_settings(&dir).contest_start;
+        if crate::notify::should_notify(enabled, crate::notify::main_window_focused(&app)) {
+            crate::notify::show(
+                &app,
+                crate::notify::start_message(&period.contest, &period.name),
+            );
+        }
+    });
+}
+
 // 公式の問題ページをブラウザで開く（取得・読み取りに失敗したときの代替手段。D-110）
 #[tauri::command]
 pub fn open_problem_page(contest: String, task: String) -> Result<(), String> {
@@ -1639,6 +1701,8 @@ pub struct SettingsView {
     appearance: Appearance,
     // 提出の設定（D-162）。画面は表示と設定の画面に使うだけで、提出のときは Rust 側が読み直す
     submit: SubmitSettings,
+    // 通知の設定（Phase 22）。画面は設定の画面に使うだけで、通知を出すときは Rust 側が読み直す
+    notify: NotifySettings,
     // 問題文の欄の設定（D-196・D-197）
     problem: ProblemSettings,
     // Python の設定（Phase 19 作業 3。D-221）。設定の画面は処理系を選ぶのに使う。動かすときは Rust 側が読み直す
@@ -1654,6 +1718,7 @@ impl SettingsView {
             invalid_key_bindings: loaded.invalid,
             appearance: loaded.appearance,
             submit: loaded.submit,
+            notify: loaded.notify,
             problem: loaded.problem,
             python: loaded.python,
             appearance_problems: loaded.appearance_problems,
@@ -1666,6 +1731,7 @@ impl SettingsView {
             invalid_key_bindings: Vec::new(),
             appearance: Appearance::default(),
             submit: SubmitSettings::default(),
+            notify: NotifySettings::default(),
             problem: ProblemSettings::default(),
             python: PythonSettings::default(),
             appearance_problems: Vec::new(),
@@ -1954,14 +2020,17 @@ pub enum SaveSettingsOutcome {
 
 // 設定の画面の保存（作業 6b。D-159）。提出の確認のダイアログを省く設定（submit.confirmDialog を false）に
 // 変えるときは、OS のダイアログで確かめる（D-162。画面だけでは省くようにできない）。
-// async のコマンドはメインスレッドの外で動くので、確認の画面を待ってもメインスレッドは止まらない
+// async のコマンドはメインスレッドの外で動くので、確認の画面を待ってもメインスレッドは止まらない。
+// 通知（Phase 22）：画面が notify を渡さなければ、今のファイルの値のまま。どちらかをオフからオンにして保存したら、テストの通知を 1 回出す
 #[tauri::command]
+#[allow(clippy::too_many_arguments)]
 pub async fn save_settings(
     app: AppHandle,
     stamp: State<'_, SettingsStamp>,
     key_bindings: Vec<KeyBinding>,
     appearance: Appearance,
     submit: SubmitSettings,
+    notify: Option<NotifySettings>,
     problem: ProblemSettings,
     interpreter: Interpreter,
 ) -> Result<SaveSettingsOutcome, String> {
@@ -1970,6 +2039,8 @@ pub async fn save_settings(
     if !stamp.is_current(&dir)? {
         return Ok(SaveSettingsOutcome::ChangedOutside);
     }
+    let notify_before = storage::notify_settings(&dir);
+    let notify = notify.unwrap_or(notify_before);
     if storage::submit_settings(&dir).confirm_dialog && !submit.confirm_dialog {
         let confirmed = app
             .dialog()
@@ -1996,10 +2067,14 @@ pub async fn save_settings(
         &key_bindings,
         &appearance,
         &submit,
+        &notify,
         &problem,
         interpreter,
     )?;
     stamp.update(&dir)?;
+    if crate::notify::turned_on(&notify_before, &notify) {
+        crate::notify::show(&app, crate::notify::test_message());
+    }
     Ok(SaveSettingsOutcome::Saved)
 }
 
@@ -2051,6 +2126,42 @@ pub fn cancel_close(closing: State<'_, crate::Closing>) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    // 画面から呼ぶコマンドが、lib.rs の登録・build.rs の一覧・capability の許可（D-055）の 3 か所でそろっている（Phase 22。
+    // 元の版は Phase 22 作業 1 で、build.rs と capability に足し忘れて画面から呼べなかったので、このテストを足した）
+    #[test]
+    fn commands_are_registered_listed_and_allowed() {
+        use std::collections::BTreeSet;
+        let between = |text: &'static str, start: &str, end: &str| -> &'static str {
+            let from = text.find(start).expect(start) + start.len();
+            &text[from..from + text[from..].find(end).expect(end)]
+        };
+        let lib = include_str!("lib.rs");
+        let registered: BTreeSet<String> = between(lib, "generate_handler![", "])")
+            .split(',')
+            .map(|item| item.trim().trim_start_matches("commands::").to_string())
+            .filter(|name| !name.is_empty())
+            .collect();
+        let build = include_str!("../build.rs");
+        let listed: BTreeSet<String> = between(build, "commands(&[", "])")
+            .split(',')
+            .map(|item| item.trim().trim_matches('"').to_string())
+            .filter(|name| !name.is_empty())
+            .collect();
+        let capability = include_str!("../capabilities/default.json");
+        let allowed: BTreeSet<String> = between(capability, "\"permissions\": [", "]")
+            .split(',')
+            .map(|item| item.trim().trim_matches('"'))
+            .filter_map(|item| item.strip_prefix("allow-"))
+            .map(|name| name.replace('-', "_"))
+            .collect();
+        assert!(registered.len() > 60, "{registered:?}");
+        assert_eq!(registered, listed, "lib.rs と build.rs");
+        assert_eq!(listed, allowed, "build.rs と capability");
+        // Phase 22 で足したもの
+        assert!(registered.contains("contest_period"));
+        assert!(registered.contains("watch_contest_start"));
+    }
 
     #[test]
     fn refuses_to_run_code_in_an_untrusted_workspace() {

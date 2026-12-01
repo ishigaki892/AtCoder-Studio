@@ -10,6 +10,7 @@ mod interactive;
 mod language;
 mod lsp;
 mod menu;
+mod notify;
 mod open;
 mod problem;
 mod process;
@@ -80,7 +81,12 @@ fn disable_browser_keys<R: tauri::Runtime>(window: &tauri::WebviewWindow<R>) {
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
-    tauri::Builder::default()
+    let builder = tauri::Builder::default();
+    // 判定・コンテストの開始の通知（Phase 22。notify.rs）。macOS だけ（Windows は Shell_NotifyIconW）。
+    // Rust 側からだけ使う。WebView には notification の権限を与えない（capability に入れない）
+    #[cfg(target_os = "macos")]
+    let builder = builder.plugin(tauri_plugin_notification::init());
+    builder
         // フォルダ選択の画面を Rust 側から開くために使う。WebView には dialog の権限を与えない（capability に入れない）
         .plugin(tauri_plugin_dialog::init())
         .manage(commands::Workspace::default())
@@ -91,6 +97,7 @@ pub fn run() {
         .manage(session::SessionState::default())
         .manage(submit::SubmitState::default())
         .manage(submit::TopCache::default())
+        .manage(notify::StartWatch::default())
         .manage(scaffold::ScaffoldControl::default())
         .manage(commands::SettingsStamp::default())
         .manage(search::SearchControl::default())
@@ -202,6 +209,8 @@ pub fn run() {
             commands::atcoder_submit,
             commands::atcoder_submissions,
             commands::contest_status,
+            commands::contest_period,
+            commands::watch_contest_start,
             commands::atcoder_refresh_submission,
             commands::open_submit_page,
             commands::open_submission_page,
@@ -230,6 +239,9 @@ pub fn run() {
                 app.state::<run::RunControl>().stop_and_wait();
                 // rust-analyzer も止める（D-124）
                 app.state::<lsp::LspControl>().stop();
+                // 通知領域のアイコンを消す（Phase 22。Windows の通知）
+                #[cfg(windows)]
+                notify::remove_icon();
             }
         });
 }

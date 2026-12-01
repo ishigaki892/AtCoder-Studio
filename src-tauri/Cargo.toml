@@ -32,6 +32,11 @@ regex = "1.13.1"
 [target.'cfg(unix)'.dependencies]
 libc = "0.2.190"
 
+# 判定・コンテストの開始の通知（Phase 22。docs/windows-features-plan.md 5 章の決めたこと 1）。元の版と同じ 2.7.0。Rust 側だけで使う。
+# macOS だけ。Windows は Shell_NotifyIconW（windows-sys の今の機能）で出す（入れていない exe では、プラグインの通知が出なかったため。CP3a・CP3b）
+[target.'cfg(target_os = "macos")'.dependencies]
+tauri-plugin-notification = "=2.7.0"
+
 # Windows の API（Windows 移植。docs/windows-port-plan.md 8 章・9.1 の 2）。Tauri の依存として Cargo.lock にあった版と同じ
 [target.'cfg(windows)'.dependencies]
 windows-sys = { version = "0.61.2", features = [

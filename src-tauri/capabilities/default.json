@@ -60,6 +60,8 @@
     "allow-atcoder-submit",
     "allow-atcoder-submissions",
     "allow-contest-status",
+    "allow-contest-period",
+    "allow-watch-contest-start",
     "allow-atcoder-refresh-submission",
     "allow-open-submit-page",
     "allow-open-submission-page",
