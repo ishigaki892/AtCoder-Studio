@@ -6,6 +6,7 @@ import {
   fillCppInput,
   fillPythonInput,
   loadProblem,
+  loadProblemImages,
   makeInput,
   openEditorialPage,
   openProblemPage,
@@ -15,6 +16,7 @@ import {
   type ProblemView,
 } from "../ipc/problem";
 import { describeSaved } from "./savedNotice";
+import { FAILED_NOTE, planFills, SLOT_CLASS, type ImageView } from "./problemImages";
 import { createProblemPackage, describePackage, mainFile } from "../ipc/scaffold";
 import type { Target } from "../ipc/workspace";
 import { PROBLEM_BUTTONS, type ProblemSettings } from "../ipc/state";
@@ -113,7 +115,32 @@ function addCopyButtons(container: HTMLElement) {
   }
 }
 
-function Statement({ html }: { html: string }) {
+// 問題文の画像の目印（Rust 側が作った span.acd-image-slot）を、結果の img か「読み込めませんでした」の文に差し替える（Phase 23。F7 の 7・8）。
+// 目印の数と結果の数が合わなければ、どれも「読み込めませんでした」。img は DOM の API で作り、src は data: の URL の形のものだけ
+function fillImages(container: HTMLElement, results: ImageView[] | null) {
+  const slots = Array.from(container.querySelectorAll<HTMLElement>(`span.${SLOT_CLASS}`));
+  const fills = planFills(slots.length, results);
+  slots.forEach((slot, index) => {
+    const fill = fills[index];
+    if (fill?.kind !== "image") {
+      slot.replaceWith(document.createTextNode(FAILED_NOTE));
+      return;
+    }
+    const image = document.createElement("img");
+    image.className = "problem-image";
+    image.alt = fill.alt;
+    if (fill.width !== null) {
+      image.width = fill.width;
+    }
+    // 中身を描けなかったときも、文で知らせる
+    image.addEventListener("error", () => image.replaceWith(document.createTextNode(FAILED_NOTE)), { once: true });
+    image.src = fill.src;
+    slot.replaceWith(image);
+  });
+}
+
+// images：undefined は読み込み中（目印のまま）。null は読み込めなかった
+function Statement({ html, images }: { html: string; images: ImageView[] | null | undefined }) {
   const ref = useRef<HTMLDivElement>(null);
   useEffect(() => {
     if (ref.current) {
@@ -121,6 +148,11 @@ function Statement({ html }: { html: string }) {
       renderMath(ref.current);
     }
   }, [html]);
+  useEffect(() => {
+    if (ref.current && images !== undefined) {
+      fillImages(ref.current, images);
+    }
+  }, [html, images]);
   // html は Rust 側で無害化してある（D-113・D-118）
   return <div ref={ref} className="problem-statement" dangerouslySetInnerHTML={{ __html: html }} />;
 }
@@ -221,6 +253,9 @@ function ProblemPane({
   // 「再取得」「もう一度試す」を押した回数。増えたら取得し直す（D-111：利用者の操作のときだけ）
   const [refreshCount, setRefreshCount] = useState(0);
   const [refreshKey, setRefreshKey] = useState<string | null>(null);
+  // 問題文の画像の結果（Phase 23）。request は読み込んだときの問題と回数（別の問題の結果を使わない）
+  const [images, setImages] = useState<{ request: string; results: ImageView[] | null } | null>(null);
+  const imageRequest = `${key}#${refreshCount}`;
   // 「この問題を作る」を押してから終わるまで
   const [creating, setCreating] = useState(false);
   // 「input! を作る」の結果と、置き換え・コピーの知らせ（Phase 15 作業 2。D-195）
@@ -258,11 +293,28 @@ function ProblemPane({
     setNotice(null);
     setMade(null);
     const refresh = refreshKey === `${key}#${refreshCount}`;
+    const request = `${key}#${refreshCount}`;
     setState({ kind: "loading", id });
+    setImages(null);
     loadProblem(id, refresh)
       .then((problem) => {
-        if (!cancelled) {
-          setState({ kind: "ok", problem });
+        if (cancelled) {
+          return;
+        }
+        setState({ kind: "ok", problem });
+        // 文を先に出し、画像はあとから差し替える（Phase 23。D-240）。「再取得」でも、保存してある画像は使い回す（F7 の 3）
+        if (problem.imageCount > 0) {
+          loadProblemImages(id)
+            .then((results) => {
+              if (!cancelled) {
+                setImages({ request, results });
+              }
+            })
+            .catch(() => {
+              if (!cancelled) {
+                setImages({ request, results: null });
+              }
+            });
         }
       })
       .catch((e) => {
@@ -565,7 +617,10 @@ function ProblemPane({
               {made.message && <div className="problem-input-message">{made.message}</div>}
             </div>
           )}
-          <Statement html={state.problem.statementHtml} />
+          <Statement
+            html={state.problem.statementHtml}
+            images={images && images.request === imageRequest ? images.results : undefined}
+          />
         </div>
       );
     }

@@ -48,6 +48,7 @@ fn main() {
             "load_history",
             "clear_history",
             "load_problem",
+            "load_problem_images",
             "load_task_list",
             "open_problem_page",
             "open_editorial_page",

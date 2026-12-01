@@ -92,8 +92,8 @@ pub struct Sample {
 // 前回の取得の時刻（アプリ全体で 1 つ）
 static LAST_FETCH: Mutex<Option<Instant>> = Mutex::new(None);
 
-// 前回の取得から MIN_INTERVAL たつまで待つ
-fn wait_for_interval() {
+// 前回の取得から MIN_INTERVAL たつまで待つ（Phase 23：問題文の画像の取得〔images.rs〕も、この待ち合わせを使う）
+pub(crate) fn wait_for_interval() {
     let mut last = LAST_FETCH
         .lock()
         .unwrap_or_else(|poisoned| poisoned.into_inner());
@@ -1044,6 +1044,31 @@ mod tests {
         .unwrap();
         // 保存してあるので、取得せずに返す（テストでは AtCoder につながない）
         assert_eq!(load_problem(&dir, &id, false).unwrap(), problem);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn loading_a_problem_does_not_fetch_its_images() {
+        // Phase 23（AC23-08）：「コンテストを作る」「この問題を作る」「サンプルを保存」が使う load_problem は、
+        // 問題文に img.atcoder.jp の画像があっても取得せず、images/ を作らない（画像は load_problem_images だけ）
+        let dir = std::env::temp_dir().join(format!(
+            "atcoder-studio-problem-images-{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        let id = ProblemId::new("abc100", "abc100_b").unwrap();
+        let mut problem = parse_problem(PAGE).unwrap();
+        problem
+            .statement_html
+            .push_str(r#"<p><img src="https://img.atcoder.jp/abc100/fig.png" alt="図"></p>"#);
+        storage::write_atomic(
+            &cache_path(&dir, &id),
+            &serde_json::to_vec(&problem).unwrap(),
+        )
+        .unwrap();
+        assert_eq!(load_problem(&dir, &id, false).unwrap(), problem);
+        assert_eq!(load_saved(&dir, &id).unwrap(), problem);
+        assert!(!dir.join("problems").join("abc100").join("images").exists());
         let _ = std::fs::remove_dir_all(&dir);
     }
 

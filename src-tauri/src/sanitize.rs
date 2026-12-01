@@ -4,8 +4,13 @@
 // script などの危ない要素は中身ごと捨て、それ以外の知らない要素（span・a など）は、
 // 要素を外して中の文字だけを残す。画像（img）は、決まった文（IMAGE_NOTE）に置き換える。文字は HTML として読めないように置き換える。
 // 出力は IDE がこの規則で組み立て直したものなので、元の HTML の書き方の違いに左右されにくい（推測）
+//
+// Phase 23（D-240）：問題文の欄では、img.atcoder.jp の決まった形の img だけを「読み込んでいます」の目印にし、
+// 画像の計画（images::Plan）を返す。画像はあとから画面が目印に差し替える。それ以外の img は今までどおり IMAGE_NOTE
 
 use dom_query::{Document, NodeRef};
+
+use crate::images::{LOADING_NOTE, Plan};
 
 // 残す要素（属性は付けない）
 const ALLOWED: &[&str] = &[
@@ -49,7 +54,8 @@ const DROPPED: &[&str] = &[
     "head", "base", "audio", "video", "canvas",
 ];
 
-// 画像の代わりに出す文（Phase 7b 作業 2）。画像は読み込まない（CSP の img-src も 'self' だけ）ので、あったことだけを知らせる
+// 画像の代わりに出す文（Phase 7b 作業 2）。取得しない画像（Phase 23：img.atcoder.jp の形に合わない・名前がぶつかる・21 枚目から）は、
+// あったことだけを知らせる
 pub const IMAGE_NOTE: &str = "［画像があります。公式ページで見てください］";
 
 // 入れ子の深さの上限（それより深いところは捨てる）
@@ -68,7 +74,7 @@ fn escape(text: &str, out: &mut String) {
     }
 }
 
-fn walk(node: &NodeRef, depth: usize, out: &mut String) {
+fn walk(node: &NodeRef, depth: usize, out: &mut String, images: &mut Option<&mut Plan>) {
     if depth > MAX_DEPTH {
         return;
     }
@@ -84,7 +90,25 @@ fn walk(node: &NodeRef, depth: usize, out: &mut String) {
                 continue;
             }
             if name == "img" {
-                escape(IMAGE_NOTE, out);
+                // 問題文の欄（Phase 23）：img.atcoder.jp の形を通ったものは目印にし、計画に入れる。
+                // 目印の属性は IDE が書く決まった 1 つだけで、元の属性は写さない（alt・width は計画に、確かめてから入れる）
+                let admitted = images.as_deref_mut().and_then(|plan| {
+                    let attr = |key: &str| child.attr(key).map(|value| value.to_string());
+                    plan.admit(
+                        attr("src").as_deref(),
+                        attr("alt").as_deref(),
+                        attr("width").as_deref(),
+                    )
+                });
+                if admitted.is_some() {
+                    out.push_str("<span class=\"");
+                    out.push_str(SLOT_CLASS);
+                    out.push_str("\">");
+                    escape(LOADING_NOTE, out);
+                    out.push_str("</span>");
+                } else {
+                    escape(IMAGE_NOTE, out);
+                }
                 continue;
             }
             if VOID.contains(&name.as_str()) {
@@ -95,30 +119,122 @@ fn walk(node: &NodeRef, depth: usize, out: &mut String) {
                 out.push('<');
                 out.push_str(&name);
                 out.push('>');
-                walk(&child, depth + 1, out);
+                walk(&child, depth + 1, out, images);
                 out.push_str("</");
                 out.push_str(&name);
                 out.push('>');
             } else {
                 // 知らない要素は外して、中だけを残す
-                walk(&child, depth + 1, out);
+                walk(&child, depth + 1, out, images);
             }
         }
         // コメントなどは捨てる
     }
 }
 
-// HTML の断片を無害化する
-pub fn sanitize(fragment: &str) -> String {
+// 問題文の欄で、画像の目印に付けるクラス（Phase 23。F7 の 7）。
+// 無害化した HTML には属性も span も残らないので、属性付きの span は IDE が作った目印だけになる
+pub const SLOT_CLASS: &str = "acd-image-slot";
+
+// 問題文の欄に出す HTML と、画像の計画（目印の順に並ぶ）を返す（Phase 23。D-240）。
+// 画像を取得するのは load_problem_images だけで、ここでは目印を作るだけ
+pub fn sanitize_statement(fragment: &str) -> (String, Plan) {
     let document = Document::fragment(fragment);
     let mut out = String::new();
-    walk(&document.root(), 0, &mut out);
+    let mut plan = Plan::default();
+    walk(&document.root(), 0, &mut out, &mut Some(&mut plan));
+    (out, plan)
+}
+
+// テストで使う、画像を目印にしない無害化（Phase 22 までの形。img はどれも IMAGE_NOTE）
+#[cfg(test)]
+fn sanitize(fragment: &str) -> String {
+    let document = Document::fragment(fragment);
+    let mut out = String::new();
+    walk(&document.root(), 0, &mut out, &mut None);
     out
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    // 問題文の欄の目印（images.rs の LOADING_NOTE を中に持つ）
+    fn marker() -> String {
+        format!("<span class=\"{SLOT_CLASS}\">{LOADING_NOTE}</span>")
+    }
+
+    #[test]
+    fn replaces_atcoder_images_with_slots_and_others_with_the_note() {
+        let html = r#"<p>a<img src="https://img.atcoder.jp/abc999/fig1.png" alt="図 1" width="300">b<img src="https://example.com/x.png">c</p>"#;
+        let (out, plan) = sanitize_statement(html);
+        assert_eq!(out, format!("<p>a{}b{IMAGE_NOTE}c</p>", marker()));
+        assert_eq!(plan.images.len(), 1);
+        assert_eq!(plan.images[0].name, "fig1.png");
+        assert_eq!(plan.slots.len(), 1);
+        assert_eq!(plan.slots[0].alt, "図 1");
+        assert_eq!(plan.slots[0].width, Some(300));
+    }
+
+    #[test]
+    fn passes_no_attributes_of_atcoder_images() {
+        // 危ない属性は、目印にも計画にも入らない（AC23-07）
+        let html = r#"<p><img src="https://img.atcoder.jp/a/b.png" onerror="alert(1)" style="position:fixed" srcset="https://example.com/x.png 2x" onload="alert(2)" class="x" id="y" alt="図" width="300"></p>"#;
+        let (out, plan) = sanitize_statement(html);
+        assert_eq!(out, format!("<p>{}</p>", marker()));
+        for word in [
+            "onerror",
+            "onload",
+            "style",
+            "srcset",
+            "example.com",
+            "alert",
+            "id=",
+        ] {
+            assert!(!out.contains(word), "{word}: {out}");
+        }
+        assert_eq!(plan.images[0].url, "https://img.atcoder.jp/a/b.png");
+    }
+
+    #[test]
+    fn does_not_treat_fake_slots_in_the_statement_as_slots() {
+        // 問題文の HTML に、目印と同じ形の要素・属性があっても、目印にならず、属性も通らない（F7 の 7）
+        let html = format!(
+            r#"<p>{}</p><span class="{SLOT_CLASS}" data-slot="0">x</span><div class="{SLOT_CLASS}">y</div><img class="{SLOT_CLASS}" src="https://example.com/a.png"><p>&lt;span class="{SLOT_CLASS}"&gt;</p>"#,
+            marker()
+        );
+        let (out, plan) = sanitize_statement(&html);
+        // 本物の属性（class="…"）は 1 つも残らない（文字として書かれたものは &quot; になる）
+        assert!(!out.contains("<span"), "{out}");
+        assert!(!out.contains("class=\""), "{out}");
+        assert!(!out.contains("data-slot"), "{out}");
+        assert_eq!(out.matches(&marker()).count(), 0);
+        assert!(plan.slots.is_empty());
+        assert!(plan.images.is_empty());
+        // 文字として書かれたものは、文字のまま（要素にならない）
+        assert!(
+            out.contains(&format!("&lt;span class=&quot;{SLOT_CLASS}&quot;&gt;")),
+            "{out}"
+        );
+    }
+
+    #[test]
+    fn makes_one_slot_per_admitted_image() {
+        // 21 枚目からは今の文。同じ URL は目印を 2 つ、画像は 1 枚（F7 の 5・6）
+        let mut html = String::new();
+        for n in 1..=21 {
+            html.push_str(&format!(
+                r#"<p><img src="https://img.atcoder.jp/abc999/img{n}.png"></p>"#
+            ));
+        }
+        html.push_str(r#"<p><img src="https://img.atcoder.jp/abc999/img1.png"></p>"#);
+        let (out, plan) = sanitize_statement(&html);
+        assert_eq!(out.matches(&marker()).count(), 21);
+        assert_eq!(out.matches(IMAGE_NOTE).count(), 1);
+        assert_eq!(plan.images.len(), 20);
+        assert_eq!(plan.slots.len(), 21);
+        assert_eq!(plan.slots[20].image, 0);
+    }
 
     #[test]
     fn keeps_allowed_elements_without_attributes() {

@@ -3,6 +3,7 @@ mod compare;
 mod cpp;
 mod debug;
 mod history;
+mod images;
 mod input_cpp;
 mod input_gen;
 mod input_py;
@@ -200,6 +201,7 @@ pub fn run() {
             commands::load_history,
             commands::clear_history,
             commands::load_problem,
+            commands::load_problem_images,
             commands::load_task_list,
             commands::open_problem_page,
             commands::open_editorial_page,
