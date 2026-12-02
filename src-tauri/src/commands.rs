@@ -16,6 +16,7 @@ use crate::debug::{
     SourceBreakpoints, StepAction, VariableView,
 };
 use crate::history;
+use crate::images;
 use crate::input_cpp;
 use crate::input_gen;
 use crate::input_py;
@@ -24,7 +25,7 @@ use crate::lsp::{self, LspControl, LspEvent, Started};
 use crate::problem::{self, ProblemId};
 use crate::python::{Interpreter, PythonSettings};
 use crate::run::{self, LogKind, RunControl, RunEvent};
-use crate::sanitize::sanitize;
+use crate::sanitize::sanitize_statement;
 use crate::scaffold::{self, ContestCreated, ProblemCreated, ScaffoldControl, ScaffoldEvent};
 use crate::search;
 use crate::session::{self, Keychain, SessionState, SessionView};
@@ -1157,6 +1158,8 @@ pub struct ProblemView {
     memory_limit: String,
     statement_html: String,
     sample_count: usize,
+    // 問題文の中の画像の目印の数（Phase 23。0 なら画面は load_problem_images を呼ばない）
+    image_count: usize,
 }
 
 // 問題を返す。保存してあればそれを使い、なければ（または refresh のとき）取得する（D-110〜D-112）。
@@ -1172,6 +1175,8 @@ pub async fn load_problem(
     let dir = app_dir(&app)?;
     tauri::async_runtime::spawn_blocking(move || {
         let problem = problem::load_problem(&dir, &id, refresh)?;
+        // 画像は目印にするだけで、ここでは取得しない（Phase 23。取得は load_problem_images）
+        let (statement_html, plan) = sanitize_statement(&problem.statement_html);
         Ok(ProblemView {
             url: id.url(),
             contest: id.contest,
@@ -1179,12 +1184,33 @@ pub async fn load_problem(
             title: problem.title,
             time_limit: problem.time_limit,
             memory_limit: problem.memory_limit,
-            statement_html: sanitize(&problem.statement_html),
+            statement_html,
             sample_count: problem.samples.len(),
+            image_count: plan.slots.len(),
         })
     })
     .await
     .map_err(|_| "問題を読み込めません".to_string())?
+}
+
+// 問題文の画像（Phase 23。D-240・F7）。保存してある問題文から画像の計画を作り直し、目印ごとの結果を返す。
+// 画面からは ID だけを受け取り、URL は受け取らない。保存してある画像は通信せずに使い、なければ img.atcoder.jp から取得して保存する。
+// 「コンテストを作る」「この問題を作る」からは呼ばない（AC23-08）
+#[tauri::command]
+pub async fn load_problem_images(
+    contest: String,
+    task: String,
+    app: AppHandle,
+) -> Result<Vec<images::ImageView>, String> {
+    let id = ProblemId::new(&contest, &task)?;
+    let dir = app_dir(&app)?;
+    tauri::async_runtime::spawn_blocking(move || {
+        let problem = problem::load_saved(&dir, &id)?;
+        let (_, plan) = sanitize_statement(&problem.statement_html);
+        Ok(images::load_images(&dir, &id, &plan, &images::fetch_image))
+    })
+    .await
+    .map_err(|_| "問題文の画像を読み込めません".to_string())?
 }
 
 // コンテストの問題の一覧（選択欄。D-117）。保存してあればそれを使う（D-111）
@@ -2161,6 +2187,25 @@ mod tests {
         // Phase 22 で足したもの
         assert!(registered.contains("contest_period"));
         assert!(registered.contains("watch_contest_start"));
+        // Phase 23 で足したもの
+        assert!(registered.contains("load_problem_images"));
+    }
+
+    // Phase 23（AC23-08。F7）：画像を取得するのは load_problem_images だけ。問題を作る処理（scaffold.rs と、
+    // create_problem_package・create_contest_packages の problem::load_problem）からは取得しない
+    #[test]
+    fn only_load_problem_images_fetches_images() {
+        let source = include_str!("commands.rs");
+        let body = &source[..source.find("mod tests {").unwrap()];
+        assert_eq!(body.matches("images::load_images(").count(), 1);
+        assert_eq!(body.matches("images::fetch_image").count(), 1);
+        let start = body.find("pub async fn load_problem_images(").unwrap();
+        let call = body.find("images::load_images(").unwrap();
+        assert!(start < call, "load_problem_images の中で呼ぶ");
+        // 間にほかのコマンドがない
+        assert!(!body[start + 1..call].contains("pub async fn"));
+        assert!(!body[start + 1..call].contains("#[tauri::command]"));
+        assert!(!include_str!("scaffold.rs").contains("images::"));
     }
 
     #[test]

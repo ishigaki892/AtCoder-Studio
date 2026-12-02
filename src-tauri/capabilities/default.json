@@ -51,6 +51,7 @@
     "allow-load-history",
     "allow-clear-history",
     "allow-load-problem",
+    "allow-load-problem-images",
     "allow-load-task-list",
     "allow-open-problem-page",
     "allow-open-editorial-page",

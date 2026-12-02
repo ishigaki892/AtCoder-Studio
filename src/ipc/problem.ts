@@ -2,6 +2,7 @@
 import { invoke } from "@tauri-apps/api/core";
 import type { Language, Target } from "./workspace";
 import type { AddedCase } from "../panels/addCase";
+import type { ImageView } from "../panels/problemImages";
 
 export type ProblemId = { contest: string; task: string };
 
@@ -15,11 +16,19 @@ export type ProblemView = {
   // 無害化した問題文の HTML（D-113・D-118）
   statementHtml: string;
   sampleCount: number;
+  // 問題文の中の画像の目印の数（Phase 23。0 なら load_problem_images を呼ばない）
+  imageCount: number;
 };
 
 // 保存してあればそれを返し、なければ（または refresh のとき）取得する（D-110〜D-112）
 export function loadProblem(id: ProblemId, refresh: boolean): Promise<ProblemView> {
   return invoke<ProblemView>("load_problem", { ...id, refresh });
+}
+
+// 問題文の画像（Phase 23。D-240）。目印ごとの結果を返す。渡すのは ID だけで、URL は Rust 側が保存してある問題文から読む。
+// 保存してある画像は通信せずに使い、なければ img.atcoder.jp から取得する
+export function loadProblemImages(id: ProblemId): Promise<ImageView[]> {
+  return invoke<ImageView[]>("load_problem_images", { ...id });
 }
 
 // 実行の対象のパッケージのフォルダから決まる問題（D-117・D-155）。決まらなければ null。
