@@ -3,9 +3,12 @@
 // 読むのは、開いたとき（前に読んでから 1 分たっていれば）・コンテストが替わったとき・「更新」・ログインしたときだけ。
 // IDE から出した提出は、通信せずに行に重ねる（判定を追っている間も、その表記を出す）。
 // Phase 21（D-230・D-233）：続けて読んだ順位表から、順位・予想 perf・各問題の予想 diff を出す。順位表だけ読めなかったときは、前の結果を残す
+// Phase 24（D-241。AC24-02）：各問題の diff は、AtCoder Problems に難易度があればそれ、なければ予想 diff
 import { useEffect, useRef, useState } from "react";
 import type { ProblemId } from "../ipc/problem";
 import { contestStatus, openSubmissionPage, type ContestStatus, type SubmissionView } from "../ipc/submit";
+import { problemDifficulties, type Difficulty } from "../ipc/atcoderProblems";
+import { taskDifficulty } from "../past/difficulty";
 import { overlaySubmissions } from "./contestStatus";
 import { difficultyOf, nextStandings, rankText, ratingColor, shouldReload, type StandingsView } from "./standingsView";
 
@@ -47,6 +50,10 @@ function ContestView({ contest, currentTask, visible, loggedIn, submissions, onS
   const [loading, setLoading] = useState(false);
   // 読む順番（遅れて届いた、前のコンテストの結果を使わない）
   const seq = useRef(0);
+  // AtCoder Problems の難易度（Phase 24）。tasks は問い合わせた問題 ID を「,」でつないだもの
+  const [problemsDiff, setProblemsDiff] = useState<{ tasks: string; values: Record<string, Difficulty> } | null>(
+    null,
+  );
 
   async function read(target: string) {
     const mine = ++seq.current;
@@ -107,6 +114,25 @@ function ContestView({ contest, currentTask, visible, loggedIn, submissions, onS
     }
   }, [loggedIn]);
 
+  // 行が決まったら、その問題の AtCoder Problems の難易度を読む（保存から 24 時間は読み直さない。ID は送らない）
+  const taskIds = entry?.status && entry.status.contest === contest ? entry.status.tasks.map((t) => t.task).join(",") : "";
+  useEffect(() => {
+    if (!visible || taskIds === "" || problemsDiff?.tasks === taskIds) {
+      return;
+    }
+    let cancelled = false;
+    problemDifficulties(taskIds.split(","))
+      .then((view) => {
+        if (!cancelled) {
+          setProblemsDiff({ tasks: taskIds, values: view.values });
+        }
+      })
+      .catch(() => {});
+    return () => {
+      cancelled = true;
+    };
+  }, [visible, taskIds]);
+
   if (!contest) {
     return (
       <div className="contest-view">
@@ -119,8 +145,17 @@ function ContestView({ contest, currentTask, visible, loggedIn, submissions, onS
   const tasks = status ? overlaySubmissions(status.tasks, contest, submissions) : [];
   const standings = status ? (entry?.standings ?? null) : null;
   const summary = standings?.summary ?? null;
-  // 予想 diff の列は、出せるコンテスト（理由がない）のときだけ出す
-  const showDifficulty = summary !== null && summary.note === null;
+  // 予想 diff は、出せるコンテスト（理由がない）のときだけ使う
+  const showPredicted = summary !== null && summary.note === null;
+  const problemsValues = problemsDiff?.tasks === taskIds ? problemsDiff.values : {};
+  const difficulties = new Map(
+    tasks.map((task) => [
+      task.task,
+      taskDifficulty(problemsValues[task.task], showPredicted ? difficultyOf(summary, task.task) : null),
+    ]),
+  );
+  // diff の列は、どれかの問題に diff があるときか、予想 diff を出せるときに出す
+  const showDifficulty = showPredicted || [...difficulties.values()].some((d) => d !== null);
   return (
     <div className="contest-view">
       <div className="contest-header">
@@ -176,7 +211,7 @@ function ContestView({ contest, currentTask, visible, loggedIn, submissions, onS
           const mark = task.accepted ? "✓" : task.count > 0 ? "✗" : "・";
           const state = task.accepted ? "accepted" : task.count > 0 ? "tried" : "none";
           const verdict = task.accepted ? "AC" : task.last ? `${task.last}（${task.count} 回）` : "未提出";
-          const difficulty = showDifficulty ? difficultyOf(summary, task.task) : null;
+          const difficulty = difficulties.get(task.task) ?? null;
           return (
             <li key={task.task}>
               <button
@@ -194,10 +229,10 @@ function ContestView({ contest, currentTask, visible, loggedIn, submissions, onS
                 {showDifficulty && (
                   <span
                     className="contest-diff"
-                    title="予想 diff（近似）"
-                    style={difficulty !== null ? { color: ratingColor(difficulty) } : undefined}
+                    title={difficulty?.tip}
+                    style={difficulty !== null ? { color: ratingColor(difficulty.value) } : undefined}
                   >
-                    {difficulty !== null ? `diff ${difficulty}` : "—"}
+                    {difficulty !== null ? `diff ${difficulty.label}` : "—"}
                   </span>
                 )}
               </button>

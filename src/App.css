@@ -1922,6 +1922,12 @@ button.breadcrumb:focus-visible {
   font-weight: bold;
 }
 
+/* AtCoder Problems の難易度（Phase 24。色は AtCoder のレートの色を style で付ける） */
+.problem-diff {
+  font-weight: bold;
+  white-space: nowrap;
+}
+
 /* 問題文の画像（Phase 23。D-240）。欄の幅を超えない。width のあるものはその幅（欄より狭ければ）。
    背景が透明な図も読めるように、後ろを「画像の背景」の色（既定は白）にする */
 .problem-statement img.problem-image {

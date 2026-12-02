@@ -10,6 +10,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use tauri::{AppHandle, Manager, State};
 use tauri_plugin_dialog::{DialogExt, MessageDialogButtons, MessageDialogKind};
 
+use crate::atcoder_problems;
 use crate::cpp::{self, CppSettings};
 use crate::debug::{
     self, BreakpointView, DebugControl, EvaluateContext, EvaluateView, FrameView, ScopeView,
@@ -1213,6 +1214,21 @@ pub async fn load_problem_images(
     .map_err(|_| "問題文の画像を読み込めません".to_string())?
 }
 
+// 問題の難易度（Phase 24 作業 1。D-241）。AtCoder Problems のデータ（problem-models.json）を、保存から 24 時間は読み直さずに使う。
+// AtCoder の ID は送らない。読めないときは、保存してあるものと理由を返す
+#[tauri::command]
+pub async fn problem_difficulties(
+    problems: Vec<String>,
+    app: AppHandle,
+) -> Result<atcoder_problems::DifficultiesView, String> {
+    let dir = app_dir(&app)?;
+    tauri::async_runtime::spawn_blocking(move || {
+        Ok(atcoder_problems::difficulties(&dir, &problems))
+    })
+    .await
+    .map_err(|_| "難易度を読み込めません".to_string())?
+}
+
 // コンテストの問題の一覧（選択欄。D-117）。保存してあればそれを使う（D-111）
 #[tauri::command]
 pub async fn load_task_list(
@@ -2189,6 +2205,8 @@ mod tests {
         assert!(registered.contains("watch_contest_start"));
         // Phase 23 で足したもの
         assert!(registered.contains("load_problem_images"));
+        // Phase 24 で足したもの
+        assert!(registered.contains("problem_difficulties"));
     }
 
     // Phase 23（AC23-08。F7）：画像を取得するのは load_problem_images だけ。問題を作る処理（scaffold.rs と、

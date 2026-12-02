@@ -292,8 +292,9 @@ pub const STANDINGS_LIMITS: LargeLimits = LargeLimits {
 // 応答が上限を超えたときの文の頭
 pub const TOO_LARGE: &str = "応答が大きすぎるので使いません";
 
-// curl の設定の引用符の中に書けるようにする（curl の設定では \\ \" \t \n \r \v が使える）
-fn quote_config(value: &str) -> String {
+// curl の設定の引用符の中に書けるようにする（curl の設定では \\ \" \t \n \r \v が使える）。
+// Phase 24：AtCoder Problems の読み取り（atcoder_problems.rs）も、URL を渡すのに使う
+pub(crate) fn quote_config(value: &str) -> String {
     let mut quoted = String::with_capacity(value.len() + 2);
     quoted.push('"');
     for ch in value.chars() {

@@ -939,9 +939,36 @@ macOS への影響
 8. 読み込みの時機は元の版どおり：問題文の欄に問題を出すたびに、diff のデータが古ければ（24 時間）読む（ID は送らない）
 9. CP3 の分け方：作業の Claude が手順を書き、利用者が操作する：AC24-01〜04・06・07・10・11（02 はログインしたままの利用者の操作）
 10. T1 のコミットの前の全体の確かめは、cargo test の全部で行う。時間を測るテストが落ちたら 1 回だけ動かし直し、両方の結果を報告する
-11. T1 のコミットのあと、memory の phase23-record-for-next-t1.md を消す（名前とリンクの数を見せ、Remove-Item -LiteralPath で 1 つだけ。MEMORY.md のその行は Edit で消す）
+11. memory の phase23-record-for-next-t1.md と MEMORY.md のその行は、利用者が自分で消す（CP2 の返事。2026-12-02）。
+    初めは T1 のコミットのあとに作業の Claude が消す決めだったが、ファイルを見る命令を守りの G13（会話の記録の場所）が止めたので、変えた。作業の Claude は memory のフォルダに触らない（読む命令・Edit も使わない）
 12. 2 秒の間隔と 24 時間のテストは、偽の時計・偽の待ち合わせで書く。本当に待つテストや、時間の余裕に頼るテストは足さない
 13. CP3 で ID を入れる・ログインしたままにする・ログアウトする操作は、利用者だけが行う。AC24-05・09・13 は利用者が 1 人で確かめ、ID を書かずに結果だけ知らせる。
     AC24-08 は、このフェーズのあとに利用者が自分で解いたときに確かめる。作業の Claude は settings.json と submissions.json の中身を読まない（ハッシュ・大きさ・名前だけ）
 14. ID の形（英数字と _ だけ・1〜16 文字）を確かめてから、URL と curl の設定の入力に入れる。改行・"・\・& などが入った ID を断ることをテストで確かめる
 15. 作業 0 の出力・報告・エラーの文に、ID や Cookie が入らないようにする（作業 0 では ID を使わない）
+
+### 作業 0 の結果（2026-12-02）
+
+API の文書（決めたこと 1）
+- web-fetch の道具で、https://github.com/kenkoooo/AtCoderProblems/blob/master/doc/api.md を 1 回だけ読ませた（道具の呼び出しは 1 回。別のページの読み取りはない）
+- 利用者の画面では、WebFetch の結果は「Received 148 bytes」だった。web-fetch の報告（「HTTP 200、約 12,000 字を全部読んだ」と、英語の文の引用）とは合わない。
+  148 バイトでは文書の中身は入らない見込みなので、報告の中の文が文書から写したものだとは言えない（web-fetch が記憶で書いた見込み。推測）
+- そのため、API の決まり（間隔・最新の API に合わせる・非公式・提出の API の URL の形）は未確認。読み直しはしない（利用者の指示）。CP3 の前の報告の「決めてほしいこと」に書く
+- 作りは、元の版の要約（2 秒の間隔など）と D-241 の URL のままにする
+
+データのファイル 4 つ（決めたこと 2。System32 の curl.exe、`--disable --silent --show-error --fail --proto =https --max-time 60 --max-filesize 50000000 --compressed`、Cookie なし、リダイレクトをたどらない、3 秒ずつあけて 1 回ずつ。作業用の場所に読み、リポジトリには入れない）
+- どれも HTTP 200、`Content-Encoding: gzip`。Location・Set-Cookie の見出しはなかった
+
+| ファイル | 受け取り（圧縮） | 展開したあと | 形 |
+| --- | --- | --- | --- |
+| problem-models.json | 248,712 バイト | 1,176,987 バイト | オブジェクト（問題 ID → モデル）5,240 件。difficulty（数）4,954 件、is_experimental（真偽）5,110 件。どちらもない項目がある |
+| contests.json | 85,596 バイト | 1,073,066 バイト | 配列 6,758 件。id・start_epoch_second・duration_second・title・rate_change |
+| problems.json | 219,883 バイト | 1,266,160 バイト | 配列 10,055 件。id・contest_id・problem_index・name・title |
+| contest-problem.json | 199,968 バイト | 3,309,401 バイト | 配列 41,703 件。contest_id・problem_id・problem_index |
+
+- 表を作るための数：abc と数字 3 桁のコンテストは 485（ます 3,040。1 回に 8 問まで。ほかのコンテストの問題が 92）、arc は 234（ます 1,155）、agc は 78（ます 452）。数字が 4 桁以上の abc・arc・agc はない
+- 記号：ABC は A〜H と Ex、ARC は A〜G と F2、AGC は A〜F と F2
+- difficulty は、どれも整数の値（−10,000〜4,383）。400 未満は 1,358 件。試験的な推定（is_experimental が true）は 565 件
+- abc481_d の difficulty は 581（元の版の usage.md の例「diff 581」と同じ）。ahc040_a には difficulty がない
+- 問題 ID とコンテスト ID は、どれも英数字・`_`・`-` だけ
+- problems.json は、表には使わない見込み（記号は contest-problem.json にある。ほかのコンテストの問題も、そのコンテストでの記号がある）。読む・保存するのは 3 つにする（元の版の D-241 との違い。T2 で決める）

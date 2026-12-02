@@ -16,6 +16,9 @@ import {
   type ProblemView,
 } from "../ipc/problem";
 import { describeSaved } from "./savedNotice";
+import { problemDifficulties, type Difficulty } from "../ipc/atcoderProblems";
+import { difficultyLabel, EXPERIMENTAL_TIP, PROBLEMS_TIP } from "../past/difficulty";
+import { ratingColor } from "../sidebar/standingsView";
 import { FAILED_NOTE, planFills, SLOT_CLASS, type ImageView } from "./problemImages";
 import { createProblemPackage, describePackage, mainFile } from "../ipc/scaffold";
 import type { Target } from "../ipc/workspace";
@@ -256,6 +259,8 @@ function ProblemPane({
   // 問題文の画像の結果（Phase 23）。request は読み込んだときの問題と回数（別の問題の結果を使わない）
   const [images, setImages] = useState<{ request: string; results: ImageView[] | null } | null>(null);
   const imageRequest = `${key}#${refreshCount}`;
+  // AtCoder Problems の難易度（Phase 24。D-241）。request は読み込んだときの問題（別の問題の結果を使わない）
+  const [difficulty, setDifficulty] = useState<{ request: string; value: Difficulty | null } | null>(null);
   // 「この問題を作る」を押してから終わるまで
   const [creating, setCreating] = useState(false);
   // 「input! を作る」の結果と、置き換え・コピーの知らせ（Phase 15 作業 2。D-195）
@@ -302,6 +307,14 @@ function ProblemPane({
           return;
         }
         setState({ kind: "ok", problem });
+        // 難易度は文のあとに読む（AC24-01〜04。保存から 24 時間は AtCoder Problems を読み直さない。読めなければ出さない）
+        problemDifficulties([id.task])
+          .then((view) => {
+            if (!cancelled) {
+              setDifficulty({ request, value: view.values[id.task] ?? null });
+            }
+          })
+          .catch(() => {});
         // 文を先に出し、画像はあとから差し替える（Phase 23。D-240）。「再取得」でも、保存してある画像は使い回す（F7 の 3）
         if (problem.imageCount > 0) {
           loadProblemImages(id)
@@ -587,6 +600,19 @@ function ProblemPane({
             <div className="problem-limits">
               実行時間制限 <span className="problem-limit-value">{state.problem.timeLimit}</span> /
               メモリ制限 <span className="problem-limit-value">{state.problem.memoryLimit}</span>
+              {/* AtCoder Problems の難易度（Phase 24。AC24-01・03）。ない問題には出さない */}
+              {difficulty?.request === imageRequest && difficulty.value && (
+                <>
+                  {" / "}
+                  <span
+                    className="problem-diff"
+                    style={{ color: ratingColor(difficulty.value.value) }}
+                    title={difficulty.value.experimental ? EXPERIMENTAL_TIP : PROBLEMS_TIP}
+                  >
+                    diff {difficultyLabel(difficulty.value)}
+                  </span>
+                </>
+              )}
             </div>
           </div>
           {notice && <div className="problem-notice">{notice}</div>}
