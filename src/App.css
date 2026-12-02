@@ -2727,3 +2727,120 @@ body.hide-breadcrumbs .breadcrumbs {
 .settings-error {
   color: var(--lens-error);
 }
+
+/* 中央の「過去問」のタブ（Phase 24。元の版の D-236・D-242） */
+.tab-past .tab-name {
+  font-weight: bold;
+}
+
+.past-pane {
+  flex: 1 1 0;
+  min-height: 0;
+  overflow: auto;
+}
+
+.past-view {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 8px 12px;
+}
+
+.past-header {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+
+.past-categories {
+  display: flex;
+  gap: 4px;
+}
+
+.past-category,
+.past-refresh {
+  padding: 2px 10px;
+  border: 1px solid var(--border);
+  border-radius: 4px;
+  background: none;
+  color: var(--fg-default);
+  font: inherit;
+  font-size: 12px;
+  cursor: pointer;
+}
+
+.past-category.selected {
+  background: var(--bg-base);
+  font-weight: bold;
+  border-color: var(--fg-default);
+}
+
+.past-count {
+  font-weight: bold;
+}
+
+.past-meta,
+.past-note {
+  color: var(--fg-secondary);
+  font-size: 12px;
+  margin: 0;
+}
+
+.past-error {
+  color: var(--lens-error);
+  font-size: 12px;
+  margin: 0;
+  overflow-wrap: anywhere;
+}
+
+.past-table-wrap {
+  overflow: auto;
+}
+
+.past-table {
+  border-collapse: collapse;
+  font-size: 12px;
+}
+
+.past-table th,
+.past-table td {
+  border: 1px solid var(--border);
+  padding: 0;
+  text-align: center;
+  white-space: nowrap;
+}
+
+.past-table thead th {
+  position: sticky;
+  top: 0;
+  z-index: 1;
+  padding: 2px 6px;
+  background: var(--bg-base);
+}
+
+.past-table .past-contest {
+  padding: 2px 8px;
+  text-align: left;
+  font-weight: normal;
+}
+
+.past-cell-button {
+  width: 100%;
+  min-width: 52px;
+  padding: 2px 6px;
+  border: none;
+  background: none;
+  font: inherit;
+  font-weight: bold;
+  cursor: pointer;
+}
+
+/* AC は緑、提出したが AC していないものは黄（元の版の usage.md の表） */
+.past-ac {
+  background: rgba(92, 184, 92, 0.3);
+}
+
+.past-tried {
+  background: rgba(240, 173, 78, 0.3);
+}

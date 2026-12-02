@@ -45,6 +45,11 @@ pub struct Layout {
     // 前の版の state.json にはないので、なければエクスプローラー
     #[serde(default = "default_sidebar_view")]
     pub sidebar_view: String,
+    // 中央の「過去問」のタブ（Phase 24。元の版の D-236）。開いているか・手前か。前の state.json にはないので、なければ閉じている
+    #[serde(default)]
+    pub past_tab_open: bool,
+    #[serde(default)]
+    pub past_tab_active: bool,
 }
 
 fn default_sidebar_view() -> String {
@@ -1111,6 +1116,8 @@ mod tests {
                 bottom_right_ratio: 0.375,
                 bottom_right_visible: true,
                 sidebar_view: "debug".to_string(),
+                past_tab_open: true,
+                past_tab_active: true,
             },
             workspace: Some(PathBuf::from("/tmp/ws")),
             tabs: vec!["src/main.rs".to_string()],
@@ -1154,6 +1161,24 @@ mod tests {
             panic!("読めない");
         };
         assert_eq!(state.layout.sidebar_view, "files");
+    }
+
+    #[test]
+    fn loads_state_without_the_past_tab() {
+        // Phase 24 より前の state.json（過去問のタブの項目がない）も読め、タブは閉じている
+        let dir = TempDir::new("old-state-past");
+        ensure_dir(&dir.0).unwrap();
+        let mut value = serde_json::to_value(sample_state()).unwrap();
+        let layout = value["layout"].as_object_mut().unwrap();
+        layout.remove("pastTabOpen");
+        layout.remove("pastTabActive");
+        fs::write(dir.0.join(STATE_FILE), value.to_string()).unwrap();
+        let Ok(Loaded::Ok(state)) = load_state(&dir.0) else {
+            panic!("読めない");
+        };
+        assert!(!state.layout.past_tab_open);
+        assert!(!state.layout.past_tab_active);
+        assert_eq!(state.layout.sidebar_view, "debug");
     }
 
     #[test]

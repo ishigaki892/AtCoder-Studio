@@ -24,6 +24,8 @@ type Props = {
   submissions: SubmissionView[];
   onSelectTask: (id: ProblemId) => void;
   onLogin: () => void;
+  // 中央に「過去問」のタブを開く（Phase 24。元の版の usage.md「過去問の一覧」）
+  onOpenPast: () => void;
 };
 
 type Entry = {
@@ -45,7 +47,7 @@ function clock(ms: number): string {
   return `${String(date.getHours()).padStart(2, "0")}:${String(date.getMinutes()).padStart(2, "0")}`;
 }
 
-function ContestView({ contest, currentTask, visible, loggedIn, submissions, onSelectTask, onLogin }: Props) {
+function ContestView({ contest, currentTask, visible, loggedIn, submissions, onSelectTask, onLogin, onOpenPast }: Props) {
   const [entry, setEntry] = useState<Entry | null>(null);
   const [loading, setLoading] = useState(false);
   // 読む順番（遅れて届いた、前のコンテストの結果を使わない）
@@ -138,6 +140,9 @@ function ContestView({ contest, currentTask, visible, loggedIn, submissions, onS
       <div className="contest-view">
         <div className="sidebar-title">コンテスト</div>
         <p className="contest-note">問題文の欄で問題を選ぶと、そのコンテストの提出状況が出ます。</p>
+        <button type="button" className="contest-link" onClick={onOpenPast}>
+          過去問の一覧
+        </button>
       </div>
     );
   }
@@ -246,6 +251,9 @@ function ContestView({ contest, currentTask, visible, loggedIn, submissions, onS
         onClick={() => void openSubmissionPage(contest, null).catch(() => {})}
       >
         自分の提出を開く
+      </button>
+      <button type="button" className="contest-link" onClick={onOpenPast}>
+        過去問の一覧
       </button>
     </div>
   );

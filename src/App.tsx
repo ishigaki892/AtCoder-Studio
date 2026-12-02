@@ -38,6 +38,16 @@ import {
   type SubmitSettings,
 } from "./ipc/state";
 import SettingsDialog from "./settings/SettingsDialog";
+import PastProblems from "./past/PastProblems";
+import {
+  backToFiles,
+  closeTarget,
+  openPastTab,
+  PAST_TAB_CLOSED,
+  restorePastTab,
+  saveIgnored,
+  type PastTabState,
+} from "./past/pastTab";
 import PaneBoundary from "./layout/PaneBoundary";
 import type { Command } from "./keybindings";
 import { applyAppearance } from "./appearance";
@@ -318,6 +328,8 @@ function App() {
     visible: true,
   });
   const [sidebarView, setSidebarView] = useState<SidebarView>("files");
+  // 中央の「過去問」のタブ（Phase 24。元の版の D-236）。ファイルのタブ（useTabs）とは別に、開いているか・手前かだけを持つ
+  const [pastTab, setPastTab] = useState<PastTabState>(PAST_TAB_CLOSED);
   // 言語ごとの、今読めているスニペットと、ファイルを読めなかったときの理由（設定の画面の「スニペット」に出す。D-187・D-213）
   const [snippetsView, setSnippetsView] = useState<SnippetsViews>({
     rust: { loaded: null, error: null },
@@ -1059,6 +1071,7 @@ function App() {
           const l = startup.layout;
           setSidebar({ width: l.sidebarWidth, visible: l.sidebarVisible });
           setSidebarView(sidebarViewOf(l.sidebarView));
+          setPastTab(restorePastTab(l.pastTabOpen, l.pastTabActive));
           setRightColumn({ width: l.rightWidth, visible: l.rightVisible });
           setBottomPanel({ ratio: l.bottomRatio, visible: l.bottomVisible });
           setBottomRightPanel({ ratio: l.bottomRightRatio, visible: l.bottomRightVisible });
@@ -1091,6 +1104,7 @@ function App() {
 
   async function handleOpenFile(path: string) {
     setError(null);
+    setPastTab(backToFiles);
     await tabs.open(path);
   }
 
@@ -1217,16 +1231,23 @@ function App() {
     if (command === "toggleSidebar") {
       toggleSidebar();
     } else if (command === "save") {
+      // 過去問のタブが手前のときは何もしない（Phase 24）
+      if (saveIgnored(pastTab)) {
+        return;
+      }
       // ⌘S：整形してから、すぐ保存する（D-135）。整形できなければ、整形せずに保存する
       void (async () => {
         await formatBeforeSave(tabs.activePath);
         await tabs.saveActive();
       })();
     } else if (command === "closeTab") {
-      // 開いているタブがなければ何もしない
-      if (tabs.activePath) {
+      // 手前のタブを閉じる（過去問のタブが手前ならそれ。Phase 24）。開いているタブがなければ何もしない
+      const target = closeTarget(pastTab, tabs.activePath);
+      if (target === "past") {
+        setPastTab(PAST_TAB_CLOSED);
+      } else if (target) {
         setError(null);
-        void tabs.close(tabs.activePath);
+        void tabs.close(target);
       }
     } else if (command === "openFolder") {
       void handleOpenWorkspace();
@@ -1470,6 +1491,8 @@ function App() {
         bottomRightRatio: bottomRightPanel.ratio,
         bottomRightVisible: bottomRightPanel.visible,
         sidebarView,
+        pastTabOpen: pastTab.open,
+        pastTabActive: pastTab.active,
       },
       // 読み取り専用のタブ（作業領域の外のソース）は、再起動では戻さない
       tabs.tabs.filter((tab) => !tab.readOnly).map((tab) => tab.path),
@@ -1491,7 +1514,31 @@ function App() {
     }, 500);
     return () => clearTimeout(timer);
     // persistState は上の値だけを使う
-  }, [restored, sidebar, sidebarView, rightColumn, bottomPanel, bottomRightPanel, tabPaths, tabs.activePath, workspaceName]);
+  }, [restored, sidebar, sidebarView, pastTab, rightColumn, bottomPanel, bottomRightPanel, tabPaths, tabs.activePath, workspaceName]);
+
+  // 過去問のタブ（Phase 24）：ファイルのタブが替わった（ファイルを開いた・閉じた）・エラーの場所へ移るときは、ファイルのタブを手前にする。
+  // 起動したときに戻したタブ（restored と同じ描画で替わる）では替えない
+  const lastActivePathRef = useRef<string | null | undefined>(undefined);
+  useEffect(() => {
+    if (!restored) {
+      return;
+    }
+    if (lastActivePathRef.current !== undefined && lastActivePathRef.current !== tabs.activePath) {
+      setPastTab(backToFiles);
+    }
+    lastActivePathRef.current = tabs.activePath;
+  }, [restored, tabs.activePath]);
+  useEffect(() => {
+    if (reveal) {
+      setPastTab(backToFiles);
+    }
+  }, [reveal]);
+  // 隠していたエディタを出したら、大きさを測り直す
+  useEffect(() => {
+    if (!pastTab.active) {
+      remeasureEditor();
+    }
+  }, [pastTab.active]);
 
   // ウィンドウを閉じる・アプリを終える前に、未保存のタブと state.json を保存する（D-084）。
   // Rust 側が閉じるのを止めて "close-requested" を送ってくる。保存できたら閉じる。保存できないタブがあれば、
@@ -1692,6 +1739,7 @@ function App() {
               loggedIn={session?.loggedIn ?? false}
               submissions={submissions}
               onSelectTask={(id) => void openContestTask(id)}
+              onOpenPast={() => setPastTab(openPastTab())}
               onLogin={() => void handleLogin()}
             />
           </PaneBoundary>
@@ -1774,20 +1822,40 @@ function App() {
           <PaneBoundary name="エディタ">
           <TabBar
             tabs={tabs.tabs}
-            activePath={tabs.activePath}
-            onSelect={tabs.setActivePath}
+            activePath={pastTab.active ? null : tabs.activePath}
+            onSelect={(path) => {
+              setPastTab(backToFiles);
+              tabs.setActivePath(path);
+            }}
+            past={
+              pastTab.open
+                ? {
+                    active: pastTab.active,
+                    onSelect: () => setPastTab(openPastTab()),
+                    onClose: () => setPastTab(PAST_TAB_CLOSED),
+                  }
+                : null
+            }
             onClose={(path) => {
               setError(null);
               void tabs.close(path);
             }}
           />
-          {activeTab?.readOnly && (
+          {activeTab?.readOnly && !pastTab.active && (
             <div className="readonly-banner" title={activeTab.readOnly.location}>
               読み取り専用：{activeTab.readOnly.location}
             </div>
           )}
-          <Breadcrumbs tab={activeTab} onOpenFile={(path) => void handleOpenFile(path)} />
+          {!pastTab.active && <Breadcrumbs tab={activeTab} onOpenFile={(path) => void handleOpenFile(path)} />}
+          {pastTab.open && (
+            <div className="past-pane" hidden={!pastTab.active}>
+              <PaneBoundary name="過去問">
+                <PastProblems onSelectProblem={showProblem} />
+              </PaneBoundary>
+            </div>
+          )}
           <Editor
+            hidden={pastTab.active}
             activeKey={activeTab?.path ?? null}
             stateOf={tabs.stateOf}
             lspEnabled={!untrusted}

@@ -13,6 +13,9 @@ export type Layout = {
   bottomRightVisible: boolean;
   // サイドバーの中身（Phase 12 作業 1。D-182）。知らない値はエクスプローラーとして扱う（App.tsx）
   sidebarView: string;
+  // 中央の「過去問」のタブ（Phase 24）。開いているか・手前か（前の state.json にはないので、Rust 側が false にする）
+  pastTabOpen: boolean;
+  pastTabActive: boolean;
 };
 
 export type LoadedKeyBinding = {
