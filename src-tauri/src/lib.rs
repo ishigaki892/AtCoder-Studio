@@ -204,6 +204,7 @@ pub fn run() {
             commands::load_problem,
             commands::load_problem_images,
             commands::problem_difficulties,
+            commands::past_problems,
             commands::load_task_list,
             commands::open_problem_page,
             commands::open_editorial_page,

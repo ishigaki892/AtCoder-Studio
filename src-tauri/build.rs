@@ -50,6 +50,7 @@ fn main() {
             "load_problem",
             "load_problem_images",
             "problem_difficulties",
+            "past_problems",
             "load_task_list",
             "open_problem_page",
             "open_editorial_page",

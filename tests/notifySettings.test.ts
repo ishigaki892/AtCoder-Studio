@@ -4,10 +4,10 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { notifyNote, SETTINGS_SECTIONS, willTestNotify } from "../src/settings/notifySettings.ts";
 
-test("タブの並び：「通知」は「提出」の次で、全部で 9 つ", () => {
+test("タブの並び：「通知」は「提出」の次で、全部で 10 個（「過去問」は「通知」の次）", () => {
   assert.deepEqual(
     SETTINGS_SECTIONS.map(([id]) => id),
-    ["keys", "colors", "view", "problem", "submit", "notify", "python", "snippets", "templates"],
+    ["keys", "colors", "view", "problem", "submit", "notify", "past", "python", "snippets", "templates"],
   );
   const notify = SETTINGS_SECTIONS.find(([id]) => id === "notify");
   assert.equal(notify?.[1], "通知");

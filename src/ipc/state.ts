@@ -54,6 +54,14 @@ export type NotifySettings = {
 
 export const DEFAULT_NOTIFY_SETTINGS: NotifySettings = { judge: false, contestStart: false };
 
+// settings.json の過去問の設定（Phase 24。元の版の D-241）。user は AC 状況に使う AtCoder の ID（空ならログインしているアカウント）。
+// 表を開くときは、Rust 側が settings.json から読み直す
+export type PastSettings = {
+  user: string;
+};
+
+export const DEFAULT_PAST_SETTINGS: PastSettings = { user: "" };
+
 // settings.json の問題文の欄の設定（Phase 15 作業 3。D-196・D-197）
 export type ProblemSettings = {
   // 見出しの行に出すボタン（PROBLEM_BUTTONS の名前）。出さないものは「…」の一覧に入る
@@ -114,6 +122,7 @@ export type SettingsView = {
   appearance: Appearance;
   submit: SubmitSettings;
   notify: NotifySettings;
+  atcoderProblems: PastSettings;
   problem: ProblemSettings;
   python: PythonSettings;
   appearanceProblems: string[];
@@ -154,6 +163,7 @@ export function saveSettings(
   notify: NotifySettings,
   problem: ProblemSettings,
   interpreter: Interpreter,
+  atcoderProblems: PastSettings,
 ): Promise<SaveSettingsOutcome> {
   return invoke<SaveSettingsOutcome>("save_settings", {
     keyBindings,
@@ -162,6 +172,7 @@ export function saveSettings(
     notify,
     problem,
     interpreter,
+    atcoderProblems,
   });
 }
 

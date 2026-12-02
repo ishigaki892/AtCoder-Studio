@@ -26,10 +26,12 @@ import {
   reloadSettings,
   saveAppState,
   DEFAULT_NOTIFY_SETTINGS,
+  DEFAULT_PAST_SETTINGS,
   DEFAULT_PROBLEM_SETTINGS,
   DEFAULT_PYTHON_SETTINGS,
   type Appearance,
   type NotifySettings,
+  type PastSettings,
   type ProblemSettings,
   type PythonSettings,
   type SettingsView,
@@ -360,6 +362,8 @@ function App() {
   });
   // 通知の設定（Phase 22）。画面は設定の画面に使うだけで、通知を出すかは Rust 側が settings.json から読み直して決める
   const [notifySettings, setNotifySettings] = useState<NotifySettings>(DEFAULT_NOTIFY_SETTINGS);
+  // 過去問の設定（Phase 24）。設定の画面に使うだけで、表を開くときは Rust 側が読み直す
+  const [pastSettings, setPastSettings] = useState<PastSettings>(DEFAULT_PAST_SETTINGS);
   // 問題文の欄の設定（Phase 15 作業 3。D-196・D-197）
   const [problemSettings, setProblemSettings] = useState<ProblemSettings>(DEFAULT_PROBLEM_SETTINGS);
   // Python の設定（Phase 19 作業 3。D-221）。設定の画面に使う。動かすときは Rust 側が読み直す
@@ -1044,6 +1048,7 @@ function App() {
         setAppearance(startup.settings.appearance);
         setSubmitSettings(startup.settings.submit);
         setNotifySettings(startup.settings.notify);
+        setPastSettings(startup.settings.atcoderProblems);
         setProblemSettings(startup.settings.problem);
         setPythonSettings(startup.settings.python);
         if (settingsProblem) {
@@ -1430,6 +1435,7 @@ function App() {
         setAppearance(settings.appearance);
         setSubmitSettings(settings.submit);
         setNotifySettings(settings.notify);
+        setPastSettings(settings.atcoderProblems);
         setProblemSettings(settings.problem);
         setPythonSettings(settings.python);
         setSettingsSeq((seq) => seq + 1);
@@ -1900,14 +1906,16 @@ function App() {
           appearance={appearance}
           submit={submitSettings}
           notify={notifySettings}
+          past={pastSettings}
           problem={problemSettings}
           python={pythonSettings}
           resetSeq={settingsSeq}
           onClose={() => setSettingsOpen(false)}
-          onSaved={(saved, submit, notify, problem, interpreter) => {
+          onSaved={(saved, submit, notify, problem, interpreter, past) => {
             setAppearance(saved);
             setSubmitSettings(submit);
             setNotifySettings(notify);
+            setPastSettings(past);
             setProblemSettings(problem);
             setPythonSettings((current) => ({ ...current, interpreter }));
           }}

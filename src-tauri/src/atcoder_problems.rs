@@ -239,6 +239,21 @@ pub struct Model {
 
 pub type Models = HashMap<String, Model>;
 
+// contests.json の 1 件（使う項目だけ）
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+pub struct Contest {
+    pub id: String,
+    pub start_epoch_second: i64,
+}
+
+// contest-problem.json の 1 件
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+pub struct ContestProblem {
+    pub contest_id: String,
+    pub problem_id: String,
+    pub problem_index: String,
+}
+
 // 保存して使うデータのファイル
 pub trait DataFile: DeserializeOwned {
     const NAME: &'static str;
@@ -248,6 +263,20 @@ pub trait DataFile: DeserializeOwned {
 
 impl DataFile for Models {
     const NAME: &'static str = "problem-models.json";
+    fn is_usable(&self) -> bool {
+        !self.is_empty()
+    }
+}
+
+impl DataFile for Vec<Contest> {
+    const NAME: &'static str = "contests.json";
+    fn is_usable(&self) -> bool {
+        !self.is_empty()
+    }
+}
+
+impl DataFile for Vec<ContestProblem> {
+    const NAME: &'static str = "contest-problem.json";
     fn is_usable(&self) -> bool {
         !self.is_empty()
     }
@@ -411,6 +440,456 @@ pub fn problem_difficulties(
     }
 }
 
+// ---- AtCoder の ID と提出（Phase 24 作業 2。D-241・F8 の 3・14） ----
+
+// 提出の API（作業 0 では読んでいない。URL の形は元の版の D-241 と、作業の Claude の記憶による。未確認）
+const SUBMISSIONS: &str = "https://kenkoooo.com/atcoder/atcoder-api/v3/user/submissions";
+// 1 回に返る提出の数の上限と、1 回の読み直しで読む回数の上限（D-241）
+pub const PAGE_SIZE: usize = 500;
+pub const MAX_PAGES: usize = 20;
+// 提出の保存（ファイル名に ID を入れない。F8 の 3 の (c)）
+pub const SUBMISSIONS_FILE: &str = "submissions.json";
+// タブを開いたときは、前回から 1 分以上たっていれば読む（「更新」は毎回）
+pub const RELOAD_AFTER: Duration = Duration::from_secs(60);
+
+// AtCoder の ID の形：英数字と _ だけ、1〜16 文字（F8 の 14）。これを通ったものだけを URL と curl の設定に入れる
+pub fn valid_user(user: &str) -> bool {
+    (1..=16).contains(&user.len())
+        && user
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || byte == b'_')
+}
+
+// 提出の API の URL。ID の形が違えば作らない
+pub fn submissions_url(user: &str, from_second: i64) -> Option<String> {
+    valid_user(user).then(|| format!("{SUBMISSIONS}?user={user}&from_second={from_second}"))
+}
+
+// 文から ID を消す（エラーの文に ID を入れない。F8 の 15）
+fn hide_user(text: &str, user: &str) -> String {
+    if user.is_empty() {
+        text.to_string()
+    } else {
+        text.replace(user, "（ID）")
+    }
+}
+
+// 提出の API の 1 件（使う項目だけ）
+#[derive(Debug, Deserialize)]
+struct Submission {
+    epoch_second: i64,
+    problem_id: String,
+    result: String,
+}
+
+// 問題ごとの AC 状況。AC は緑、AC していない提出があれば黄（D-242）
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Status {
+    Ac,
+    Tried,
+}
+
+// submissions.json の中身。保存するのは ID・続きの時刻・読んだ時刻・問題ごとの AC 状況だけ（提出そのものは保存しない）
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SavedSubmissions {
+    pub user: String,
+    // 次に読み始める時刻（秒）
+    pub from_second: i64,
+    // 最後に読み終えた時刻（秒。読めなかったときは変えない）
+    pub read_at: u64,
+    pub problems: BTreeMap<String, Status>,
+}
+
+#[derive(Debug)]
+pub struct SubmissionsResult {
+    pub saved: SavedSubmissions,
+    pub error: Option<String>,
+    // 20 回で読み切れなかった（続きは次の「更新」で読む）
+    pub truncated: bool,
+}
+
+fn unix_seconds(time: SystemTime) -> u64 {
+    time.duration_since(SystemTime::UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or(0)
+}
+
+fn read_saved_submissions(path: &Path) -> Option<SavedSubmissions> {
+    let meta = std::fs::metadata(path).ok()?;
+    if meta.len() > MAX_BYTES as u64 {
+        return None;
+    }
+    serde_json::from_str(&std::fs::read_to_string(path).ok()?).ok()
+}
+
+// 提出を前回の続きから読み、AC 状況を更新して保存する（AC24-05・08・12）。
+// ID が前回と違えば、保存を捨てて初めから読む。refresh でなければ、前回から 1 分たつまでは読まない
+pub fn update_submissions(
+    dir: &Path,
+    user: &str,
+    refresh: bool,
+    now: SystemTime,
+    fetch: &dyn Fn(&str) -> Result<String, String>,
+) -> SubmissionsResult {
+    let path = dir.join(DIR).join(SUBMISSIONS_FILE);
+    let mut saved = read_saved_submissions(&path)
+        .filter(|saved| saved.user == user)
+        .unwrap_or_else(|| SavedSubmissions {
+            user: user.to_string(),
+            ..SavedSubmissions::default()
+        });
+    let now_seconds = unix_seconds(now);
+    if !refresh
+        && saved.read_at != 0
+        && now_seconds >= saved.read_at
+        && now_seconds - saved.read_at < RELOAD_AFTER.as_secs()
+    {
+        return SubmissionsResult {
+            saved,
+            error: None,
+            truncated: false,
+        };
+    }
+    let mut error = None;
+    let mut truncated = false;
+    let mut changed = false;
+    for page in 0..MAX_PAGES {
+        let Some(url) = submissions_url(user, saved.from_second) else {
+            error = Some("AtCoder の ID の形が違うので、AC 状況を読みません".to_string());
+            break;
+        };
+        let text = match fetch(&url) {
+            Ok(text) => text,
+            Err(failure) => {
+                error = Some(hide_user(&failure, user));
+                break;
+            }
+        };
+        let Ok(list) = serde_json::from_str::<Vec<Submission>>(&text) else {
+            error = Some("AtCoder Problems の提出の形が違うので使いません".to_string());
+            break;
+        };
+        let mut last = saved.from_second;
+        for submission in &list {
+            if !valid_problem_id(&submission.problem_id) {
+                continue;
+            }
+            let status = saved
+                .problems
+                .entry(submission.problem_id.clone())
+                .or_insert(Status::Tried);
+            if submission.result == "AC" {
+                *status = Status::Ac;
+            }
+            last = last.max(submission.epoch_second);
+            changed = true;
+        }
+        // 次は最後の提出の時刻から読む（同じ時刻の提出を読み落とさないように。読み直した分は同じ結果になる）。
+        // 500 件がすべて同じ時刻なら、1 秒進める（同じところを読み続けないように）
+        let next = if last > saved.from_second {
+            last
+        } else if list.len() >= PAGE_SIZE {
+            saved.from_second + 1
+        } else {
+            saved.from_second
+        };
+        if next != saved.from_second {
+            saved.from_second = next;
+            changed = true;
+        }
+        if list.len() < PAGE_SIZE {
+            break;
+        }
+        if page + 1 == MAX_PAGES {
+            truncated = true;
+        }
+    }
+    if error.is_none() {
+        saved.read_at = now_seconds;
+    }
+    if changed || error.is_none() {
+        let written = serde_json::to_vec(&saved)
+            .map_err(|_| "AC 状況を保存できません".to_string())
+            .and_then(|bytes| crate::storage::write_atomic(&path, &bytes));
+        if let Err(failure) = written {
+            error.get_or_insert(hide_user(&failure, user));
+        }
+    }
+    SubmissionsResult {
+        saved,
+        error,
+        truncated,
+    }
+}
+
+// AC 状況に使う ID の出どころ（画面には ID を出さず、これだけを出す。F8 の 3 の (d)）
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum UserSource {
+    Settings,
+    Login,
+    None,
+}
+
+#[derive(Debug, PartialEq)]
+pub struct UserChoice {
+    pub user: Option<String>,
+    pub source: UserSource,
+    pub error: Option<String>,
+}
+
+// AC 状況に使う ID を決める（D-241）。設定の ID があればそれ（ログインの ID は見ない）。
+// 空なら、ログインしているアカウントの ID（login を呼ぶ）。どちらもなければ AC 状況は出さない
+pub fn choose_user(
+    settings_user: &str,
+    login: impl FnOnce() -> Result<Option<String>, String>,
+) -> UserChoice {
+    if !settings_user.is_empty() {
+        return if valid_user(settings_user) {
+            UserChoice {
+                user: Some(settings_user.to_string()),
+                source: UserSource::Settings,
+                error: None,
+            }
+        } else {
+            UserChoice {
+                user: None,
+                source: UserSource::None,
+                error: Some("設定の AtCoder の ID の形が違うので、AC 状況は出しません（英数字と _ で、16 文字まで）".to_string()),
+            }
+        };
+    }
+    match login() {
+        Ok(Some(user)) if valid_user(&user) => UserChoice {
+            user: Some(user),
+            source: UserSource::Login,
+            error: None,
+        },
+        Ok(_) => UserChoice {
+            user: None,
+            source: UserSource::None,
+            error: None,
+        },
+        Err(failure) => UserChoice {
+            user: None,
+            source: UserSource::None,
+            error: Some(format!(
+                "ログインしているアカウントの ID を読めません：{failure}"
+            )),
+        },
+    }
+}
+
+// ---- 過去問の表（Phase 24 作業 2。D-242・F8 の 6・7） ----
+
+// 表の種類（元の版の Phase 24 の時点と同じ。AWC・JOI は、そのフェーズで足す）
+pub const CATEGORIES: [&str; 3] = ["abc", "arc", "agc"];
+
+// コンテスト ID の種類。6 文字で、abc・arc・agc と数字 3 桁のものだけ（F8 の 6）
+pub fn category_of(contest: &str) -> Option<&'static str> {
+    if contest.len() != 6 || !contest.is_ascii() {
+        return None;
+    }
+    let (prefix, digits) = contest.split_at(3);
+    if !digits.bytes().all(|byte| byte.is_ascii_digit()) {
+        return None;
+    }
+    CATEGORIES
+        .iter()
+        .find(|category| **category == prefix)
+        .copied()
+}
+
+// 列の並べ方：A・B・…・H、Ex は H のすぐあと、F2 は F のすぐあと
+fn label_key(label: &str) -> (String, u8, String) {
+    if label == "Ex" {
+        return ("H".to_string(), 1, String::new());
+    }
+    let mut chars = label.chars();
+    let first = chars.next().map(String::from).unwrap_or_default();
+    (first, 0, chars.collect())
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PastCell {
+    pub problem: String,
+    pub difficulty: Option<Difficulty>,
+    // AC 状況（ID がない・提出がない問題は None）
+    pub status: Option<Status>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PastRow {
+    pub contest: String,
+    // columns と同じ並び。その記号の問題がなければ None
+    pub cells: Vec<Option<PastCell>>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PastTable {
+    pub columns: Vec<String>,
+    // コンテストの開始の新しい順
+    pub rows: Vec<PastRow>,
+    pub ac_count: usize,
+    pub problem_count: usize,
+}
+
+// 表を作る。ABC と ARC の共通の問題は、contest-problem.json のとおり両方の表に出る（F8 の 7）
+pub fn build_table(
+    category: &str,
+    contests: &[Contest],
+    pairs: &[ContestProblem],
+    models: Option<&Models>,
+    statuses: Option<&BTreeMap<String, Status>>,
+) -> PastTable {
+    let mut chosen: Vec<&Contest> = contests
+        .iter()
+        .filter(|contest| category_of(&contest.id) == Some(category))
+        .collect();
+    chosen.sort_by(|a, b| {
+        b.start_epoch_second
+            .cmp(&a.start_epoch_second)
+            .then_with(|| b.id.cmp(&a.id))
+    });
+    let mut by_contest: HashMap<&str, BTreeMap<&str, &str>> = HashMap::new();
+    for pair in pairs {
+        if category_of(&pair.contest_id) == Some(category)
+            && valid_problem_id(&pair.problem_id)
+            && !pair.problem_index.is_empty()
+            && pair.problem_index.len() <= 8
+        {
+            by_contest
+                .entry(pair.contest_id.as_str())
+                .or_default()
+                .insert(pair.problem_index.as_str(), pair.problem_id.as_str());
+        }
+    }
+    let mut columns: Vec<String> = chosen
+        .iter()
+        .filter_map(|contest| by_contest.get(contest.id.as_str()))
+        .flat_map(|labels| labels.keys().map(|label| label.to_string()))
+        .collect::<std::collections::BTreeSet<String>>()
+        .into_iter()
+        .collect();
+    columns.sort_by_key(|label| label_key(label));
+    let mut table = PastTable {
+        columns,
+        ..PastTable::default()
+    };
+    for contest in chosen {
+        let Some(labels) = by_contest.get(contest.id.as_str()) else {
+            continue;
+        };
+        let cells = table
+            .columns
+            .iter()
+            .map(|label| {
+                labels.get(label.as_str()).map(|problem| PastCell {
+                    problem: problem.to_string(),
+                    difficulty: models.and_then(|models| difficulty_of(models, problem)),
+                    status: statuses.and_then(|statuses| statuses.get(*problem).copied()),
+                })
+            })
+            .collect::<Vec<_>>();
+        table.problem_count += cells.iter().flatten().count();
+        table.ac_count += cells
+            .iter()
+            .flatten()
+            .filter(|cell| cell.status == Some(Status::Ac))
+            .count();
+        table.rows.push(PastRow {
+            contest: contest.id.clone(),
+            cells,
+        });
+    }
+    table
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PastView {
+    pub category: String,
+    #[serde(flatten)]
+    pub table: PastTable,
+    // AC 状況に使った ID の出どころ（ID そのものは入れない）
+    pub user_source: UserSource,
+    // 読めなかった理由（保存してあるもので表を出したときも入る）
+    pub errors: Vec<String>,
+    // 提出を 20 回で読み切れなかった
+    pub truncated: bool,
+}
+
+// 過去問の表を返す（AC24-05〜10）。データのファイルは 24 時間（refresh なら読み直す）、提出は続きだけ
+pub fn past_view(
+    dir: &Path,
+    category: &str,
+    choice: UserChoice,
+    refresh: bool,
+    now: SystemTime,
+    fetch: &dyn Fn(&str) -> Result<String, String>,
+) -> PastView {
+    let mut errors: Vec<String> = Vec::new();
+    // 同じ理由は 1 回だけ出す
+    let mut push = |error: &Option<String>| {
+        if let Some(error) = error
+            && !errors.contains(error)
+        {
+            errors.push(error.clone());
+        }
+    };
+    let Some(category) = CATEGORIES.iter().find(|c| **c == category).copied() else {
+        return PastView {
+            category: String::new(),
+            table: PastTable::default(),
+            user_source: UserSource::None,
+            errors: vec!["表の種類が違います".to_string()],
+            truncated: false,
+        };
+    };
+    let contests = load_data::<Vec<Contest>>(dir, refresh, now, fetch);
+    let pairs = load_data::<Vec<ContestProblem>>(dir, refresh, now, fetch);
+    let models = load_data::<Models>(dir, refresh, now, fetch);
+    push(&contests.error);
+    push(&pairs.error);
+    push(&models.error);
+    push(&choice.error);
+    let submissions = choice
+        .user
+        .as_deref()
+        .map(|user| update_submissions(dir, user, refresh, now, fetch));
+    let mut truncated = false;
+    if let Some(result) = &submissions {
+        push(&result.error);
+        truncated = result.truncated;
+    }
+    let table = match (&contests.data, &pairs.data) {
+        (Some(contests), Some(pairs)) => build_table(
+            category,
+            contests,
+            pairs,
+            models.data.as_ref(),
+            submissions.as_ref().map(|result| &result.saved.problems),
+        ),
+        _ => PastTable::default(),
+    };
+    PastView {
+        category: category.to_string(),
+        table,
+        user_source: if choice.user.is_some() {
+            choice.source
+        } else {
+            UserSource::None
+        },
+        errors,
+        truncated,
+    }
+}
+
 // データのファイルを読み書きする処理を、1 つずつにする（同時に古いと見て、2 回読まないように）
 static DATA_LOCK: Mutex<()> = Mutex::new(());
 
@@ -418,6 +897,12 @@ static DATA_LOCK: Mutex<()> = Mutex::new(());
 pub fn difficulties(dir: &Path, problems: &[String]) -> DifficultiesView {
     let _guard = DATA_LOCK.lock().unwrap_or_else(PoisonError::into_inner);
     problem_difficulties(dir, problems, SystemTime::now(), &fetch)
+}
+
+// アプリで使う：過去問の表
+pub fn past(dir: &Path, category: &str, choice: UserChoice, refresh: bool) -> PastView {
+    let _guard = DATA_LOCK.lock().unwrap_or_else(PoisonError::into_inner);
+    past_view(dir, category, choice, refresh, SystemTime::now(), &fetch)
 }
 
 #[cfg(test)]
@@ -599,6 +1084,63 @@ mod tests {
         let ok_new = |_: &str| Ok(MODELS_NEW.to_string());
         let loaded = load_data::<Models>(&dir, true, SystemTime::now(), &ok_new);
         assert_eq!(loaded.data.unwrap().len(), 1);
+        // contests.json・contest-problem.json も、形の違うもの・空のものは使わない
+        for bad in [
+            "[]",
+            "{}",
+            r#"[{"id": 1}]"#,
+            r#"[{"contest_id": "abc999"}]"#,
+        ] {
+            let fetch = |_: &str| Ok(bad.to_string());
+            let contests = load_data::<Vec<Contest>>(&dir, true, SystemTime::now(), &fetch);
+            assert!(contests.data.is_none(), "{bad}");
+            assert_eq!(
+                contests.error.as_deref(),
+                Some("AtCoder Problems のデータの形が違うので使いません（contests.json）")
+            );
+            let pairs = load_data::<Vec<ContestProblem>>(&dir, true, SystemTime::now(), &fetch);
+            assert!(pairs.data.is_none(), "{bad}");
+            assert_eq!(
+                pairs.error.as_deref(),
+                Some("AtCoder Problems のデータの形が違うので使いません（contest-problem.json）")
+            );
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    // contests.json と contest-problem.json を、決まった URL から読んで保存する
+    #[test]
+    fn reads_the_other_data_files() {
+        let dir = temp_dir("others");
+        let urls = RefCell::new(Vec::new());
+        let fetch = |url: &str| {
+            urls.borrow_mut().push(url.to_string());
+            Ok(if url.ends_with("contests.json") {
+                CONTESTS.to_string()
+            } else {
+                PAIRS.to_string()
+            })
+        };
+        let contests = load_data::<Vec<Contest>>(&dir, false, SystemTime::now(), &fetch);
+        let pairs = load_data::<Vec<ContestProblem>>(&dir, false, SystemTime::now(), &fetch);
+        assert_eq!(
+            *urls.borrow(),
+            vec![
+                "https://kenkoooo.com/atcoder/resources/contests.json".to_string(),
+                "https://kenkoooo.com/atcoder/resources/contest-problem.json".to_string()
+            ]
+        );
+        assert_eq!(contests.data.unwrap().len(), 4);
+        assert_eq!(
+            pairs.data.unwrap()[0],
+            ContestProblem {
+                contest_id: "abc998".to_string(),
+                problem_id: "abc998_a".to_string(),
+                problem_index: "A".to_string()
+            }
+        );
+        assert!(dir.join(DIR).join("contests.json").exists());
+        assert!(dir.join(DIR).join("contest-problem.json").exists());
         let _ = std::fs::remove_dir_all(&dir);
     }
 
@@ -710,6 +1252,403 @@ mod tests {
         let path = dir.join("problem-models.json");
         std::fs::write(&path, MODELS).unwrap();
         assert!(read_saved::<Models>(&path).is_some());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    // ---- T4：ID・提出・表（偽の ID・偽のデータ。通信しない） ----
+
+    const FAKE_USER: &str = "fake_user";
+
+    fn submissions_json(items: &[(i64, &str, &str)]) -> String {
+        let list: Vec<String> = items
+            .iter()
+            .map(|(second, problem, result)| {
+                format!(
+                    r#"{{"id": 1, "epoch_second": {second}, "problem_id": "{problem}", "contest_id": "x", "user_id": "fake_user", "language": "Rust", "point": 0.0, "length": 1, "result": "{result}", "execution_time": 1}}"#
+                )
+            })
+            .collect();
+        format!("[{}]", list.join(","))
+    }
+
+    // F8 の 14：ID の形を確かめてから URL に入れる。改行・"・\・& などの入った ID は断る
+    #[test]
+    fn refuses_user_ids_of_a_different_shape() {
+        assert!(valid_user("fake_user"));
+        assert!(valid_user("A1_b2"));
+        assert!(valid_user("x"));
+        assert!(valid_user("abcdefghijklmnop"));
+        for bad in [
+            "",
+            "abcdefghijklmnopq",
+            "fake\nuser",
+            "fake\r\nuser",
+            "fake\"user",
+            "fake\\user",
+            "fake&from_second=0",
+            "fake user",
+            "fake-user",
+            "fake/user",
+            "fake?user",
+            "fake#user",
+            "fake%0auser",
+            "ｆａｋｅ",
+            "fake\u{0}",
+        ] {
+            assert!(!valid_user(bad), "{bad:?}");
+            assert_eq!(submissions_url(bad, 0), None, "{bad:?}");
+        }
+        assert_eq!(
+            submissions_url(FAKE_USER, 1_700_000_000).as_deref(),
+            Some(
+                "https://kenkoooo.com/atcoder/atcoder-api/v3/user/submissions?user=fake_user&from_second=1700000000"
+            )
+        );
+        // 形の違う ID では、提出を読まない
+        let dir = temp_dir("bad-user");
+        let calls = Cell::new(0);
+        let fetch = |_: &str| {
+            calls.set(calls.get() + 1);
+            Ok("[]".to_string())
+        };
+        let result = update_submissions(&dir, "fake\nuser", true, SystemTime::now(), &fetch);
+        assert_eq!(calls.get(), 0);
+        assert!(result.error.is_some());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    // AC24-05・08・12：続きから読む。AC は AC のまま。保存のファイル名に ID を入れない
+    #[test]
+    fn reads_submissions_from_where_it_stopped() {
+        let dir = temp_dir("submissions");
+        let urls = RefCell::new(Vec::new());
+        let reply = RefCell::new(submissions_json(&[
+            (100, "abc999_a", "AC"),
+            (110, "abc999_b", "WA"),
+            (120, "abc999_a", "WA"),
+        ]));
+        let fetch = |url: &str| {
+            urls.borrow_mut().push(url.to_string());
+            Ok(reply.borrow().clone())
+        };
+        let start = SystemTime::now();
+        let first = update_submissions(&dir, FAKE_USER, false, start, &fetch);
+        assert_eq!(first.error, None);
+        assert!(!first.truncated);
+        assert_eq!(first.saved.problems.get("abc999_a"), Some(&Status::Ac));
+        assert_eq!(first.saved.problems.get("abc999_b"), Some(&Status::Tried));
+        assert_eq!(first.saved.from_second, 120);
+        assert!(urls.borrow()[0].ends_with("user=fake_user&from_second=0"));
+        // 保存のファイル名は submissions.json だけ
+        let names: Vec<String> = std::fs::read_dir(dir.join(DIR))
+            .unwrap()
+            .map(|entry| entry.unwrap().file_name().to_string_lossy().into_owned())
+            .collect();
+        assert_eq!(names, vec!["submissions.json".to_string()]);
+        // 1 分たつまでは（タブを開いただけなら）読まない
+        let again = update_submissions(
+            &dir,
+            FAKE_USER,
+            false,
+            start + Duration::from_secs(59),
+            &fetch,
+        );
+        assert_eq!(urls.borrow().len(), 1);
+        assert_eq!(again.saved, first.saved);
+        // 「更新」なら読む。続き（最後の提出の時刻）から読む
+        *reply.borrow_mut() = submissions_json(&[(120, "abc999_a", "WA"), (130, "abc999_b", "AC")]);
+        let next = update_submissions(
+            &dir,
+            FAKE_USER,
+            true,
+            start + Duration::from_secs(59),
+            &fetch,
+        );
+        assert!(urls.borrow()[1].ends_with("from_second=120"));
+        assert_eq!(next.saved.problems.get("abc999_b"), Some(&Status::Ac));
+        assert_eq!(next.saved.from_second, 130);
+        // 1 分たてば、タブを開いたときも読む
+        update_submissions(
+            &dir,
+            FAKE_USER,
+            false,
+            start + Duration::from_secs(120),
+            &fetch,
+        );
+        assert_eq!(urls.borrow().len(), 3);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    // AC24-12：1 回の読み直しは 20 回まで。続きは次の「更新」で
+    #[test]
+    fn reads_at_most_20_pages_at_a_time() {
+        let dir = temp_dir("pages");
+        let calls = Cell::new(0i64);
+        let fetch = |_: &str| {
+            let page = calls.get();
+            calls.set(page + 1);
+            // どの回も 500 件（時刻は回ごとに進む）
+            let items: Vec<(i64, String)> = (0..PAGE_SIZE as i64)
+                .map(|i| (page * 1000 + i, format!("abc{:03}_a", i % 100)))
+                .collect();
+            let refs: Vec<(i64, &str, &str)> = items
+                .iter()
+                .map(|(second, problem)| (*second, problem.as_str(), "WA"))
+                .collect();
+            Ok(submissions_json(&refs))
+        };
+        let result = update_submissions(&dir, FAKE_USER, true, SystemTime::now(), &fetch);
+        assert_eq!(calls.get(), MAX_PAGES as i64);
+        assert!(result.truncated);
+        assert_eq!(result.error, None);
+        assert_eq!(result.saved.from_second, 19 * 1000 + 499);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    // 500 件がすべて同じ時刻でも、同じところを読み続けない
+    #[test]
+    fn moves_on_when_a_full_page_has_one_second() {
+        let dir = temp_dir("same-second");
+        let urls = RefCell::new(Vec::new());
+        let fetch = |url: &str| {
+            urls.borrow_mut().push(url.to_string());
+            if urls.borrow().len() == 1 {
+                let items: Vec<(i64, &str, &str)> =
+                    (0..PAGE_SIZE).map(|_| (0, "abc999_a", "WA")).collect();
+                Ok(submissions_json(&items))
+            } else {
+                Ok("[]".to_string())
+            }
+        };
+        update_submissions(&dir, FAKE_USER, true, SystemTime::now(), &fetch);
+        assert_eq!(urls.borrow().len(), 2);
+        assert!(urls.borrow()[1].ends_with("from_second=1"));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    // F8 の 3 の (c)：ID が変わったら、保存を捨てて初めから読む
+    #[test]
+    fn starts_over_when_the_user_changes() {
+        let dir = temp_dir("user-change");
+        let first = |_: &str| Ok(submissions_json(&[(100, "abc999_a", "AC")]));
+        update_submissions(&dir, FAKE_USER, true, SystemTime::now(), &first);
+        let urls = RefCell::new(Vec::new());
+        let second = |url: &str| {
+            urls.borrow_mut().push(url.to_string());
+            Ok(submissions_json(&[(50, "abc999_b", "WA")]))
+        };
+        let result = update_submissions(&dir, "other_user", false, SystemTime::now(), &second);
+        assert!(urls.borrow()[0].ends_with("user=other_user&from_second=0"));
+        assert_eq!(result.saved.problems.get("abc999_a"), None);
+        assert_eq!(result.saved.problems.get("abc999_b"), Some(&Status::Tried));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    // AC24-10・F8 の 15：読めないときは保存してある AC 状況を使い、理由に ID を入れない
+    #[test]
+    fn keeps_statuses_and_hides_the_user_when_reading_fails() {
+        let dir = temp_dir("submissions-offline");
+        let ok = |_: &str| Ok(submissions_json(&[(100, "abc999_a", "AC")]));
+        update_submissions(&dir, FAKE_USER, true, SystemTime::now(), &ok);
+        let fail = |url: &str| Err(format!("AtCoder Problems を読めません：{url} に届きません"));
+        let result = update_submissions(&dir, FAKE_USER, true, SystemTime::now(), &fail);
+        let error = result.error.unwrap();
+        assert!(!error.contains(FAKE_USER), "{error}");
+        assert!(error.contains("（ID）"), "{error}");
+        assert_eq!(result.saved.problems.get("abc999_a"), Some(&Status::Ac));
+        // 形の違う応答は使わない
+        let bad = |_: &str| Ok("{\"error\": 1}".to_string());
+        let result = update_submissions(&dir, FAKE_USER, true, SystemTime::now(), &bad);
+        assert_eq!(
+            result.error.as_deref(),
+            Some("AtCoder Problems の提出の形が違うので使いません")
+        );
+        assert_eq!(result.saved.problems.get("abc999_a"), Some(&Status::Ac));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    // D-241：設定の ID があればそれ。空ならログインの ID。どちらもなければ AC 状況なし（AC24-09・13）
+    #[test]
+    fn chooses_the_user_from_settings_or_login() {
+        let not_called =
+            || -> Result<Option<String>, String> { panic!("ログインの ID を読まない") };
+        assert_eq!(
+            choose_user(FAKE_USER, not_called),
+            UserChoice {
+                user: Some(FAKE_USER.to_string()),
+                source: UserSource::Settings,
+                error: None
+            }
+        );
+        let bad = choose_user("bad id", not_called);
+        assert_eq!((bad.user, bad.source), (None, UserSource::None));
+        assert!(bad.error.is_some());
+        assert_eq!(
+            choose_user("", || Ok(Some("login_user".to_string()))),
+            UserChoice {
+                user: Some("login_user".to_string()),
+                source: UserSource::Login,
+                error: None
+            }
+        );
+        assert_eq!(
+            choose_user("", || Ok(None)),
+            UserChoice {
+                user: None,
+                source: UserSource::None,
+                error: None
+            }
+        );
+        // ログインの ID の形が違えば使わない
+        assert_eq!(choose_user("", || Ok(Some("a&b".to_string()))).user, None);
+        assert!(choose_user("", || Err("x".to_string())).error.is_some());
+    }
+
+    #[test]
+    fn tells_the_category_of_a_contest() {
+        assert_eq!(category_of("abc481"), Some("abc"));
+        assert_eq!(category_of("arc180"), Some("arc"));
+        assert_eq!(category_of("agc068"), Some("agc"));
+        for other in [
+            "ahc040",
+            "abc1000",
+            "abc48",
+            "awc0001",
+            "abc48a",
+            "abs",
+            "ABC481",
+            "practice2",
+        ] {
+            assert_eq!(category_of(other), None, "{other}");
+        }
+    }
+
+    const CONTESTS: &str = r#"[
+        {"id": "abc998", "start_epoch_second": 100, "duration_second": 1, "title": "x", "rate_change": "-"},
+        {"id": "abc999", "start_epoch_second": 200, "duration_second": 1, "title": "x", "rate_change": "-"},
+        {"id": "arc999", "start_epoch_second": 150, "duration_second": 1, "title": "x", "rate_change": "-"},
+        {"id": "ahc999", "start_epoch_second": 300, "duration_second": 1, "title": "x", "rate_change": "-"}
+    ]"#;
+    const PAIRS: &str = r#"[
+        {"contest_id": "abc998", "problem_id": "abc998_a", "problem_index": "A"},
+        {"contest_id": "abc998", "problem_id": "abc998_h", "problem_index": "Ex"},
+        {"contest_id": "abc999", "problem_id": "abc999_a", "problem_index": "A"},
+        {"contest_id": "abc999", "problem_id": "abc999_d", "problem_index": "D"},
+        {"contest_id": "abc999", "problem_id": "abc999_h", "problem_index": "H"},
+        {"contest_id": "abc999", "problem_id": "arc999_a", "problem_index": "F"},
+        {"contest_id": "arc999", "problem_id": "arc999_a", "problem_index": "C"},
+        {"contest_id": "arc999", "problem_id": "arc999_f2", "problem_index": "F2"},
+        {"contest_id": "arc999", "problem_id": "arc999_f", "problem_index": "F"},
+        {"contest_id": "ahc999", "problem_id": "ahc999_a", "problem_index": "A"}
+    ]"#;
+
+    // AC24-05・06：行は新しい順、列は記号の順。AC 数と問題数。共通の問題は両方の表に出る
+    #[test]
+    fn builds_the_table_for_a_category() {
+        let contests: Vec<Contest> = serde_json::from_str(CONTESTS).unwrap();
+        let pairs: Vec<ContestProblem> = serde_json::from_str(PAIRS).unwrap();
+        let models: Models = serde_json::from_str(MODELS).unwrap();
+        let statuses: BTreeMap<String, Status> = [
+            ("abc999_a".to_string(), Status::Ac),
+            ("abc999_d".to_string(), Status::Tried),
+            ("arc999_a".to_string(), Status::Ac),
+        ]
+        .into_iter()
+        .collect();
+        let table = build_table("abc", &contests, &pairs, Some(&models), Some(&statuses));
+        assert_eq!(table.columns, vec!["A", "D", "F", "H", "Ex"]);
+        let rows: Vec<&str> = table.rows.iter().map(|row| row.contest.as_str()).collect();
+        assert_eq!(rows, vec!["abc999", "abc998"]);
+        let first = &table.rows[0].cells;
+        assert_eq!(first[0].as_ref().unwrap().problem, "abc999_a");
+        assert_eq!(first[0].as_ref().unwrap().status, Some(Status::Ac));
+        assert_eq!(
+            first[1].as_ref().unwrap().difficulty,
+            Some(Difficulty {
+                value: 581,
+                experimental: false
+            })
+        );
+        assert_eq!(first[1].as_ref().unwrap().status, Some(Status::Tried));
+        assert_eq!(first[2].as_ref().unwrap().problem, "arc999_a");
+        assert_eq!(first[4], None);
+        assert_eq!(table.rows[1].cells[1], None);
+        assert_eq!(table.problem_count, 6);
+        assert_eq!(table.ac_count, 2);
+        let arc = build_table("arc", &contests, &pairs, Some(&models), Some(&statuses));
+        assert_eq!(arc.columns, vec!["C", "F", "F2"]);
+        assert_eq!(arc.ac_count, 1);
+        assert!(
+            build_table("agc", &contests, &pairs, None, None)
+                .rows
+                .is_empty()
+        );
+        // ID がなければ（AC24-09）、AC 状況は出ず diff だけ
+        let plain = build_table("abc", &contests, &pairs, Some(&models), None);
+        assert!(
+            plain
+                .rows
+                .iter()
+                .flat_map(|row| row.cells.iter().flatten())
+                .all(|cell| cell.status.is_none())
+        );
+        assert_eq!(plain.ac_count, 0);
+    }
+
+    // AC24-05・09・10：表を返す。ID そのものは返すものに入らない。読めなければ保存してあるもので表を出し、理由を返す
+    #[test]
+    fn returns_the_past_view() {
+        let dir = temp_dir("past");
+        let fetch = |url: &str| {
+            Ok(if url.ends_with("contests.json") {
+                CONTESTS.to_string()
+            } else if url.ends_with("contest-problem.json") {
+                PAIRS.to_string()
+            } else if url.ends_with("problem-models.json") {
+                MODELS.to_string()
+            } else {
+                submissions_json(&[(100, "abc999_a", "AC")])
+            })
+        };
+        let choice = || UserChoice {
+            user: Some(FAKE_USER.to_string()),
+            source: UserSource::Settings,
+            error: None,
+        };
+        let view = past_view(&dir, "abc", choice(), false, SystemTime::now(), &fetch);
+        assert_eq!(view.errors, Vec::<String>::new());
+        assert_eq!(view.user_source, UserSource::Settings);
+        assert_eq!(view.table.ac_count, 1);
+        let json = serde_json::to_string(&view).unwrap();
+        assert!(!json.contains(FAKE_USER), "{json}");
+        assert!(json.contains("\"userSource\":\"settings\""));
+        assert!(json.contains("\"acCount\":1"));
+        // ID がなければ diff だけ
+        let none = UserChoice {
+            user: None,
+            source: UserSource::None,
+            error: None,
+        };
+        let view = past_view(&dir, "abc", none, false, SystemTime::now(), &fetch);
+        assert_eq!(view.user_source, UserSource::None);
+        assert_eq!(view.table.ac_count, 0);
+        // 読めなくても、保存してあるもので表を出す
+        let fail = |_: &str| {
+            Err(curl_failure(
+                Some(6),
+                "curl: (6) Could not resolve host: kenkoooo.com",
+            ))
+        };
+        let view = past_view(&dir, "abc", choice(), true, SystemTime::now(), &fail);
+        assert_eq!(view.table.rows.len(), 2);
+        assert_eq!(view.table.ac_count, 1);
+        assert_eq!(view.errors.len(), 1, "{:?}", view.errors);
+        assert!(view.errors[0].contains("名前を引けません"));
+        // 知らない種類は断る
+        assert_eq!(
+            past_view(&dir, "ahc", choice(), false, SystemTime::now(), &fetch).errors,
+            vec!["表の種類が違います".to_string()]
+        );
         let _ = std::fs::remove_dir_all(&dir);
     }
 

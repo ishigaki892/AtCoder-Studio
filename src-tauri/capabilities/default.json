@@ -53,6 +53,7 @@
     "allow-load-problem",
     "allow-load-problem-images",
     "allow-problem-difficulties",
+    "allow-past-problems",
     "allow-load-task-list",
     "allow-open-problem-page",
     "allow-open-editorial-page",
