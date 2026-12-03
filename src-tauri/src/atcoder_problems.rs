@@ -28,7 +28,8 @@ pub const MAX_BYTES: usize = 50_000_000;
 const MAX_BYTES_ARG: &str = "50000000";
 // 1 回の読み取りの時間の上限（秒。D-241）
 const TIMEOUT_SECS: &str = "30";
-// kenkoooo.com への読み取りどうしの間隔（D-241。API の文書の決まりは「1 秒より長く」と元の版の記録にある。未確認）
+// kenkoooo.com への読み取りどうしの間隔（D-241）。API の文書（doc/api.md）の決まりは「アクセスの間は 1 秒より長くあける」
+// （利用者がブラウザで読んで確かめた。計画書 7 章の「作業 0 の結果」）
 pub const INTERVAL: Duration = Duration::from_secs(2);
 // データのファイルを読み直すまでの時間（D-241）
 pub const MAX_AGE: Duration = Duration::from_secs(24 * 60 * 60);
@@ -442,7 +443,8 @@ pub fn problem_difficulties(
 
 // ---- AtCoder の ID と提出（Phase 24 作業 2。D-241・F8 の 3・14） ----
 
-// 提出の API（作業 0 では読んでいない。URL の形は元の版の D-241 と、作業の Claude の記憶による。未確認）
+// 提出の API（D-241）。user と from_second を付けると、その時刻よりあとの提出を最大 500 件返す
+// （API の文書〔doc/api.md〕のとおり。利用者がブラウザで読んで確かめた。計画書 7 章の「作業 0 の結果」）
 const SUBMISSIONS: &str = "https://kenkoooo.com/atcoder/atcoder-api/v3/user/submissions";
 // 1 回に返る提出の数の上限と、1 回の読み直しで読む回数の上限（D-241）
 pub const PAGE_SIZE: usize = 500;
