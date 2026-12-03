@@ -1493,6 +1493,9 @@ function App() {
         sidebarView,
         pastTabOpen: pastTab.open,
         pastTabActive: pastTab.active,
+        // 設定のタブ（Phase 26）は、T4 で画面とつなぐまで閉じたまま
+        settingsTabOpen: false,
+        settingsTabActive: false,
       },
       // 読み取り専用のタブ（作業領域の外のソース）は、再起動では戻さない
       tabs.tabs.filter((tab) => !tab.readOnly).map((tab) => tab.path),

@@ -16,6 +16,9 @@ export type Layout = {
   // 中央の「過去問」のタブ（Phase 24）。開いているか・手前か（前の state.json にはないので、Rust 側が false にする）
   pastTabOpen: boolean;
   pastTabActive: boolean;
+  // 中央の「設定」のタブ（Phase 26）。開いているか・手前か（前の state.json にはないので、Rust 側が false にする）
+  settingsTabOpen: boolean;
+  settingsTabActive: boolean;
 };
 
 export type LoadedKeyBinding = {
@@ -37,7 +40,12 @@ export type Appearance = {
   breadcrumbs: boolean;
   editorFontSize: number;
   problemFontSize: number;
+  // 設定の画面の形（Phase 26。元の版の D-246。settings.json の editor.settingsUi）。
+  // dialog は窓に重ねる「設定1」、editor は中央のタブの「設定2」（VS Code 風）
+  settingsUi: SettingsUi;
 };
+
+export type SettingsUi = "dialog" | "editor";
 
 // settings.json の提出の設定（Phase 9 作業 2。D-162）。提出のときは、Rust 側が settings.json から読み直す
 export type SubmitSettings = {
