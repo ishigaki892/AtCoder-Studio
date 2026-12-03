@@ -292,8 +292,9 @@ pub const STANDINGS_LIMITS: LargeLimits = LargeLimits {
 // 応答が上限を超えたときの文の頭
 pub const TOO_LARGE: &str = "応答が大きすぎるので使いません";
 
-// curl の設定の引用符の中に書けるようにする（curl の設定では \\ \" \t \n \r \v が使える）
-fn quote_config(value: &str) -> String {
+// curl の設定の引用符の中に書けるようにする（curl の設定では \\ \" \t \n \r \v が使える）。
+// Phase 24：AtCoder Problems の読み取り（atcoder_problems.rs）も、URL を渡すのに使う
+pub(crate) fn quote_config(value: &str) -> String {
     let mut quoted = String::with_capacity(value.len() + 2);
     quoted.push('"');
     for ch in value.chars() {
@@ -682,6 +683,46 @@ impl SessionState {
             error: None,
         })
     }
+}
+
+// ログインしているアカウントの ID（Phase 24。元の版の D-241。計画書 7 章の F8 の 3 の (b)）。過去問の表の AC 状況に使う。
+// ログインの窓で確かめた ID（メモリの中）を使い、分からないとき（アプリを開き直したあと）だけ、/home をセッション付きで 1 回読んで知る
+// （ログインの確かめと同じページ・同じ読み方）。覚えるのはメモリの中だけで、ファイル・ログに書かない。ログインしていなければ読まない
+pub fn login_user(state: &SessionState, client: &Client) -> Result<Option<String>, String> {
+    login_user_at(state, client, HOME_URL, &crate::problem::wait_for_interval)
+}
+
+// wait は AtCoder への読み取りの待ち合わせ（テストでは待たないものを渡す）
+fn login_user_at(
+    state: &SessionState,
+    client: &Client,
+    url: &str,
+    wait: &dyn Fn(),
+) -> Result<Option<String>, String> {
+    if !client.keychain().exists()? {
+        state.set_user(None);
+        return Ok(None);
+    }
+    if let Some(user) = state.user() {
+        return Ok(Some(user));
+    }
+    wait();
+    let reply = match client.request(url, &[]) {
+        Ok(reply) => reply,
+        // ログインが切れていた（Keychain の値は request が消している）
+        Err(error) if error == NOT_LOGGED_IN => {
+            state.set_user(None);
+            return Ok(None);
+        }
+        Err(error) => return Err(error),
+    };
+    let user = if reply.status == 200 {
+        user_screen_name(&reply.body)
+    } else {
+        None
+    };
+    state.set_user(user.clone());
+    Ok(user)
 }
 
 pub fn logout(state: &SessionState, keychain: &Keychain) -> Result<SessionView, String> {
@@ -1814,6 +1855,59 @@ pub(crate) mod tests {
         assert_eq!(keychain.0.load().unwrap().as_deref(), Some("rotated"));
         // 読めない値は送らない
         assert!(confirm_session(&client, &url, "bad value;").is_err());
+    }
+
+    // Phase 24（F8 の 3 の (b)。AC24-09・13）：ログインしているアカウントの ID。覚えていれば読まない。
+    // 分からないときだけ 1 回読んで覚える。ログインしていなければ読まない（偽の ID・手元の口。待ち合わせは待たない）
+    #[test]
+    fn learns_the_login_user_only_when_unknown() {
+        let keychain = TestKeychain::new("login-user");
+        let client = keychain.client();
+        let state = SessionState::default();
+        let waits = std::cell::Cell::new(0);
+        let wait = || waits.set(waits.get() + 1);
+        // ログインしていない：読まない
+        assert_eq!(
+            login_user_at(&state, &client, "http://127.0.0.1:9/", &wait),
+            Ok(None)
+        );
+        assert_eq!(waits.get(), 0);
+        keychain.0.save("saved-session").unwrap();
+        // 分からないとき：/home を 1 回読む
+        let (url, server) = serve_once(
+            "HTTP/1.1 200 OK\r\nContent-Length: 33\r\nConnection: close\r\n\r\nvar userScreenName = \"fake_user\";",
+        );
+        assert_eq!(
+            login_user_at(&state, &client, &url, &wait),
+            Ok(Some("fake_user".to_string()))
+        );
+        let request = server.join().unwrap();
+        assert!(
+            request.contains("Cookie: REVEL_SESSION=saved-session"),
+            "{request}"
+        );
+        assert_eq!(waits.get(), 1);
+        // 覚えていれば読まない（読めば、つながらない口なので Err になる）
+        assert_eq!(
+            login_user_at(&state, &client, "http://127.0.0.1:9/", &wait),
+            Ok(Some("fake_user".to_string()))
+        );
+        assert_eq!(waits.get(), 1);
+        // ログアウトしたら（Keychain に値がなければ）使わず、覚えたものも捨てる
+        keychain.0.delete().unwrap();
+        assert_eq!(
+            login_user_at(&state, &client, "http://127.0.0.1:9/", &wait),
+            Ok(None)
+        );
+        assert_eq!(state.user(), None);
+        // ログインが切れていた：None（Keychain の値は消える）
+        keychain.0.save("expired-session").unwrap();
+        let (url, server) = serve_once(
+            "HTTP/1.1 302 Found\r\nLocation: /login\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
+        );
+        assert_eq!(login_user_at(&state, &client, &url, &wait), Ok(None));
+        server.join().unwrap();
+        assert!(!keychain.0.exists().unwrap());
     }
 
     // 段階 3 T6：curl は決まった場所から起動する（Windows では PATH を探さない）

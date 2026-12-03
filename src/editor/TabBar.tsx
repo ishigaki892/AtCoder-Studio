@@ -7,6 +7,8 @@ type Props = {
   activePath: string | null;
   onSelect: (path: string) => void;
   onClose: (path: string) => void;
+  // 中央の「過去問」のタブ（Phase 24。元の版の D-236）。開いていなければ null。ファイルのタブの左に 1 つだけ出す
+  past?: { active: boolean; onSelect: () => void; onClose: () => void } | null;
 };
 
 function baseName(path: string) {
@@ -64,12 +66,34 @@ function scrollSideways(event: WheelEvent<HTMLDivElement>) {
 }
 
 // エディタのタブの列（作業 4b、原典 §4.5「複数ファイルのタブ」）
-function TabBar({ tabs, activePath, onSelect, onClose }: Props) {
-  if (tabs.length === 0) {
+function TabBar({ tabs, activePath, onSelect, onClose, past = null }: Props) {
+  if (tabs.length === 0 && !past) {
     return null;
   }
   return (
     <div className="tab-bar" role="tablist" onWheel={scrollSideways}>
+      {past && (
+        <div
+          className={`tab tab-past ${past.active ? "active" : ""}`}
+          role="tab"
+          aria-selected={past.active}
+          title="過去問の一覧"
+          onClick={past.onSelect}
+        >
+          <span className="tab-name">過去問</span>
+          <button
+            type="button"
+            className="tab-close"
+            aria-label="過去問 を閉じる"
+            onClick={(event) => {
+              event.stopPropagation();
+              past.onClose();
+            }}
+          >
+            ×
+          </button>
+        </div>
+      )}
       {tabs.map((tab) => {
         const { name, folder } = label(tab, tabs);
         const active = tab.path === activePath;

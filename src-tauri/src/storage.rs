@@ -45,6 +45,11 @@ pub struct Layout {
     // 前の版の state.json にはないので、なければエクスプローラー
     #[serde(default = "default_sidebar_view")]
     pub sidebar_view: String,
+    // 中央の「過去問」のタブ（Phase 24。元の版の D-236）。開いているか・手前か。前の state.json にはないので、なければ閉じている
+    #[serde(default)]
+    pub past_tab_open: bool,
+    #[serde(default)]
+    pub past_tab_active: bool,
 }
 
 fn default_sidebar_view() -> String {
@@ -196,6 +201,33 @@ fn parse_notify(value: &Value, problems: &mut Vec<String>) -> NotifySettings {
         notify.contest_start = read("contestStart");
     }
     notify
+}
+
+// settings.json の過去問の設定（Phase 24。元の版の D-241。計画書 7 章の F8 の 3 の (c)）。
+// atcoderProblems.user は AC 状況に使う AtCoder の ID（英数字と _、16 文字まで）。書いていない・形が違えば空
+// （空なら、ログインしているアカウントの ID を使う）。形の違う値は、知らせる文に値を入れない
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PastSettings {
+    pub user: String,
+}
+
+fn parse_past(value: &Value, problems: &mut Vec<String>) -> PastSettings {
+    let mut past = PastSettings::default();
+    if let Some(section) = section(value, "atcoderProblems", problems) {
+        match section.get("user") {
+            None => {}
+            Some(Value::String(user))
+                if user.is_empty() || crate::atcoder_problems::valid_user(user) =>
+            {
+                past.user = user.clone();
+            }
+            Some(_) => {
+                problems.push("atcoderProblems.user（英数字と _ で、16 文字まで）".to_string())
+            }
+        }
+    }
+    past
 }
 
 // settings.json の問題文の欄の設定（Phase 15 作業 3。D-196・D-197）
@@ -409,6 +441,14 @@ pub fn notify_settings(dir: &Path) -> NotifySettings {
     match reread_settings(dir) {
         Ok(Some(loaded)) => loaded.notify,
         _ => NotifySettings::default(),
+    }
+}
+
+// 過去問の表を開くときに読む（Phase 24）。読めない・ないときは空（ログインしているアカウントの ID を使う）
+pub fn past_settings(dir: &Path) -> PastSettings {
+    match reread_settings(dir) {
+        Ok(Some(loaded)) => loaded.past,
+        _ => PastSettings::default(),
     }
 }
 
@@ -782,6 +822,8 @@ pub struct LoadedSettings {
     pub appearance: Appearance,
     pub submit: SubmitSettings,
     pub notify: NotifySettings,
+    // 過去問（Phase 24）
+    pub past: PastSettings,
     pub problem: ProblemSettings,
     pub cpp: CppSettings,
     pub python: PythonSettings,
@@ -809,6 +851,7 @@ fn parse_settings(value: Value) -> Option<LoadedSettings> {
     let (appearance, mut appearance_problems) = parse_appearance(&value);
     let submit = parse_submit(&value, &mut appearance_problems);
     let notify = parse_notify(&value, &mut appearance_problems);
+    let past = parse_past(&value, &mut appearance_problems);
     let problem = parse_problem_settings(&value, &mut appearance_problems);
     let cpp = parse_cpp_settings(&value, &mut appearance_problems);
     let python = parse_python_settings(&value, &mut appearance_problems);
@@ -820,6 +863,7 @@ fn parse_settings(value: Value) -> Option<LoadedSettings> {
         appearance,
         submit,
         notify,
+        past,
         problem,
         cpp,
         python,
@@ -944,6 +988,38 @@ pub fn write_settings(
     write_atomic(&path, &bytes)
 }
 
+// 設定の画面の保存のうち、過去問の AtCoder の ID（Phase 24）。atcoderProblems.user だけを入れ替え、ほかの項目は残す。
+// 形の違う ID は書かない（知らせる文に値を入れない）。読めないファイルには書かない
+pub fn write_past_settings(dir: &Path, past: &PastSettings) -> Result<(), String> {
+    if !past.user.is_empty() && !crate::atcoder_problems::valid_user(&past.user) {
+        return Err(
+            "AtCoder の ID の形が違うので、保存しません（英数字と _ で、16 文字まで）".to_string(),
+        );
+    }
+    let path = dir.join(SETTINGS_FILE);
+    let mut value = match fs::read(&path) {
+        Ok(bytes) => versioned(&bytes).filter(Value::is_object).ok_or_else(|| {
+            "settings.json を読めないので、保存しません。テキストエディタで直してから、もう一度保存してください"
+                .to_string()
+        })?,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+            serde_json::json!({ "version": VERSION })
+        }
+        Err(_) => return Err("settings.json を読めません".to_string()),
+    };
+    let object = value
+        .as_object_mut()
+        .ok_or_else(|| "settings.json を読めません".to_string())?;
+    merge_section(
+        object,
+        "atcoderProblems",
+        serde_json::json!({ "user": past.user }),
+    );
+    let bytes =
+        serde_json::to_vec_pretty(&value).map_err(|_| "設定を保存できません".to_string())?;
+    write_atomic(&path, &bytes)
+}
+
 // editor・problem の欄の項目を入れ替える。欄にほかの項目があれば残す（オブジェクトでなければ置き換える）
 fn merge_section(object: &mut serde_json::Map<String, Value>, name: &str, items: Value) {
     match object.get_mut(name) {
@@ -974,6 +1050,7 @@ pub fn write_default_settings(dir: &Path) -> Result<(), String> {
         },
         "submit": { "testBeforeSubmit": true, "confirmDialog": true },
         "notify": { "judge": false, "contestStart": false },
+        "atcoderProblems": { "user": "" },
         "cpp": { "compiler": "" },
         "python": { "interpreter": "cpython", "cpython": "", "pypy": "" },
     });
@@ -1039,6 +1116,8 @@ mod tests {
                 bottom_right_ratio: 0.375,
                 bottom_right_visible: true,
                 sidebar_view: "debug".to_string(),
+                past_tab_open: true,
+                past_tab_active: true,
             },
             workspace: Some(PathBuf::from("/tmp/ws")),
             tabs: vec!["src/main.rs".to_string()],
@@ -1082,6 +1161,24 @@ mod tests {
             panic!("読めない");
         };
         assert_eq!(state.layout.sidebar_view, "files");
+    }
+
+    #[test]
+    fn loads_state_without_the_past_tab() {
+        // Phase 24 より前の state.json（過去問のタブの項目がない）も読め、タブは閉じている
+        let dir = TempDir::new("old-state-past");
+        ensure_dir(&dir.0).unwrap();
+        let mut value = serde_json::to_value(sample_state()).unwrap();
+        let layout = value["layout"].as_object_mut().unwrap();
+        layout.remove("pastTabOpen");
+        layout.remove("pastTabActive");
+        fs::write(dir.0.join(STATE_FILE), value.to_string()).unwrap();
+        let Ok(Loaded::Ok(state)) = load_state(&dir.0) else {
+            panic!("読めない");
+        };
+        assert!(!state.layout.past_tab_open);
+        assert!(!state.layout.past_tab_active);
+        assert_eq!(state.layout.sidebar_view, "debug");
     }
 
     #[test]
@@ -1646,6 +1743,76 @@ mod tests {
         assert_eq!(written["notify"]["judge"], false);
         assert_eq!(written["notify"]["contestStart"], false);
         assert_eq!(notify_settings(&dir.0), off);
+    }
+
+    // Phase 24（F8 の 3 の (c)・14）：過去問の AtCoder の ID（偽の ID）。形の違う ID は使わず、知らせる文に値を入れない
+    #[test]
+    fn reads_and_writes_the_atcoder_problems_user() {
+        let dir = TempDir::new("past");
+        assert_eq!(past_settings(&dir.0), PastSettings::default());
+        ensure_dir(&dir.0).unwrap();
+        fs::write(
+            dir.0.join(SETTINGS_FILE),
+            r#"{"version": 1, "atcoderProblems": {"user": "fake_user"}}"#,
+        )
+        .unwrap();
+        assert_eq!(past_settings(&dir.0).user, "fake_user");
+        for bad in [
+            r#""fake\nuser""#,
+            r#""fake&user""#,
+            r#""fake\"user""#,
+            r#""fake\\user""#,
+            r#""abcdefghijklmnopq""#,
+            "1",
+        ] {
+            fs::write(
+                dir.0.join(SETTINGS_FILE),
+                format!(r#"{{"version": 1, "atcoderProblems": {{"user": {bad}}}}}"#),
+            )
+            .unwrap();
+            let Ok(Loaded::Ok(loaded)) = load_settings(&dir.0) else {
+                panic!("読めるはず：{bad}");
+            };
+            assert_eq!(loaded.past, PastSettings::default(), "{bad}");
+            assert_eq!(
+                loaded.appearance_problems,
+                vec!["atcoderProblems.user（英数字と _ で、16 文字まで）".to_string()]
+            );
+        }
+        // 書く：atcoderProblems.user だけを入れ替え、ほかは残す
+        fs::write(
+            dir.0.join(SETTINGS_FILE),
+            r#"{"version": 1, "atcoderProblems": {"user": "", "extra": 1}, "notify": {"judge": true}}"#,
+        )
+        .unwrap();
+        write_past_settings(
+            &dir.0,
+            &PastSettings {
+                user: "other_user".to_string(),
+            },
+        )
+        .unwrap();
+        assert_eq!(past_settings(&dir.0).user, "other_user");
+        let written: Value =
+            serde_json::from_slice(&fs::read(dir.0.join(SETTINGS_FILE)).unwrap()).unwrap();
+        assert_eq!(written["atcoderProblems"]["extra"], 1);
+        assert_eq!(written["notify"]["judge"], true);
+        // 形の違う ID は書かない（文に値を入れない）
+        let error = write_past_settings(
+            &dir.0,
+            &PastSettings {
+                user: "a&b".to_string(),
+            },
+        )
+        .unwrap_err();
+        assert!(!error.contains("a&b"), "{error}");
+        assert_eq!(past_settings(&dir.0).user, "other_user");
+        // 空にできる
+        write_past_settings(&dir.0, &PastSettings::default()).unwrap();
+        assert_eq!(past_settings(&dir.0).user, "");
+        // 初めての起動で作る settings.json は空
+        write_default_settings(&dir.0).unwrap();
+        assert_eq!(past_settings(&dir.0).user, "");
     }
 
     #[test]

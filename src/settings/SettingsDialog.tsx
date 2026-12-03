@@ -16,6 +16,7 @@ import {
   type Interpreter,
   type LoadedKeyBinding,
   type NotifySettings,
+  type PastSettings,
   type ProblemSettings,
   type PythonSettings,
   type SubmitSettings,
@@ -40,6 +41,7 @@ import { remeasureEditor } from "../editor/Editor";
 import { IS_WINDOWS } from "../panels/logLinks";
 import { pythonSearchNote } from "./pythonNote";
 import { notifyNote, SETTINGS_SECTIONS, willTestNotify, type Section } from "./notifySettings";
+import { validAtcoderUser } from "../past/pastUser";
 
 // 言語ごとの、今読めているスニペットと、ファイルを読めなかったときの理由（D-187・D-213）
 export type SnippetsViews = Record<Language, { loaded: LoadedSnippets | null; error: string | null }>;
@@ -107,6 +109,8 @@ type Props = {
   submit: SubmitSettings;
   // 今の通知の設定（Phase 22）
   notify: NotifySettings;
+  // 今の過去問の設定（Phase 24。AC 状況に使う AtCoder の ID）
+  past: PastSettings;
   // 今使っている問題文の欄の設定（D-196・D-197）
   problem: ProblemSettings;
   // 今の Python の設定（D-221）。画面で変えるのは処理系だけ
@@ -121,6 +125,7 @@ type Props = {
     notify: NotifySettings,
     problem: ProblemSettings,
     interpreter: Interpreter,
+    past: PastSettings,
   ) => void;
   // 外で変わっていて保存できなかった。App が読み直す（resetSeq が進む）
   onReload: () => Promise<void>;
@@ -136,6 +141,7 @@ function SettingsDialog({
   appearance,
   submit,
   notify,
+  past,
   problem,
   python,
   resetSeq,
@@ -152,6 +158,7 @@ function SettingsDialog({
   const [draft, setDraft] = useState<Appearance>(appearance);
   const [submitDraft, setSubmitDraft] = useState<SubmitSettings>(submit);
   const [notifyDraft, setNotifyDraft] = useState<NotifySettings>(notify);
+  const [pastDraft, setPastDraft] = useState<PastSettings>(past);
   const [problemDraft, setProblemDraft] = useState<ProblemSettings>(problem);
   const [interpreterDraft, setInterpreterDraft] = useState<Interpreter>(python.interpreter);
   const [capturing, setCapturing] = useState<Command | null>(null);
@@ -168,6 +175,7 @@ function SettingsDialog({
     setDraft(appearance);
     setSubmitDraft(submit);
     setNotifyDraft(notify);
+    setPastDraft(past);
     setProblemDraft(problem);
     setInterpreterDraft(python.interpreter);
     setCapturing(null);
@@ -266,9 +274,23 @@ function SettingsDialog({
         ? { command, ...keys }
         : { command, key: "", meta: false, ctrl: false, alt: false, shift: false };
     });
+    // 形の違う ID は保存しない（文に値を入れない。Rust 側でも確かめる）
+    if (!validAtcoderUser(pastDraft.user)) {
+      setSection("past");
+      setNotice("「過去問」の AtCoder の ID は、英数字と _ で、16 文字までにしてください（空なら、ログインしているアカウントの ID を使います）");
+      return;
+    }
     setSaving(true);
     try {
-      const outcome = await saveSettings(bindings, draft, submitDraft, notifyDraft, problemDraft, interpreterDraft);
+      const outcome = await saveSettings(
+        bindings,
+        draft,
+        submitDraft,
+        notifyDraft,
+        problemDraft,
+        interpreterDraft,
+        pastDraft,
+      );
       if (outcome === "changedOutside") {
         await onReload();
         return;
@@ -278,7 +300,7 @@ function SettingsDialog({
         return;
       }
       setKeyBindings(bindings);
-      onSaved(draft, submitDraft, notifyDraft, problemDraft, interpreterDraft);
+      onSaved(draft, submitDraft, notifyDraft, problemDraft, interpreterDraft, pastDraft);
       onClose();
     } catch (e) {
       setNotice(String(e));
@@ -335,6 +357,9 @@ function SettingsDialog({
               testOnSave={willTestNotify(notify, notifyDraft)}
               onToggle={(which, on) => setNotifyDraft((current) => ({ ...current, [which]: on }))}
             />
+          )}
+          {section === "past" && (
+            <PastSection draft={pastDraft} onChange={(user) => setPastDraft({ user })} />
           )}
           {section === "snippets" && (
             <div className="settings-view">
@@ -638,6 +663,35 @@ function NotifySection({
       </label>
       <p className="settings-note">{notifyNote(IS_WINDOWS)}</p>
       {testOnSave && <p className="settings-note">保存すると、テストの通知を 1 回出します。</p>}
+    </div>
+  );
+}
+
+// 過去問（Phase 24。元の版の D-241）：AC 状況に使う AtCoder の ID。空なら、ログインしているアカウントの ID を使う。
+// ID は、過去問の表を開いたとき・「更新」を押したときだけ、AtCoder Problems（非公式のサービス）に送る
+function PastSection({ draft, onChange }: { draft: PastSettings; onChange: (user: string) => void }) {
+  const valid = validAtcoderUser(draft.user);
+  return (
+    <div className="settings-view">
+      <label className="settings-check">
+        AtCoder の ID
+        <input
+          className="settings-text"
+          type="text"
+          value={draft.user}
+          maxLength={32}
+          autoComplete="off"
+          spellCheck={false}
+          aria-invalid={!valid}
+          onChange={(event) => onChange(event.target.value)}
+        />
+      </label>
+      {!valid && <p className="settings-note settings-error">英数字と _ で、16 文字までにしてください。</p>}
+      <p className="settings-note">
+        過去問の表の AC 状況に使います。空なら、ログインしているアカウントの ID を使います（ログインしていなければ、AC
+        状況は出さず、難易度だけを出します）。ID は、過去問の表を開いたときと「更新」を押したときだけ、AtCoder
+        Problems（kenkoooo.com。非公式のサービス）に送ります。表には ID を出しません。
+      </p>
     </div>
   );
 }

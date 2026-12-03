@@ -2,7 +2,7 @@
 // タブの並び・テストの通知を出すかの決め方・説明の文を、tests/notifySettings.test.ts で確かめるために、ここに置く
 import type { NotifySettings } from "../ipc/state";
 
-// 設定の画面のタブ（id と名前）。「通知」は「提出」の次（元の版の並び）
+// 設定の画面のタブ（id と名前）。「通知」は「提出」の次（元の版の並び）。「過去問」は「通知」の次（Phase 24。元の版での並びは未確認）
 export const SETTINGS_SECTIONS = [
   ["keys", "キー"],
   ["colors", "色"],
@@ -10,6 +10,8 @@ export const SETTINGS_SECTIONS = [
   ["problem", "問題文"],
   ["submit", "提出"],
   ["notify", "通知"],
+  // 過去問（Phase 24）：AC 状況に使う AtCoder の ID
+  ["past", "過去問"],
   ["python", "Python"],
   ["snippets", "スニペット"],
   ["templates", "テンプレート"],

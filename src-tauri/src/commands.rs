@@ -10,6 +10,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use tauri::{AppHandle, Manager, State};
 use tauri_plugin_dialog::{DialogExt, MessageDialogButtons, MessageDialogKind};
 
+use crate::atcoder_problems;
 use crate::cpp::{self, CppSettings};
 use crate::debug::{
     self, BreakpointView, DebugControl, EvaluateContext, EvaluateView, FrameView, ScopeView,
@@ -32,8 +33,8 @@ use crate::session::{self, Keychain, SessionState, SessionView};
 use crate::snippets;
 use crate::sources::{self, ReadOnlySource};
 use crate::storage::{
-    self, Appearance, KeyBinding, Layout, Loaded, LoadedSettings, NotifySettings, ProblemSettings,
-    SavedState, SubmitSettings,
+    self, Appearance, KeyBinding, Layout, Loaded, LoadedSettings, NotifySettings, PastSettings,
+    ProblemSettings, SavedState, SubmitSettings,
 };
 use crate::submit::{self, SubmissionView, SubmitOutcome};
 use crate::toolchain::{self, Target};
@@ -1213,6 +1214,42 @@ pub async fn load_problem_images(
     .map_err(|_| "問題文の画像を読み込めません".to_string())?
 }
 
+// 問題の難易度（Phase 24 作業 1。D-241）。AtCoder Problems のデータ（problem-models.json）を、保存から 24 時間は読み直さずに使う。
+// AtCoder の ID は送らない。読めないときは、保存してあるものと理由を返す
+#[tauri::command]
+pub async fn problem_difficulties(
+    problems: Vec<String>,
+    app: AppHandle,
+) -> Result<atcoder_problems::DifficultiesView, String> {
+    let dir = app_dir(&app)?;
+    tauri::async_runtime::spawn_blocking(move || {
+        Ok(atcoder_problems::difficulties(&dir, &problems))
+    })
+    .await
+    .map_err(|_| "難易度を読み込めません".to_string())?
+}
+
+// 過去問の表（Phase 24 作業 2。D-241・D-242）。category は abc・arc・agc。
+// AC 状況に使う ID は、設定の ID か、空ならログインしているアカウントの ID（分からなければ /home を 1 回読む）。
+// ID を kenkoooo.com に送るのは、このコマンド（表を開いたとき・「更新」）だけ。返すものに ID は入れない
+#[tauri::command]
+pub async fn past_problems(
+    category: String,
+    refresh: bool,
+    app: AppHandle,
+) -> Result<atcoder_problems::PastView, String> {
+    let dir = app_dir(&app)?;
+    tauri::async_runtime::spawn_blocking(move || {
+        let settings_user = storage::past_settings(&dir).user;
+        let choice = atcoder_problems::choose_user(&settings_user, || {
+            session::login_user(&app.state::<SessionState>(), &session::Client::app())
+        });
+        Ok(atcoder_problems::past(&dir, &category, choice, refresh))
+    })
+    .await
+    .map_err(|_| "過去問の表を読み込めません".to_string())?
+}
+
 // コンテストの問題の一覧（選択欄。D-117）。保存してあればそれを使う（D-111）
 #[tauri::command]
 pub async fn load_task_list(
@@ -1729,6 +1766,8 @@ pub struct SettingsView {
     submit: SubmitSettings,
     // 通知の設定（Phase 22）。画面は設定の画面に使うだけで、通知を出すときは Rust 側が読み直す
     notify: NotifySettings,
+    // 過去問の AtCoder の ID（Phase 24）。設定の画面に使うだけで、表を開くときは Rust 側が読み直す
+    atcoder_problems: PastSettings,
     // 問題文の欄の設定（D-196・D-197）
     problem: ProblemSettings,
     // Python の設定（Phase 19 作業 3。D-221）。設定の画面は処理系を選ぶのに使う。動かすときは Rust 側が読み直す
@@ -1745,6 +1784,7 @@ impl SettingsView {
             appearance: loaded.appearance,
             submit: loaded.submit,
             notify: loaded.notify,
+            atcoder_problems: loaded.past,
             problem: loaded.problem,
             python: loaded.python,
             appearance_problems: loaded.appearance_problems,
@@ -1758,6 +1798,7 @@ impl SettingsView {
             appearance: Appearance::default(),
             submit: SubmitSettings::default(),
             notify: NotifySettings::default(),
+            atcoder_problems: PastSettings::default(),
             problem: ProblemSettings::default(),
             python: PythonSettings::default(),
             appearance_problems: Vec::new(),
@@ -2059,11 +2100,22 @@ pub async fn save_settings(
     notify: Option<NotifySettings>,
     problem: ProblemSettings,
     interpreter: Interpreter,
+    // 過去問の AtCoder の ID（Phase 24）。画面が渡さなければ、今のファイルの値のまま
+    atcoder_problems: Option<PastSettings>,
 ) -> Result<SaveSettingsOutcome, String> {
     ensure_primary(&app)?;
     let dir = app_dir(&app)?;
     if !stamp.is_current(&dir)? {
         return Ok(SaveSettingsOutcome::ChangedOutside);
+    }
+    // 形の違う ID なら、何も書かない（半分だけ保存しない。文に値を入れない）
+    if let Some(past) = &atcoder_problems
+        && !past.user.is_empty()
+        && !atcoder_problems::valid_user(&past.user)
+    {
+        return Err(
+            "AtCoder の ID の形が違うので、保存しません（英数字と _ で、16 文字まで）".to_string(),
+        );
     }
     let notify_before = storage::notify_settings(&dir);
     let notify = notify.unwrap_or(notify_before);
@@ -2097,6 +2149,9 @@ pub async fn save_settings(
         &problem,
         interpreter,
     )?;
+    if let Some(past) = &atcoder_problems {
+        storage::write_past_settings(&dir, past)?;
+    }
     stamp.update(&dir)?;
     if crate::notify::turned_on(&notify_before, &notify) {
         crate::notify::show(&app, crate::notify::test_message());
@@ -2189,6 +2244,9 @@ mod tests {
         assert!(registered.contains("watch_contest_start"));
         // Phase 23 で足したもの
         assert!(registered.contains("load_problem_images"));
+        // Phase 24 で足したもの
+        assert!(registered.contains("problem_difficulties"));
+        assert!(registered.contains("past_problems"));
     }
 
     // Phase 23（AC23-08。F7）：画像を取得するのは load_problem_images だけ。問題を作る処理（scaffold.rs と、

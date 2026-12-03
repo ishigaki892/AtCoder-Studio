@@ -224,6 +224,8 @@ type Props = {
   reveal: Reveal | null;
   // デバッグで止まった行（D-146 2.6）。なければ null
   stoppedLine: StoppedLine | null;
+  // 中央の「過去問」のタブが手前のときは隠す（Phase 24。CodeMirror は消さずに残す）
+  hidden?: boolean;
 };
 
 export type Reveal = { key: string; line: number; column: number | null; seq: number };
@@ -265,7 +267,7 @@ export function toggleBreakpointAtCursor() {
 }
 
 // コードエディタ（CodeMirror 6）。エディタは 1 つだけ置き、タブを切り替えるときに状態を入れ替える
-function Editor({ activeKey, stateOf, lspEnabled, onUpdate, reveal, stoppedLine }: Props) {
+function Editor({ activeKey, stateOf, lspEnabled, onUpdate, reveal, stoppedLine, hidden = false }: Props) {
   const containerRef = useRef<HTMLDivElement>(null);
   const viewRef = useRef<EditorView | null>(null);
   const keyRef = useRef(activeKey);
@@ -385,7 +387,7 @@ function Editor({ activeKey, stateOf, lspEnabled, onUpdate, reveal, stoppedLine 
   }, [stoppedLine, activeKey, stateOf]);
 
   return (
-    <div className="editor-stack">
+    <div className="editor-stack" hidden={hidden}>
       <div className="editor-host" ref={containerRef} hidden={!activeKey} />
       {!activeKey && <div className="editor-host unimplemented">ファイルが開かれていません</div>}
     </div>
