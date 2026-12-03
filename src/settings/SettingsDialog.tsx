@@ -2,105 +2,52 @@
 // Python の処理系（Phase 19 作業 3。D-221）を変え、
 // 「保存」で settings.json に書く。「スニペット」（Phase 13 作業 2。D-187）・「テンプレート」（Phase 13 作業 3。D-188）は
 // 一覧とボタンだけで、保存とは関係しない。
+// Phase 26（元の版の D-246）から、画面に出す名前は「設定1」（中央のタブの VS Code 風の画面は「設定2」。SettingsEditor.tsx）。
+// 部品は settingsParts.tsx に出して、設定2と使い回す
 //
 // - 色・表示は、変えるとすぐに画面に出す（試し見）。「キャンセル」・Esc で、開く前の見た目に戻す
 // - キーは「変更」を押してから押したキーを割り当てる。ぶつかるキー・修飾キーのないキー・決まったキーは断る
 // - 画面を開いている間に settings.json が外で変わったら（App が読み直したら resetSeq が進む）、中身を読み直して知らせる
-import { useEffect, useMemo, useState } from "react";
-import { applyAppearance, COLOR_GROUPS, defaultColor, joinColor, splitColor } from "../appearance";
+import { useEffect, useState } from "react";
+import { applyAppearance } from "../appearance";
 import {
-  INTERPRETERS,
   LANGUAGES,
   PROBLEM_BUTTONS,
   type Appearance,
   type Interpreter,
-  type LoadedKeyBinding,
   type NotifySettings,
   type PastSettings,
   type ProblemSettings,
   type PythonSettings,
   type SubmitSettings,
 } from "../ipc/state";
-import { snippetsFile, type LoadedSnippets } from "../ipc/snippets";
 import type { Language } from "../ipc/workspace";
-import { openTemplatesFolder, templateFiles, type TemplateFiles } from "../ipc/scaffold";
 import { saveSettings } from "../ipc/state";
-import {
-  bindingFromEvent,
-  COMMAND_LABELS,
-  COMMANDS,
-  DEFAULT_KEY_BINDINGS,
-  getKeyBindings,
-  IS_MAC,
-  keyLabel,
-  setKeyBindings,
-  type Command,
-  type KeyBinding,
-} from "../keybindings";
+import { bindingFromEvent, setKeyBindings, type Command } from "../keybindings";
 import { remeasureEditor } from "../editor/Editor";
 import { IS_WINDOWS } from "../panels/logLinks";
-import { pythonSearchNote } from "./pythonNote";
 import { notifyNote, SETTINGS_SECTIONS, willTestNotify, type Section } from "./notifySettings";
 import { validAtcoderUser } from "../past/pastUser";
+import {
+  bindingsOf,
+  ColorsSection,
+  currentAssigned,
+  KeysSection,
+  MAX_FONT_SIZE,
+  MIN_FONT_SIZE,
+  PythonSection,
+  refusal,
+  SizeField,
+  SnippetsSection,
+  TemplatesSection,
+  toggleProblemButton,
+  withColor,
+  type Assigned,
+  type Keys,
+  type SnippetsViews,
+} from "./settingsParts";
 
-// 言語ごとの、今読めているスニペットと、ファイルを読めなかったときの理由（D-187・D-213）
-export type SnippetsViews = Record<Language, { loaded: LoadedSnippets | null; error: string | null }>;
-
-type Keys = Omit<KeyBinding, "command">;
-// コマンドごとの割り当て。null は「なし」
-type Assigned = Record<Command, Keys | null>;
-
-const MIN_FONT_SIZE = 8;
-const MAX_FONT_SIZE = 32;
-
-// macOS とメニューの決まったキー（割り当てると、そちらが先に動く・使えなくなる）。押しても届かないものもある。
-// Windows（macOS 以外）は、Windows と編集・終了のメニューの決まったキー（Windows 移植の段階 1 C9）
-const RESERVED = IS_MAC
-  ? new Set(["⌘Q", "⌘H", "⌥⌘H", "⌘M", "⌘C", "⌘V", "⌘X", "⌘Z", "⇧⌘Z", "⌘A", "⌃⌘F"])
-  : new Set(["Ctrl+Q", "Ctrl+C", "Ctrl+V", "Ctrl+X", "Ctrl+Z", "Ctrl+Y", "Ctrl+Shift+Z", "Ctrl+A", "Alt+F4"]);
-const OS_NAME = IS_MAC ? "macOS" : "Windows";
-const MODIFIER_NAMES = IS_MAC ? "⌘・⌃・⌥" : "Ctrl・Alt";
-
-// 今の割り当てを、コマンドごとの最初の 1 つにする（settings.json に同じコマンドが 2 つ以上あれば、先のもの）
-function currentAssigned(): Assigned {
-  const assigned = {} as Assigned;
-  for (const command of COMMANDS) {
-    const binding = getKeyBindings().find((item) => item.command === command);
-    assigned[command] = binding && binding.key !== "" ? toKeys(binding) : null;
-  }
-  return assigned;
-}
-
-function toKeys(binding: KeyBinding): Keys {
-  return { key: binding.key, meta: binding.meta, ctrl: binding.ctrl, alt: binding.alt, shift: binding.shift };
-}
-
-function defaultKeys(command: Command): Keys | null {
-  const binding = DEFAULT_KEY_BINDINGS.find((item) => item.command === command);
-  return binding ? toKeys(binding) : null;
-}
-
-function sameKeys(a: Keys | null, b: Keys | null): boolean {
-  return a === null || b === null ? a === b : keyLabel(a) === keyLabel(b);
-}
-
-// 割り当てられない理由。割り当てられるなら null
-function refusal(keys: Keys, command: Command, assigned: Assigned): string | null {
-  const label = keyLabel(keys);
-  if (RESERVED.has(label)) {
-    return `${label} は ${OS_NAME} やメニューで使うキーなので、割り当てられません`;
-  }
-  const functionKey = /^f([1-9]|1[0-9]|20)$/.test(keys.key);
-  if (!keys.meta && !keys.ctrl && !keys.alt && !functionKey) {
-    return `${MODIFIER_NAMES} のどれかと一緒に押してください（F1〜F20 は、そのままでも使えます）`;
-  }
-  for (const other of COMMANDS) {
-    if (other !== command && sameKeys(assigned[other], keys)) {
-      return `${label} は「${COMMAND_LABELS[other]}」に割り当てられています`;
-    }
-  }
-  return null;
-}
+export type { SnippetsViews } from "./settingsParts";
 
 type Props = {
   // 今使っている見た目（開いたとき・キャンセルしたときに戻すもの）
@@ -245,18 +192,7 @@ function SettingsDialog({
   }
 
   function setColor(name: string, value: string | null) {
-    setDraft((current) => {
-      const colors = { ...current.colors };
-      // 既定と同じ色は書かない（colors には変えたものだけを書く）
-      const base = splitColor(defaultColor(name));
-      const next = value === null ? null : splitColor(value);
-      if (value === null || (base && next && base.hex === next.hex && base.alpha === next.alpha)) {
-        delete colors[name];
-      } else {
-        colors[name] = value;
-      }
-      return { ...current, colors };
-    });
+    setDraft((current) => ({ ...current, colors: withColor(current.colors, name, value) }));
   }
 
   function setFontSize(which: "editorFontSize" | "problemFontSize", size: number) {
@@ -268,12 +204,7 @@ function SettingsDialog({
   }
 
   async function save() {
-    const bindings: LoadedKeyBinding[] = COMMANDS.map((command) => {
-      const keys = assigned[command];
-      return keys
-        ? { command, ...keys }
-        : { command, key: "", meta: false, ctrl: false, alt: false, shift: false };
-    });
+    const bindings = bindingsOf(assigned);
     // 形の違う ID は保存しない（文に値を入れない。Rust 側でも確かめる）
     if (!validAtcoderUser(pastDraft.user)) {
       setSection("past");
@@ -420,142 +351,6 @@ function SettingsDialog({
   );
 }
 
-function KeysSection({
-  assigned,
-  capturing,
-  onCapture,
-  onSet,
-}: {
-  assigned: Assigned;
-  capturing: Command | null;
-  onCapture: (command: Command | null) => void;
-  onSet: (command: Command, keys: Keys | null) => void;
-}) {
-  return (
-    <table className="settings-table">
-      <tbody>
-        {COMMANDS.map((command) => {
-          const keys = assigned[command];
-          const fallback = defaultKeys(command);
-          return (
-            <tr key={command}>
-              <td className="settings-name">{COMMAND_LABELS[command]}</td>
-              <td className="settings-key">
-                {capturing === command ? (
-                  <span className="settings-capturing">キーを押してください（Esc でやめる）</span>
-                ) : keys ? (
-                  <kbd>{keyLabel(keys)}</kbd>
-                ) : (
-                  <span className="settings-none">なし</span>
-                )}
-              </td>
-              <td className="settings-actions">
-                <button
-                  type="button"
-                  className="settings-link"
-                  onClick={() => onCapture(capturing === command ? null : command)}
-                >
-                  {capturing === command ? "やめる" : "変更"}
-                </button>
-                <button
-                  type="button"
-                  className="settings-link"
-                  disabled={keys === null || capturing !== null}
-                  onClick={() => onSet(command, null)}
-                >
-                  なし
-                </button>
-                <button
-                  type="button"
-                  className="settings-link"
-                  disabled={sameKeys(keys, fallback) || capturing !== null}
-                  onClick={() => onSet(command, fallback)}
-                >
-                  既定に戻す
-                </button>
-              </td>
-            </tr>
-          );
-        })}
-      </tbody>
-    </table>
-  );
-}
-
-function ColorsSection({
-  colors,
-  onSet,
-}: {
-  colors: Record<string, string>;
-  onSet: (name: string, value: string | null) => void;
-}) {
-  // 既定の色は、開いている間は変わらないので、一度だけ読む
-  const defaults = useMemo(
-    () =>
-      Object.fromEntries(
-        COLOR_GROUPS.flatMap((group) => group.items.map((item) => [item.name, defaultColor(item.name)])),
-      ),
-    [],
-  );
-  return (
-    <div>
-      {COLOR_GROUPS.map((group) => (
-        <section key={group.title} className="settings-group">
-          <h3>{group.title}</h3>
-          <table className="settings-table">
-            <tbody>
-              {group.items.map((item) => {
-                // settings.json に手で書いた読めない色は、既定の色として見せる
-                const written = colors[item.name];
-                const value = written !== undefined && splitColor(written) ? written : defaults[item.name];
-                const parts = splitColor(value) ?? { hex: "#000000", alpha: 100 };
-                return (
-                  <tr key={item.name}>
-                    <td className="settings-name" title={item.name}>
-                      {item.label}
-                    </td>
-                    <td className="settings-color">
-                      <span
-                        className="settings-swatch"
-                        style={{ backgroundImage: `linear-gradient(${value}, ${value})` }}
-                      />
-                      <input
-                        type="color"
-                        aria-label={`${item.label}の色`}
-                        value={parts.hex}
-                        onChange={(event) => onSet(item.name, joinColor(event.target.value, parts.alpha))}
-                      />
-                      <input
-                        type="range"
-                        min={0}
-                        max={100}
-                        aria-label={`${item.label}の濃さ`}
-                        value={parts.alpha}
-                        onChange={(event) => onSet(item.name, joinColor(parts.hex, Number(event.target.value)))}
-                      />
-                      <span className="settings-alpha">{parts.alpha}%</span>
-                    </td>
-                    <td className="settings-actions">
-                      <button
-                        type="button"
-                        className="settings-link"
-                        disabled={colors[item.name] === undefined}
-                        onClick={() => onSet(item.name, null)}
-                      >
-                        既定に戻す
-                      </button>
-                    </td>
-                  </tr>
-                );
-              })}
-            </tbody>
-          </table>
-        </section>
-      ))}
-    </div>
-  );
-}
-
 function ViewSection({
   draft,
   onToggle,
@@ -696,43 +491,6 @@ function PastSection({ draft, onChange }: { draft: PastSettings; onChange: (user
   );
 }
 
-// Python（Phase 19 作業 3。D-221）：手元で使う処理系。処理系のパスは settings.json で書く
-function PythonSection({
-  python,
-  interpreter,
-  onChange,
-}: {
-  python: PythonSettings;
-  interpreter: Interpreter;
-  onChange: (next: Interpreter) => void;
-}) {
-  const path = interpreter === "cpython" ? python.cpython : python.pypy;
-  return (
-    <div className="settings-view">
-      <label className="settings-check">
-        処理系
-        <select
-          className="settings-select"
-          value={interpreter}
-          onChange={(event) => onChange(event.target.value as Interpreter)}
-        >
-          {INTERPRETERS.map(({ value, label }) => (
-            <option key={value} value={value}>
-              {label}
-            </option>
-          ))}
-        </select>
-      </label>
-      <p className="settings-note">
-        main.py の実行・テストに使います。ジャッジの「Python (CPython 3.13.7)」「Python (PyPy 3.11-v7.3.20)」に合わせてください。
-        {path
-          ? `処理系のパス：${path}（settings.json で書いたもの）。`
-          : pythonSearchNote(IS_WINDOWS)}
-      </p>
-    </div>
-  );
-}
-
 // 問題文の欄（Phase 15 作業 3。D-196・D-197）：見出しの行に出すボタンと、main() に for まで書くか
 function ProblemSection({
   draft,
@@ -742,9 +500,7 @@ function ProblemSection({
   onChange: (next: ProblemSettings) => void;
 }) {
   function toggleButton(name: string, on: boolean) {
-    const buttons = on ? [...draft.buttons, name] : draft.buttons.filter((b) => b !== name);
-    // 並びは決まった順に揃えて書く
-    onChange({ ...draft, buttons: PROBLEM_BUTTONS.map((b) => b.name).filter((b) => buttons.includes(b)) });
+    onChange({ ...draft, buttons: toggleProblemButton(draft.buttons, name, on) });
   }
   return (
     <div className="settings-view">
@@ -806,171 +562,6 @@ function ProblemSection({
         を読むコードを入れ、solve(); を for (int i = 0; i &lt; T; i++) solve(); にします。Python では、main() に T
         を読むコードを入れ、solve() を for _ in range(T): の中にします。
       </p>
-    </div>
-  );
-}
-
-// スニペット（Phase 13 作業 2。D-187）：言語ごとの、今読めているものの一覧と、ファイルを開く・VS Code から取り込む（D-213）
-function SnippetsSection({
-  language,
-  label,
-  snippets,
-  onOpen,
-  onImport,
-}: {
-  language: Language;
-  label: string;
-  snippets: { loaded: LoadedSnippets | null; error: string | null };
-  onOpen: () => void;
-  onImport: () => Promise<void>;
-}) {
-  const [importing, setImporting] = useState(false);
-  const list = [...(snippets.loaded?.snippets ?? [])].sort((a, b) =>
-    a.prefixes[0].localeCompare(b.prefixes[0], "ja"),
-  );
-  const problems = snippets.loaded?.problems ?? [];
-  return (
-    <div className="settings-snippets">
-      <div className="settings-actions-row">
-        <span className="settings-name">
-          {label}（{snippetsFile(language)}）：{list.length} 件
-        </span>
-        <button type="button" className="settings-link" onClick={onOpen}>
-          ファイルを開く
-        </button>
-        <button
-          type="button"
-          className="settings-link"
-          disabled={importing}
-          onClick={() => {
-            setImporting(true);
-            void onImport().finally(() => setImporting(false));
-          }}
-        >
-          VS Code から取り込む
-        </button>
-      </div>
-      {snippets.error && <p className="settings-warning">{snippets.error}</p>}
-      {problems.length > 0 && <p className="settings-warning">読めない項目：{problems.join("、")}</p>}
-      {list.length > 0 && (
-        <table className="settings-table">
-          <tbody>
-            {list.map((item) => (
-              <tr key={item.name}>
-                <td className="settings-snippet-prefix">{item.prefixes.join("、")}</td>
-                <td className="settings-name">{item.description ?? item.name}</td>
-              </tr>
-            ))}
-          </tbody>
-        </table>
-      )}
-    </div>
-  );
-}
-
-// テンプレート（Phase 13 作業 3。D-188）：雛形のファイルの説明とあるかどうか、フォルダを開く。
-// Finder から戻ったときに、あるかどうかを確かめ直す
-function TemplatesSection({ onError }: { onError: (message: string) => void }) {
-  const [files, setFiles] = useState<TemplateFiles | null>(null);
-  useEffect(() => {
-    const refresh = () => {
-      templateFiles()
-        .then(setFiles)
-        .catch((e) => onError(String(e)));
-    };
-    refresh();
-    window.addEventListener("focus", refresh);
-    return () => window.removeEventListener("focus", refresh);
-  }, []);
-  const state = (present: boolean | undefined) =>
-    present === undefined ? "" : present ? "あり" : "なし（IDE の最小の雛形を使います）";
-  return (
-    <div className="settings-view">
-      <div className="settings-actions-row">
-        <span className="settings-name">templates/</span>
-        <button
-          type="button"
-          className="settings-link"
-          onClick={() => openTemplatesFolder().catch((e) => onError(String(e)))}
-        >
-          テンプレートのフォルダを開く
-        </button>
-      </div>
-      <p className="settings-note">
-        「コンテストを作る」「この問題を作る」で作る問題の中身になります。アプリのフォルダの templates/ に次のファイルを置きます（フォルダがなければ、開くときに作ります）。
-      </p>
-      <table className="settings-table">
-        <tbody>
-          <tr>
-            <td className="settings-snippet-prefix">main.rs</td>
-            <td className="settings-name">src/main.rs の中身</td>
-            <td className="settings-name">{state(files?.mainRs)}</td>
-          </tr>
-          <tr>
-            <td className="settings-snippet-prefix">dependencies.toml</td>
-            <td className="settings-name">Cargo.toml の [dependencies] の中身</td>
-            <td className="settings-name">{state(files?.dependencies)}</td>
-          </tr>
-          <tr>
-            <td className="settings-snippet-prefix">main.cpp</td>
-            <td className="settings-name">C++ の main.cpp の中身</td>
-            <td className="settings-name">{state(files?.mainCpp)}</td>
-          </tr>
-          <tr>
-            <td className="settings-snippet-prefix">main.py</td>
-            <td className="settings-name">Python の main.py の中身</td>
-            <td className="settings-name">{state(files?.mainPy)}</td>
-          </tr>
-        </tbody>
-      </table>
-    </div>
-  );
-}
-
-// 文字の大きさの欄。打っている途中の数（範囲の外・空）は、当てずに欄にだけ残す。欄を離れたら、今の大きさに戻す
-function SizeField({ label, size, onChange }: { label: string; size: number; onChange: (size: number) => void }) {
-  const [text, setText] = useState(String(size));
-  useEffect(() => setText(String(size)), [size]);
-  return (
-    <div className="settings-size">
-      <span className="settings-name">{label}</span>
-      <button
-        type="button"
-        className="settings-step"
-        aria-label={`${label}を小さく`}
-        disabled={size <= MIN_FONT_SIZE}
-        onClick={() => onChange(size - 1)}
-      >
-        −
-      </button>
-      <input
-        type="number"
-        min={MIN_FONT_SIZE}
-        max={MAX_FONT_SIZE}
-        step={1}
-        aria-label={label}
-        value={text}
-        onChange={(event) => {
-          setText(event.target.value);
-          const next = Number(event.target.value);
-          if (Number.isInteger(next) && next >= MIN_FONT_SIZE && next <= MAX_FONT_SIZE) {
-            onChange(next);
-          }
-        }}
-        onBlur={() => setText(String(size))}
-      />
-      <button
-        type="button"
-        className="settings-step"
-        aria-label={`${label}を大きく`}
-        disabled={size >= MAX_FONT_SIZE}
-        onClick={() => onChange(size + 1)}
-      >
-        ＋
-      </button>
-      <span className="settings-unit">
-        px（{MIN_FONT_SIZE}〜{MAX_FONT_SIZE}）
-      </span>
     </div>
   );
 }
