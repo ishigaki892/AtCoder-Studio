@@ -50,6 +50,11 @@ pub struct Layout {
     pub past_tab_open: bool,
     #[serde(default)]
     pub past_tab_active: bool,
+    // 中央の「設定」のタブ（Phase 26。元の版の D-246）。開いているか・手前か。前の state.json にはないので、なければ閉じている
+    #[serde(default)]
+    pub settings_tab_open: bool,
+    #[serde(default)]
+    pub settings_tab_active: bool,
 }
 
 fn default_sidebar_view() -> String {
@@ -144,6 +149,18 @@ pub struct Appearance {
     pub breadcrumbs: bool,
     pub editor_font_size: u32,
     pub problem_font_size: u32,
+    // 設定の画面の形（Phase 26。元の版の D-246。editor.settingsUi）。画面が渡さなければ dialog
+    #[serde(default)]
+    pub settings_ui: SettingsUi,
+}
+
+// 設定の画面の形（Phase 26）。dialog は窓に重ねる「設定1」、editor は中央のタブの「設定2」（VS Code 風）
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum SettingsUi {
+    #[default]
+    Dialog,
+    Editor,
 }
 
 // settings.json の提出の設定（Phase 9 作業 2。D-162）。書いていない・読めない項目は true（今までどおり確かめる側）
@@ -469,6 +486,7 @@ impl Default for Appearance {
             breadcrumbs: true,
             editor_font_size: DEFAULT_FONT_SIZE,
             problem_font_size: DEFAULT_FONT_SIZE,
+            settings_ui: SettingsUi::Dialog,
         }
     }
 }
@@ -508,6 +526,7 @@ pub fn parse_appearance(value: &Value) -> (Appearance, Vec<String>) {
         appearance.error_lens = flag(editor, "errorLens", "editor", &mut problems);
         appearance.breadcrumbs = flag(editor, "breadcrumbs", "editor", &mut problems);
         appearance.editor_font_size = font_size(editor, "editor", &mut problems);
+        appearance.settings_ui = settings_ui(editor, &mut problems);
     }
     if let Some(problem) = section(value, "problem", &mut problems) {
         appearance.problem_font_size = font_size(problem, "problem", &mut problems);
@@ -535,6 +554,19 @@ fn flag(section: &Value, key: &str, prefix: &str, problems: &mut Vec<String>) ->
         Some(_) => {
             problems.push(format!("{prefix}.{key}（true か false にしてください）"));
             true
+        }
+    }
+}
+
+// 設定の画面の形（Phase 26）。なければ dialog。"dialog"・"editor" でなければ知らせて dialog
+fn settings_ui(editor: &Value, problems: &mut Vec<String>) -> SettingsUi {
+    match editor.get("settingsUi") {
+        None => SettingsUi::Dialog,
+        Some(Value::String(value)) if value == "dialog" => SettingsUi::Dialog,
+        Some(Value::String(value)) if value == "editor" => SettingsUi::Editor,
+        Some(_) => {
+            problems.push("editor.settingsUi（dialog か editor にしてください）".to_string());
+            SettingsUi::Dialog
         }
     }
 }
@@ -926,6 +958,8 @@ pub fn write_settings(
         "errorLens": appearance.error_lens,
         "breadcrumbs": appearance.breadcrumbs,
         "fontSize": appearance.editor_font_size,
+        // Phase 26：設定の画面の形
+        "settingsUi": appearance.settings_ui,
     });
     let problem = serde_json::json!({
         "fontSize": appearance.problem_font_size,
@@ -1117,7 +1151,9 @@ mod tests {
                 bottom_right_visible: true,
                 sidebar_view: "debug".to_string(),
                 past_tab_open: true,
-                past_tab_active: true,
+                past_tab_active: false,
+                settings_tab_open: true,
+                settings_tab_active: true,
             },
             workspace: Some(PathBuf::from("/tmp/ws")),
             tabs: vec!["src/main.rs".to_string()],
@@ -1179,6 +1215,87 @@ mod tests {
         assert!(!state.layout.past_tab_open);
         assert!(!state.layout.past_tab_active);
         assert_eq!(state.layout.sidebar_view, "debug");
+    }
+
+    #[test]
+    fn loads_state_without_the_settings_tab() {
+        // Phase 26 より前の state.json（設定のタブの項目がない）も読め、設定のタブは閉じている。過去問のタブはそのまま
+        let dir = TempDir::new("old-state-settings");
+        ensure_dir(&dir.0).unwrap();
+        let mut value = serde_json::to_value(sample_state()).unwrap();
+        let layout = value["layout"].as_object_mut().unwrap();
+        assert_eq!(layout["settingsTabOpen"], true);
+        assert_eq!(layout["settingsTabActive"], true);
+        layout.remove("settingsTabOpen");
+        layout.remove("settingsTabActive");
+        fs::write(dir.0.join(STATE_FILE), value.to_string()).unwrap();
+        let Ok(Loaded::Ok(state)) = load_state(&dir.0) else {
+            panic!("読めない");
+        };
+        assert!(!state.layout.settings_tab_open);
+        assert!(!state.layout.settings_tab_active);
+        assert!(state.layout.past_tab_open);
+    }
+
+    #[test]
+    fn reads_the_settings_ui() {
+        // 書いていなければ設定1（dialog）
+        let (appearance, problems) = parse_appearance(&serde_json::json!({ "editor": {} }));
+        assert_eq!(appearance.settings_ui, SettingsUi::Dialog);
+        assert!(problems.is_empty());
+        let (appearance, problems) =
+            parse_appearance(&serde_json::json!({ "editor": { "settingsUi": "editor" } }));
+        assert_eq!(appearance.settings_ui, SettingsUi::Editor);
+        assert!(problems.is_empty(), "{problems:?}");
+        let (appearance, problems) =
+            parse_appearance(&serde_json::json!({ "editor": { "settingsUi": "dialog" } }));
+        assert_eq!(appearance.settings_ui, SettingsUi::Dialog);
+        assert!(problems.is_empty(), "{problems:?}");
+        // 知らない値・文字でない値は dialog にして知らせる
+        for bad in [serde_json::json!("vscode"), serde_json::json!(1)] {
+            let (appearance, problems) =
+                parse_appearance(&serde_json::json!({ "editor": { "settingsUi": bad } }));
+            assert_eq!(appearance.settings_ui, SettingsUi::Dialog);
+            assert_eq!(problems.len(), 1, "{problems:?}");
+            assert!(problems[0].starts_with("editor.settingsUi"));
+        }
+        // 画面からの値（JSON の名前）
+        assert_eq!(
+            serde_json::to_value(SettingsUi::Editor).unwrap(),
+            serde_json::json!("editor")
+        );
+    }
+
+    #[test]
+    fn writes_the_settings_ui_but_not_in_the_first_settings() {
+        // 初めて作る settings.json には書かない（書かなければ dialog。Phase 26 の決めたこと 11）
+        let dir = TempDir::new("settings-ui");
+        write_default_settings(&dir.0).unwrap();
+        let value: Value =
+            serde_json::from_slice(&fs::read(dir.0.join(SETTINGS_FILE)).unwrap()).unwrap();
+        assert!(value["editor"].get("settingsUi").is_none());
+        // 設定の画面の保存では editor の中に書き、読み直すと同じ値
+        let appearance = Appearance {
+            settings_ui: SettingsUi::Editor,
+            ..Appearance::default()
+        };
+        write_settings(
+            &dir.0,
+            &default_key_bindings(),
+            &appearance,
+            &SubmitSettings::default(),
+            &NotifySettings::default(),
+            &ProblemSettings::default(),
+            Interpreter::Cpython,
+        )
+        .unwrap();
+        let value: Value =
+            serde_json::from_slice(&fs::read(dir.0.join(SETTINGS_FILE)).unwrap()).unwrap();
+        assert_eq!(value["editor"]["settingsUi"], "editor");
+        let Ok(Loaded::Ok(loaded)) = load_settings(&dir.0) else {
+            panic!("読めるはず");
+        };
+        assert_eq!(loaded.appearance.settings_ui, SettingsUi::Editor);
     }
 
     #[test]

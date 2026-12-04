@@ -7,8 +7,17 @@ type Props = {
   activePath: string | null;
   onSelect: (path: string) => void;
   onClose: (path: string) => void;
-  // 中央の「過去問」のタブ（Phase 24。元の版の D-236）。開いていなければ null。ファイルのタブの左に 1 つだけ出す
-  past?: { active: boolean; onSelect: () => void; onClose: () => void } | null;
+  // 中央のファイルでないタブ（「過去問」Phase 24・「設定」Phase 26。元の版の D-236・D-246）。ファイルのタブの左に、渡した順に出す
+  specials?: SpecialTab[];
+};
+
+export type SpecialTab = {
+  id: string;
+  label: string;
+  title: string;
+  active: boolean;
+  onSelect: () => void;
+  onClose: () => void;
 };
 
 function baseName(path: string) {
@@ -66,34 +75,35 @@ function scrollSideways(event: WheelEvent<HTMLDivElement>) {
 }
 
 // エディタのタブの列（作業 4b、原典 §4.5「複数ファイルのタブ」）
-function TabBar({ tabs, activePath, onSelect, onClose, past = null }: Props) {
-  if (tabs.length === 0 && !past) {
+function TabBar({ tabs, activePath, onSelect, onClose, specials = [] }: Props) {
+  if (tabs.length === 0 && specials.length === 0) {
     return null;
   }
   return (
     <div className="tab-bar" role="tablist" onWheel={scrollSideways}>
-      {past && (
+      {specials.map((special) => (
         <div
-          className={`tab tab-past ${past.active ? "active" : ""}`}
+          key={special.id}
+          className={`tab tab-special tab-${special.id} ${special.active ? "active" : ""}`}
           role="tab"
-          aria-selected={past.active}
-          title="過去問の一覧"
-          onClick={past.onSelect}
+          aria-selected={special.active}
+          title={special.title}
+          onClick={special.onSelect}
         >
-          <span className="tab-name">過去問</span>
+          <span className="tab-name">{special.label}</span>
           <button
             type="button"
             className="tab-close"
-            aria-label="過去問 を閉じる"
+            aria-label={`${special.label} を閉じる`}
             onClick={(event) => {
               event.stopPropagation();
-              past.onClose();
+              special.onClose();
             }}
           >
             ×
           </button>
         </div>
-      )}
+      ))}
       {tabs.map((tab) => {
         const { name, folder } = label(tab, tabs);
         const active = tab.path === activePath;

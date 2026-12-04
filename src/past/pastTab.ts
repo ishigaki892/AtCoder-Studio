@@ -1,39 +1,10 @@
-// 中央の「過去問」のタブ（Phase 24。元の版の D-236・D-242。docs/windows-features-plan.md 7 章）。
-// ファイルのタブ（editor/useTabs.ts）とは別に、App.tsx が「開いているか・手前か」だけを持つ。
-// タブの切り替えと、表のますの出し方を tests/pastTab.test.ts で確かめるために、ここに置く
+// 中央の「過去問」のタブ（Phase 24。元の版の D-236・D-242。docs/windows-features-plan.md 7 章）の、表のますの出し方。
+// tests/pastTab.test.ts で確かめるために、ここに置く。
+// タブの開く・閉じる・手前かは、Phase 26 で設定のタブと一緒に editor/centerTabs.ts へ移した
 import type { PastCell, PastView } from "../ipc/atcoderProblems";
 // node のテスト（tests/pastTab.test.ts）からも読めるように、拡張子を付ける（tsconfig の allowImportingTsExtensions）
 import { difficultyLabel, EXPERIMENTAL_TIP } from "./difficulty.ts";
 import { userSourceLabel } from "./pastUser.ts";
-
-export type PastTabState = { open: boolean; active: boolean };
-
-export const PAST_TAB_CLOSED: PastTabState = { open: false, active: false };
-
-// 「過去問の一覧」を押した：開いて手前にする
-export function openPastTab(): PastTabState {
-  return { open: true, active: true };
-}
-
-// ファイルのタブを選んだ・ファイルを開いた：過去問のタブは開いたまま、後ろにする
-export function backToFiles(state: PastTabState): PastTabState {
-  return state.active ? { ...state, active: false } : state;
-}
-
-// state.json から戻す。手前なのに開いていない形は、閉じているとみなす
-export function restorePastTab(open: boolean | undefined, active: boolean | undefined): PastTabState {
-  return open === true ? { open: true, active: active === true } : PAST_TAB_CLOSED;
-}
-
-// Ctrl+W（⌘W）で閉じるもの：過去問のタブが手前ならそれ、そうでなければ手前のファイルのタブ（なければ何もしない）
-export function closeTarget(state: PastTabState, activePath: string | null): "past" | string | null {
-  return state.active ? "past" : activePath;
-}
-
-// Ctrl+S（⌘S）：過去問のタブが手前のときは何もしない
-export function saveIgnored(state: PastTabState): boolean {
-  return state.active;
-}
 
 // 表の種類（Phase 24 は ABC・ARC・AGC。AWC・JOI などは、元の版と同じく後のフェーズで足す）
 export const PAST_CATEGORIES = [

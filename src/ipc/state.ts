@@ -16,6 +16,9 @@ export type Layout = {
   // 中央の「過去問」のタブ（Phase 24）。開いているか・手前か（前の state.json にはないので、Rust 側が false にする）
   pastTabOpen: boolean;
   pastTabActive: boolean;
+  // 中央の「設定」のタブ（Phase 26）。開いているか・手前か（前の state.json にはないので、Rust 側が false にする）
+  settingsTabOpen: boolean;
+  settingsTabActive: boolean;
 };
 
 export type LoadedKeyBinding = {
@@ -37,7 +40,12 @@ export type Appearance = {
   breadcrumbs: boolean;
   editorFontSize: number;
   problemFontSize: number;
+  // 設定の画面の形（Phase 26。元の版の D-246。settings.json の editor.settingsUi）。
+  // dialog は窓に重ねる「設定1」、editor は中央のタブの「設定2」（VS Code 風）
+  settingsUi: SettingsUi;
 };
+
+export type SettingsUi = "dialog" | "editor";
 
 // settings.json の提出の設定（Phase 9 作業 2。D-162）。提出のときは、Rust 側が settings.json から読み直す
 export type SubmitSettings = {
@@ -158,7 +166,8 @@ export function reloadSettings(): Promise<SettingsView | null> {
 }
 
 // 設定の画面の保存（作業 6b。D-159）。確認のダイアログを省く設定に変えるときは、Rust 側が OS のダイアログで確かめる（D-162）。
-// 通知のどちらかをオフからオンにしたときは、Rust 側がテストの通知を 1 回出す（Phase 22）
+// 通知のどちらかをオフからオンにしたときは、Rust 側がテストの通知を 1 回出す（Phase 22）。
+// atcoderProblems を省くと、settings.json の AtCoder の ID はそのまま（Phase 26 の設定2で、形の違う ID の打ちかけを送らないため。足す条件 b）
 export function saveSettings(
   keyBindings: LoadedKeyBinding[],
   appearance: Appearance,
@@ -166,7 +175,7 @@ export function saveSettings(
   notify: NotifySettings,
   problem: ProblemSettings,
   interpreter: Interpreter,
-  atcoderProblems: PastSettings,
+  atcoderProblems?: PastSettings,
 ): Promise<SaveSettingsOutcome> {
   return invoke<SaveSettingsOutcome>("save_settings", {
     keyBindings,
@@ -175,7 +184,7 @@ export function saveSettings(
     notify,
     problem,
     interpreter,
-    atcoderProblems,
+    ...(atcoderProblems === undefined ? {} : { atcoderProblems }),
   });
 }
 
