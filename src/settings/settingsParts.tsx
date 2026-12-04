@@ -9,6 +9,7 @@ import {
   type Interpreter,
   type LoadedKeyBinding,
   type PythonSettings,
+  type SettingsUi,
 } from "../ipc/state";
 import { snippetsFile, type LoadedSnippets } from "../ipc/snippets";
 import type { Language } from "../ipc/workspace";
@@ -32,6 +33,12 @@ export type SnippetsViews = Record<Language, { loaded: LoadedSnippets | null; er
 export type Keys = Omit<KeyBinding, "command">;
 // コマンドごとの割り当て。null は「なし」
 export type Assigned = Record<Command, Keys | null>;
+
+// 「表示」の「設定の画面」の選び肢（Phase 26。元の版の D-246。settings.json の値は dialog・editor のまま）
+export const SETTINGS_UI_CHOICES: { value: SettingsUi; label: string }[] = [
+  { value: "dialog", label: "設定1（窓に重ねる）" },
+  { value: "editor", label: "設定2（中央のタブ。VS Code 風）" },
+];
 
 export const MIN_FONT_SIZE = 8;
 export const MAX_FONT_SIZE = 32;

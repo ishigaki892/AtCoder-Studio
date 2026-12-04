@@ -38,16 +38,20 @@ import {
   type SubmitSettings,
 } from "./ipc/state";
 import SettingsDialog from "./settings/SettingsDialog";
+import SettingsEditor from "./settings/SettingsEditor";
+import { settingsOpenTarget, type SettingsChangeSource, type SettingsDraft } from "./settings/settingsSave";
 import PastProblems from "./past/PastProblems";
 import {
   backToFiles,
-  closeTarget,
-  openPastTab,
-  PAST_TAB_CLOSED,
-  restorePastTab,
+  CENTER_TABS_CLOSED,
+  closeCenterTab,
+  openCenterTab,
+  openCenterTabs,
+  restoreCenterTabs,
   saveIgnored,
-  type PastTabState,
-} from "./past/pastTab";
+  toLayout,
+  type CenterTabs,
+} from "./editor/centerTabs";
 import PaneBoundary from "./layout/PaneBoundary";
 import type { Command } from "./keybindings";
 import { applyAppearance } from "./appearance";
@@ -328,8 +332,11 @@ function App() {
     visible: true,
   });
   const [sidebarView, setSidebarView] = useState<SidebarView>("files");
-  // 中央の「過去問」のタブ（Phase 24。元の版の D-236）。ファイルのタブ（useTabs）とは別に、開いているか・手前かだけを持つ
-  const [pastTab, setPastTab] = useState<PastTabState>(PAST_TAB_CLOSED);
+  // 中央のファイルでないタブ：「過去問」（Phase 24。元の版の D-236）と「設定」（Phase 26。D-246。設定2）。
+  // ファイルのタブ（useTabs）とは別に、開いているか・どれが手前かだけを持つ（editor/centerTabs.ts）
+  const [centerTabs, setCenterTabs] = useState<CenterTabs>(CENTER_TABS_CLOSED);
+  // 設定2の待っている保存を済ませる（SettingsEditor が入れる。Phase 26 の足す条件 c）
+  const settingsFlushRef = useRef<(() => Promise<void>) | null>(null);
   // 言語ごとの、今読めているスニペットと、ファイルを読めなかったときの理由（設定の画面の「スニペット」に出す。D-187・D-213）
   const [snippetsView, setSnippetsView] = useState<SnippetsViews>({
     rust: { loaded: null, error: null },
@@ -364,8 +371,8 @@ function App() {
   // フォルダを開いていて、信頼していない（フォルダを開く前は、信頼の問題ではない）
   const untrusted = workspaceName !== null && !trusted;
   const [error, setError] = useState<string | null>(null);
-  // 今使っている見た目（settings.json。D-159）と、設定の画面（作業 6b）。settingsSeq は、
-  // 窓に戻って settings.json を読み直したときに進め、開いている設定の画面に読み直させる
+  // 今使っている見た目（settings.json。D-159）と、設定の画面（作業 6b）。settingsReset は、
+  // 窓に戻って settings.json を読み直したとき・設定1か設定2が保存したときに進め、開いている設定の画面に読み直させる
   const [appearance, setAppearance] = useState<Appearance | null>(null);
   // 提出の設定（D-162）。画面は「提出の前のサンプルテスト」を動かすかと、設定の画面に使う。送るかは Rust 側が決める
   const [submitSettings, setSubmitSettings] = useState<SubmitSettings>({
@@ -381,7 +388,15 @@ function App() {
   // Python の設定（Phase 19 作業 3。D-221）。設定の画面に使う。動かすときは Rust 側が読み直す
   const [pythonSettings, setPythonSettings] = useState<PythonSettings>(DEFAULT_PYTHON_SETTINGS);
   const [settingsOpen, setSettingsOpen] = useState(false);
-  const [settingsSeq, setSettingsSeq] = useState(0);
+  // settings.json を読み直した・設定1か設定2が保存したら進め、開いているもう一方の画面に読み直させる（Phase 26 の足す条件 d）
+  const [settingsReset, setSettingsReset] = useState<{ seq: number; source: SettingsChangeSource }>({
+    seq: 0,
+    source: "outside",
+  });
+  const bumpSettingsReset = (source: SettingsChangeSource) =>
+    setSettingsReset((current) => ({ seq: current.seq + 1, source }));
+  const appearanceRef = useRef<Appearance | null>(null);
+  appearanceRef.current = appearance;
   const settingsOpenRef = useRef(false);
   settingsOpenRef.current = settingsOpen;
   // ファイルの作成・名前の変更・削除の後に、一覧を読み直すきっかけ（作業 4c）
@@ -1071,7 +1086,7 @@ function App() {
           const l = startup.layout;
           setSidebar({ width: l.sidebarWidth, visible: l.sidebarVisible });
           setSidebarView(sidebarViewOf(l.sidebarView));
-          setPastTab(restorePastTab(l.pastTabOpen, l.pastTabActive));
+          setCenterTabs(restoreCenterTabs(l));
           setRightColumn({ width: l.rightWidth, visible: l.rightVisible });
           setBottomPanel({ ratio: l.bottomRatio, visible: l.bottomVisible });
           setBottomRightPanel({ ratio: l.bottomRightRatio, visible: l.bottomRightVisible });
@@ -1104,7 +1119,7 @@ function App() {
 
   async function handleOpenFile(path: string) {
     setError(null);
-    setPastTab(backToFiles);
+    setCenterTabs(backToFiles);
     await tabs.open(path);
   }
 
@@ -1231,8 +1246,8 @@ function App() {
     if (command === "toggleSidebar") {
       toggleSidebar();
     } else if (command === "save") {
-      // 過去問のタブが手前のときは何もしない（Phase 24）
-      if (saveIgnored(pastTab)) {
+      // 過去問・設定のタブが手前のときは何もしない（Phase 24・26）
+      if (saveIgnored(centerTabs)) {
         return;
       }
       // ⌘S：整形してから、すぐ保存する（D-135）。整形できなければ、整形せずに保存する
@@ -1241,13 +1256,12 @@ function App() {
         await tabs.saveActive();
       })();
     } else if (command === "closeTab") {
-      // 手前のタブを閉じる（過去問のタブが手前ならそれ。Phase 24）。開いているタブがなければ何もしない
-      const target = closeTarget(pastTab, tabs.activePath);
-      if (target === "past") {
-        setPastTab(PAST_TAB_CLOSED);
-      } else if (target) {
+      // 手前のタブを閉じる（過去問・設定のタブが手前ならそれ。Phase 24・26）。開いているタブがなければ何もしない
+      if (centerTabs.active !== null) {
+        void closeSpecialTab(centerTabs.active);
+      } else if (tabs.activePath) {
         setError(null);
-        void tabs.close(target);
+        void tabs.close(tabs.activePath);
       }
     } else if (command === "openFolder") {
       void handleOpenWorkspace();
@@ -1307,10 +1321,47 @@ function App() {
     }
   }
 
-  // 設定の画面を開く（作業 6b）。開く前に settings.json を読み直し、外での変更を画面に入れる
+  // 設定の画面を開く（作業 6b）。開く前に settings.json を読み直し、外での変更を画面に入れる。
+  // editor.settingsUi が editor なら中央の「設定」のタブ（設定2）、dialog なら窓に重ねる設定1（Phase 26。AC26-01）
   async function openSettings() {
-    await reloadSettingsOnFocus();
+    const reloaded = await reloadSettingsOnFocus();
+    const ui = reloaded?.appearance.settingsUi ?? appearanceRef.current?.settingsUi ?? "dialog";
+    if (settingsOpenTarget(ui) === "tab") {
+      setCenterTabs((current) => openCenterTab(current, "settings"));
+    } else {
+      await openSettingsDialog();
+    }
+  }
+
+  // 設定1を開く。設定2の待っている保存を先に済ませる（足す条件 c）
+  async function openSettingsDialog() {
+    await settingsFlushRef.current?.();
     setSettingsOpen(true);
+  }
+
+  // ファイルでないタブを閉じる。設定のタブは、待っている保存を先に済ませる（足す条件 c）
+  async function closeSpecialTab(id: "past" | "settings") {
+    if (id === "settings") {
+      await settingsFlushRef.current?.();
+    }
+    setCenterTabs((current) => closeCenterTab(current, id));
+  }
+
+  // 設定2の「設定1で開く」：settingsUi = dialog は設定2が書いた。設定のタブを閉じて設定1を開く（決めたこと 3）
+  function switchToSettingsDialog() {
+    setCenterTabs((current) => closeCenterTab(current, "settings"));
+    setSettingsOpen(true);
+  }
+
+  // 設定2が書けた：値を覚え、開いている設定1に読み直させる（足す条件 d）
+  function settingsEditorSaved(applied: SettingsDraft) {
+    setAppearance(applied.appearance);
+    setSubmitSettings(applied.submit);
+    setNotifySettings(applied.notify);
+    setPastSettings(applied.past);
+    setProblemSettings(applied.problem);
+    setPythonSettings((current) => ({ ...current, interpreter: applied.interpreter }));
+    bumpSettingsReset("editor");
   }
 
   // settings.json を既定のテキストエディタで開く（設定の画面の「JSON で開く」）
@@ -1447,8 +1498,8 @@ function App() {
     return parts.join("。");
   }
 
-  // 読めないときは、今の設定のまま知らせる（退避はしない。D-159）
-  async function reloadSettingsOnFocus() {
+  // 読めないときは、今の設定のまま知らせる（退避はしない。D-159）。読み直したら、その設定を返す（変わっていなければ null）
+  async function reloadSettingsOnFocus(): Promise<SettingsView | null> {
     try {
       const settings = await reloadSettings();
       if (settings) {
@@ -1459,10 +1510,12 @@ function App() {
         setPastSettings(settings.atcoderProblems);
         setProblemSettings(settings.problem);
         setPythonSettings(settings.python);
-        setSettingsSeq((seq) => seq + 1);
+        bumpSettingsReset("outside");
       }
+      return settings;
     } catch (e) {
       setError(String(e));
+      return null;
     }
   }
   const focusHandlersRef = useRef({ blur: tabs.saveAll, focus: refreshOnFocus });
@@ -1491,11 +1544,8 @@ function App() {
         bottomRightRatio: bottomRightPanel.ratio,
         bottomRightVisible: bottomRightPanel.visible,
         sidebarView,
-        pastTabOpen: pastTab.open,
-        pastTabActive: pastTab.active,
-        // 設定のタブ（Phase 26）は、T4 で画面とつなぐまで閉じたまま
-        settingsTabOpen: false,
-        settingsTabActive: false,
+        // 過去問・設定のタブ（Phase 24・26）
+        ...toLayout(centerTabs),
       },
       // 読み取り専用のタブ（作業領域の外のソース）は、再起動では戻さない
       tabs.tabs.filter((tab) => !tab.readOnly).map((tab) => tab.path),
@@ -1517,31 +1567,31 @@ function App() {
     }, 500);
     return () => clearTimeout(timer);
     // persistState は上の値だけを使う
-  }, [restored, sidebar, sidebarView, pastTab, rightColumn, bottomPanel, bottomRightPanel, tabPaths, tabs.activePath, workspaceName]);
+  }, [restored, sidebar, sidebarView, centerTabs, rightColumn, bottomPanel, bottomRightPanel, tabPaths, tabs.activePath, workspaceName]);
 
-  // 過去問のタブ（Phase 24）：ファイルのタブが替わった（ファイルを開いた・閉じた）・エラーの場所へ移るときは、ファイルのタブを手前にする。
-  // 起動したときに戻したタブ（restored と同じ描画で替わる）では替えない
+  // 過去問・設定のタブ（Phase 24・26）：ファイルのタブが替わった（ファイルを開いた・閉じた）・エラーの場所へ移るときは、
+  // ファイルのタブを手前にする。起動したときに戻したタブ（restored と同じ描画で替わる）では替えない
   const lastActivePathRef = useRef<string | null | undefined>(undefined);
   useEffect(() => {
     if (!restored) {
       return;
     }
     if (lastActivePathRef.current !== undefined && lastActivePathRef.current !== tabs.activePath) {
-      setPastTab(backToFiles);
+      setCenterTabs(backToFiles);
     }
     lastActivePathRef.current = tabs.activePath;
   }, [restored, tabs.activePath]);
   useEffect(() => {
     if (reveal) {
-      setPastTab(backToFiles);
+      setCenterTabs(backToFiles);
     }
   }, [reveal]);
   // 隠していたエディタを出したら、大きさを測り直す
   useEffect(() => {
-    if (!pastTab.active) {
+    if (centerTabs.active === null) {
       remeasureEditor();
     }
-  }, [pastTab.active]);
+  }, [centerTabs.active]);
 
   // ウィンドウを閉じる・アプリを終える前に、未保存のタブと state.json を保存する（D-084）。
   // Rust 側が閉じるのを止めて "close-requested" を送ってくる。保存できたら閉じる。保存できないタブがあれば、
@@ -1549,6 +1599,12 @@ function App() {
   // （レイアウトが次に戻らないだけで、データは失われない。Phase 10 作業 1。D-164）
   const beforeCloseRef = useRef(async () => {});
   beforeCloseRef.current = async () => {
+    // 設定2の待っている保存を先に済ませる（Phase 26 の足す条件 c。画面で確かめられなければ未確認として記録する）
+    try {
+      await settingsFlushRef.current?.();
+    } catch (e) {
+      setError(String(e));
+    }
     const failed = await tabs.saveAllReporting();
     try {
       await persistState();
@@ -1742,7 +1798,7 @@ function App() {
               loggedIn={session?.loggedIn ?? false}
               submissions={submissions}
               onSelectTask={(id) => void openContestTask(id)}
-              onOpenPast={() => setPastTab(openPastTab())}
+              onOpenPast={() => setCenterTabs((current) => openCenterTab(current, "past"))}
               onLogin={() => void handleLogin()}
             />
           </PaneBoundary>
@@ -1825,40 +1881,67 @@ function App() {
           <PaneBoundary name="エディタ">
           <TabBar
             tabs={tabs.tabs}
-            activePath={pastTab.active ? null : tabs.activePath}
+            activePath={centerTabs.active !== null ? null : tabs.activePath}
             onSelect={(path) => {
-              setPastTab(backToFiles);
+              setCenterTabs(backToFiles);
               tabs.setActivePath(path);
             }}
-            past={
-              pastTab.open
-                ? {
-                    active: pastTab.active,
-                    onSelect: () => setPastTab(openPastTab()),
-                    onClose: () => setPastTab(PAST_TAB_CLOSED),
-                  }
-                : null
-            }
+            specials={openCenterTabs(centerTabs).map((id) => ({
+              id,
+              label: id === "past" ? "過去問" : "設定",
+              title: id === "past" ? "過去問の一覧" : "設定（設定2）",
+              active: centerTabs.active === id,
+              onSelect: () => setCenterTabs((current) => openCenterTab(current, id)),
+              onClose: () => void closeSpecialTab(id),
+            }))}
             onClose={(path) => {
               setError(null);
               void tabs.close(path);
             }}
           />
-          {activeTab?.readOnly && !pastTab.active && (
+          {activeTab?.readOnly && centerTabs.active === null && (
             <div className="readonly-banner" title={activeTab.readOnly.location}>
               読み取り専用：{activeTab.readOnly.location}
             </div>
           )}
-          {!pastTab.active && <Breadcrumbs tab={activeTab} onOpenFile={(path) => void handleOpenFile(path)} />}
-          {pastTab.open && (
-            <div className="past-pane" hidden={!pastTab.active}>
+          {centerTabs.active === null && (
+            <Breadcrumbs tab={activeTab} onOpenFile={(path) => void handleOpenFile(path)} />
+          )}
+          {centerTabs.past && (
+            <div className="past-pane" hidden={centerTabs.active !== "past"}>
               <PaneBoundary name="過去問">
                 <PastProblems onSelectProblem={showProblem} />
               </PaneBoundary>
             </div>
           )}
+          {centerTabs.settings && appearance && (
+            <div className="settings-pane" hidden={centerTabs.active !== "settings"}>
+              <PaneBoundary name="設定">
+                <SettingsEditor
+                  active={centerTabs.active === "settings"}
+                  appearance={appearance}
+                  submit={submitSettings}
+                  notify={notifySettings}
+                  past={pastSettings}
+                  problem={problemSettings}
+                  python={pythonSettings}
+                  reset={settingsReset}
+                  onSaved={settingsEditorSaved}
+                  onReload={async () => {
+                    await reloadSettingsOnFocus();
+                  }}
+                  onOpenJson={openSettingsJson}
+                  onOpenDialog={switchToSettingsDialog}
+                  snippets={snippetsView}
+                  onOpenSnippets={(language) => openSnippetsFile(language)}
+                  onImportSnippets={importSnippets}
+                  flushRef={settingsFlushRef}
+                />
+              </PaneBoundary>
+            </div>
+          )}
           <Editor
-            hidden={pastTab.active}
+            hidden={centerTabs.active !== null}
             activeKey={activeTab?.path ?? null}
             stateOf={tabs.stateOf}
             lspEnabled={!untrusted}
@@ -1980,8 +2063,9 @@ function App() {
           past={pastSettings}
           problem={problemSettings}
           python={pythonSettings}
-          resetSeq={settingsSeq}
+          reset={settingsReset}
           onClose={() => setSettingsOpen(false)}
+          onOpenEditor={() => setCenterTabs((current) => openCenterTab(current, "settings"))}
           onSaved={(saved, submit, notify, problem, interpreter, past) => {
             setAppearance(saved);
             setSubmitSettings(submit);
@@ -1989,8 +2073,12 @@ function App() {
             setPastSettings(past);
             setProblemSettings(problem);
             setPythonSettings((current) => ({ ...current, interpreter }));
+            // 開いている設定2に読み直させる（Phase 26 の足す条件 d）
+            bumpSettingsReset("dialog");
           }}
-          onReload={reloadSettingsOnFocus}
+          onReload={async () => {
+            await reloadSettingsOnFocus();
+          }}
           onOpenJson={openSettingsJson}
           snippets={snippetsView}
           onOpenSnippets={(language) => openSnippetsFile(language)}

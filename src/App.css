@@ -2728,8 +2728,8 @@ body.hide-breadcrumbs .breadcrumbs {
   color: var(--lens-error);
 }
 
-/* 中央の「過去問」のタブ（Phase 24。元の版の D-236・D-242） */
-.tab-past .tab-name {
+/* 中央のファイルでないタブ（「過去問」Phase 24・「設定」Phase 26。元の版の D-236・D-242・D-246）。名前は太字 */
+.tab-special .tab-name {
   font-weight: bold;
 }
 
@@ -2843,4 +2843,192 @@ body.hide-breadcrumbs .breadcrumbs {
 
 .past-tried {
   background: rgba(240, 173, 78, 0.3);
+}
+
+/* 設定1の右上のリンク（「JSON で開く」「設定2で開く」。Phase 26） */
+.settings-head-links {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  gap: 4px 0;
+}
+
+/* 設定2：中央の「設定」のタブの VS Code 風の画面（Phase 26。元の版の D-246）。上に検索、左に分類の木、右に項目 */
+.settings-pane {
+  display: flex;
+  flex: 1 1 0;
+  min-height: 0;
+}
+
+.settings-pane[hidden] {
+  display: none;
+}
+
+.settings-editor {
+  display: flex;
+  flex: 1 1 0;
+  flex-direction: column;
+  min-width: 0;
+  min-height: 0;
+  container-type: inline-size;
+}
+
+.se-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  padding: 8px 12px;
+  border-bottom: 1px solid var(--border);
+}
+
+.se-search {
+  flex: 1 1 200px;
+  min-width: 120px;
+  height: 26px;
+  padding: 0 8px;
+  border: 1px solid var(--border);
+  border-radius: 4px;
+  background: var(--bg-base);
+  color: var(--fg-default);
+  font: inherit;
+}
+
+.se-search:focus {
+  border-color: var(--accent-focus);
+  outline: none;
+}
+
+.se-notice {
+  padding: 4px 12px;
+  border-bottom: 1px solid var(--border);
+  color: var(--fg-secondary);
+  overflow-wrap: anywhere;
+}
+
+.se-body {
+  display: flex;
+  flex: 1 1 0;
+  min-height: 0;
+}
+
+/* 左の分類の木。狭くても名前が読めるように、最小の幅を持たせる */
+.se-tree {
+  display: flex;
+  flex: 0 0 clamp(96px, 20%, 180px);
+  flex-direction: column;
+  padding: 8px 0;
+  border-right: 1px solid var(--border);
+  overflow-y: auto;
+}
+
+.se-tree-item {
+  padding: 4px 12px;
+  border: none;
+  border-left: 2px solid transparent;
+  background: none;
+  color: var(--fg-secondary);
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+
+.se-tree-item:hover {
+  color: var(--fg-default);
+}
+
+.se-tree-item.selected {
+  border-left-color: var(--accent-focus);
+  background: var(--bg-list-selected);
+  color: var(--fg-strong);
+}
+
+/* 右の一覧。見出しの位置（offsetTop）をこの中で測るので、position を付ける */
+.se-list {
+  position: relative;
+  flex: 1 1 0;
+  min-width: 0;
+  padding: 0 16px 24px;
+  overflow: auto;
+}
+
+.se-section {
+  padding-top: 12px;
+}
+
+.se-section-title {
+  margin: 0 0 8px;
+  padding-bottom: 4px;
+  border-bottom: 1px solid var(--border);
+  color: var(--fg-strong);
+  font-size: calc(var(--font-size-ui) + 4px);
+}
+
+.se-item {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding: 8px 0 12px;
+}
+
+.se-item-label {
+  color: var(--fg-strong);
+  font-weight: bold;
+}
+
+.se-item-desc {
+  color: var(--fg-secondary);
+  line-height: 1.6;
+  overflow-wrap: anywhere;
+}
+
+.se-item-json {
+  margin-left: 8px;
+  color: var(--fg-muted);
+  font-family: var(--font-code);
+}
+
+.se-item-control {
+  min-width: 0;
+}
+
+.se-checks {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+/* 狭いとき（設定のタブの幅が 520px より狭い）：分類の木を上に横に並べ、一覧は下に全幅で出す（AC26-09） */
+@container (max-width: 520px) {
+  .se-body {
+    flex-direction: column;
+  }
+
+  .se-tree {
+    flex: 0 0 auto;
+    flex-direction: row;
+    padding: 4px 8px;
+    border-right: none;
+    border-bottom: 1px solid var(--border);
+    overflow-x: auto;
+    overflow-y: hidden;
+  }
+
+  .se-tree-item {
+    flex: 0 0 auto;
+    border-left: none;
+    border-bottom: 2px solid transparent;
+  }
+
+  .se-tree-item.selected {
+    border-bottom-color: var(--accent-focus);
+  }
+
+  .se-list .settings-size .settings-name {
+    min-width: 0;
+  }
+
+  .se-list .settings-color input[type="range"] {
+    width: 72px;
+  }
 }

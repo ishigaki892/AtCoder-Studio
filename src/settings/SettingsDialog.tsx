@@ -19,6 +19,7 @@ import {
   type PastSettings,
   type ProblemSettings,
   type PythonSettings,
+  type SettingsUi,
   type SubmitSettings,
 } from "../ipc/state";
 import type { Language } from "../ipc/workspace";
@@ -37,6 +38,7 @@ import {
   MIN_FONT_SIZE,
   PythonSection,
   refusal,
+  SETTINGS_UI_CHOICES,
   SizeField,
   SnippetsSection,
   TemplatesSection,
@@ -46,6 +48,8 @@ import {
   type Keys,
   type SnippetsViews,
 } from "./settingsParts";
+
+import { reloadNotice, type SettingsChangeSource } from "./settingsSave";
 
 export type { SnippetsViews } from "./settingsParts";
 
@@ -62,9 +66,11 @@ type Props = {
   problem: ProblemSettings;
   // 今の Python の設定（D-221）。画面で変えるのは処理系だけ
   python: PythonSettings;
-  // App が settings.json を読み直したら進む。進んだら、中身を読み直す
-  resetSeq: number;
+  // App が settings.json を読み直した・設定2が保存したら進む。進んだら、中身を読み直す（自分の保存では読み直さない。Phase 26 の足す条件 d）
+  reset: { seq: number; source: SettingsChangeSource };
   onClose: () => void;
+  // 「設定2で開く」（Phase 26）：今の変更と settingsUi = editor を保存して閉じたあと、App が設定のタブを開く
+  onOpenEditor: () => void;
   // 保存できた。App は見た目と提出の設定を覚える
   onSaved: (
     appearance: Appearance,
@@ -91,8 +97,9 @@ function SettingsDialog({
   past,
   problem,
   python,
-  resetSeq,
+  reset,
   onClose,
+  onOpenEditor,
   onSaved,
   onReload,
   onOpenJson,
@@ -111,11 +118,15 @@ function SettingsDialog({
   const [capturing, setCapturing] = useState<Command | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
-  const [firstSeq] = useState(resetSeq);
+  const [firstSeq] = useState(reset.seq);
 
-  // 外で変わって読み直したら、画面の中身も読み直す
+  // 外で変わって読み直した・設定2が保存したら、画面の中身も読み直す
   useEffect(() => {
-    if (resetSeq === firstSeq) {
+    if (reset.seq === firstSeq) {
+      return;
+    }
+    const message = reloadNotice(reset.source, "dialog");
+    if (message === null) {
       return;
     }
     setAssigned(currentAssigned());
@@ -126,8 +137,8 @@ function SettingsDialog({
     setProblemDraft(problem);
     setInterpreterDraft(python.interpreter);
     setCapturing(null);
-    setNotice("settings.json が外で変わったので、読み直しました。必要なら、もう一度変えてください");
-  }, [resetSeq]);
+    setNotice(message);
+  }, [reset.seq]);
 
   // 試し見
   useEffect(() => {
@@ -203,8 +214,10 @@ function SettingsDialog({
     setDraft((current) => ({ ...current, [which]: clamped }));
   }
 
-  async function save() {
+  // 保存する。toEditor なら settingsUi = editor にして保存し、閉じたあと設定2を開く（「設定2で開く」。決めたこと 3）
+  async function save(toEditor = false) {
     const bindings = bindingsOf(assigned);
+    const appearanceToSave: Appearance = toEditor ? { ...draft, settingsUi: "editor" } : draft;
     // 形の違う ID は保存しない（文に値を入れない。Rust 側でも確かめる）
     if (!validAtcoderUser(pastDraft.user)) {
       setSection("past");
@@ -215,7 +228,7 @@ function SettingsDialog({
     try {
       const outcome = await saveSettings(
         bindings,
-        draft,
+        appearanceToSave,
         submitDraft,
         notifyDraft,
         problemDraft,
@@ -231,8 +244,11 @@ function SettingsDialog({
         return;
       }
       setKeyBindings(bindings);
-      onSaved(draft, submitDraft, notifyDraft, problemDraft, interpreterDraft, pastDraft);
+      onSaved(appearanceToSave, submitDraft, notifyDraft, problemDraft, interpreterDraft, pastDraft);
       onClose();
+      if (toEditor) {
+        onOpenEditor();
+      }
     } catch (e) {
       setNotice(String(e));
     } finally {
@@ -258,9 +274,20 @@ function SettingsDialog({
               </button>
             ))}
           </div>
-          <button type="button" className="settings-link" onClick={onOpenJson}>
-            JSON で開く
-          </button>
+          <div className="settings-head-links">
+            <button type="button" className="settings-link" onClick={onOpenJson}>
+              JSON で開く
+            </button>
+            <button
+              type="button"
+              className="settings-link"
+              title="今の変更を保存して、設定を中央の「設定」のタブ（設定2）で開くようにします"
+              disabled={saving || capturing !== null}
+              onClick={() => void save(true)}
+            >
+              設定2で開く
+            </button>
+          </div>
         </div>
         <div className="settings-body">
           {section === "keys" && (
@@ -327,6 +354,7 @@ function SettingsDialog({
               draft={draft}
               onToggle={(which, on) => setDraft((current) => ({ ...current, [which]: on }))}
               onFontSize={setFontSize}
+              onSettingsUi={(ui) => setDraft((current) => ({ ...current, settingsUi: ui }))}
             />
           )}
         </div>
@@ -355,10 +383,12 @@ function ViewSection({
   draft,
   onToggle,
   onFontSize,
+  onSettingsUi,
 }: {
   draft: Appearance;
   onToggle: (which: "indentRainbow" | "errorLens" | "breadcrumbs", on: boolean) => void;
   onFontSize: (which: "editorFontSize" | "problemFontSize", size: number) => void;
+  onSettingsUi: (ui: SettingsUi) => void;
 }) {
   const sizes = [
     ["editorFontSize", "エディタの文字の大きさ"],
@@ -393,6 +423,21 @@ function ViewSection({
       {sizes.map(([which, label]) => (
         <SizeField key={which} label={label} size={draft[which]} onChange={(size) => onFontSize(which, size)} />
       ))}
+      <label className="settings-check">
+        設定の画面
+        <select
+          className="settings-select"
+          value={draft.settingsUi}
+          onChange={(event) => onSettingsUi(event.target.value as SettingsUi)}
+        >
+          {SETTINGS_UI_CHOICES.map(({ value, label }) => (
+            <option key={value} value={value}>
+              {label}
+            </option>
+          ))}
+        </select>
+      </label>
+      <p className="settings-note">保存したあと、次に設定を開くときから効きます。</p>
     </div>
   );
 }

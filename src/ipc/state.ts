@@ -166,7 +166,8 @@ export function reloadSettings(): Promise<SettingsView | null> {
 }
 
 // 設定の画面の保存（作業 6b。D-159）。確認のダイアログを省く設定に変えるときは、Rust 側が OS のダイアログで確かめる（D-162）。
-// 通知のどちらかをオフからオンにしたときは、Rust 側がテストの通知を 1 回出す（Phase 22）
+// 通知のどちらかをオフからオンにしたときは、Rust 側がテストの通知を 1 回出す（Phase 22）。
+// atcoderProblems を省くと、settings.json の AtCoder の ID はそのまま（Phase 26 の設定2で、形の違う ID の打ちかけを送らないため。足す条件 b）
 export function saveSettings(
   keyBindings: LoadedKeyBinding[],
   appearance: Appearance,
@@ -174,7 +175,7 @@ export function saveSettings(
   notify: NotifySettings,
   problem: ProblemSettings,
   interpreter: Interpreter,
-  atcoderProblems: PastSettings,
+  atcoderProblems?: PastSettings,
 ): Promise<SaveSettingsOutcome> {
   return invoke<SaveSettingsOutcome>("save_settings", {
     keyBindings,
@@ -183,7 +184,7 @@ export function saveSettings(
     notify,
     problem,
     interpreter,
-    atcoderProblems,
+    ...(atcoderProblems === undefined ? {} : { atcoderProblems }),
   });
 }
 
