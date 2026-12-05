@@ -5,7 +5,8 @@
 // - 送るかどうかは、Rust 側が出す OS のダイアログで決まる。画面（WebView）からは「提出したい」と頼むだけ。
 //   ダイアログを省けるのは、settings.json の submit.confirmDialog が false で、実行履歴で今のソースのサンプルテストが
 //   すべて AC と確かめたときだけ（Phase 9 作業 2。D-162）。submit.testBeforeSubmit が true なら、通っていなければ送らない
-// - 提出の前の検査（別のファイルのモジュール・ジャッジにないクレート・版の違い・bin と問題の記号）は、注意として出し、止めない
+// - 提出の前の検査（展開できない別のファイルのモジュール・ジャッジにないクレート・版の違い・bin と問題の記号）は、注意として出し、止めない。
+//   展開できる `mod x;` は、提出と「コードをコピー」のときに展開する（Phase 28。D-250。rust_bundle.rs）
 // - 判定は、公式の提出の一覧と同じ状態の JSON を、同じ間隔（最初は 5 秒後、あとはサーバーの Interval、1 秒より短くしない）で読む
 // - 送る処理と、判定を追う処理は分ける（原典 §9.2）。判定を追う間も、ほかの処理や次の提出はできる
 //
@@ -28,6 +29,7 @@ use crate::history;
 use crate::language::Language;
 use crate::python::{self, Interpreter, PythonSettings};
 use crate::run::{Finish, SubmittedRecord};
+use crate::rust_bundle;
 use crate::session::{
     self, Client, Keychain, LargeLimits, NOT_LOGGED_IN, SessionState, SessionView,
 };
@@ -233,31 +235,6 @@ fn crate_warnings(dependencies: &[MetaDependency], lock: Option<&str>) -> Vec<St
     warnings
 }
 
-// `mod x;` のように、別のファイルを読むモジュール（ジャッジには 1 ファイルしか置かれない）。
-// 行ごとに見るだけで、ブロックのコメントの中は区別しない（注意を出すだけなので）
-fn module_files(source: &str) -> Vec<String> {
-    source
-        .lines()
-        .filter_map(|line| {
-            let mut rest = line.split("//").next()?.trim();
-            while rest.starts_with("#[") {
-                rest = rest[rest.find(']')? + 1..].trim_start();
-            }
-            for visibility in ["pub(crate)", "pub(super)", "pub(self)", "pub"] {
-                if let Some(after) = rest.strip_prefix(visibility)
-                    && after.starts_with(char::is_whitespace)
-                {
-                    rest = after.trim_start();
-                    break;
-                }
-            }
-            let name = rest.strip_prefix("mod ")?.trim().strip_suffix(';')?.trim();
-            (!name.is_empty() && name.chars().all(|c| c.is_alphanumeric() || c == '_'))
-                .then(|| name.to_string())
-        })
-        .collect()
-}
-
 // 1 つのパッケージに問題ごとの bin を置く形で、bin の名前の末尾（例：`a`、`abc480-a` の `a`）と問題の記号（例：`_b`）が違う
 fn bin_task_warning(bins: &[String], bin: &str, task: &str) -> Option<String> {
     if bins.len() < 2 {
@@ -299,17 +276,39 @@ pub struct Prepared {
     pub warnings: Vec<String>,
     // Python の処理系（提出の言語の選択肢を決める。Phase 19 作業 4。D-224）。ほかの言語は None
     pub python: Option<Interpreter>,
-    // C++ で展開したヘッダー（Phase 27。D-248）。ほかの言語と、展開しなかったときは空
-    pub expanded: Vec<cpp_bundle::Header>,
+    // 展開したもの（C++ のヘッダー〔Phase 27。D-248〕・Rust のモジュール〔Phase 28。D-250〕）。Python と、展開しなかったときは空
+    pub expanded: Vec<Expanded>,
+}
+
+// 展開した 1 つのファイル（確認のダイアログの表示と、サンプルテストのあとに変わったかに使う）
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Expanded {
+    // 表示の名前（C++ は「segtree.hpp（libraries/cpp）」、Rust は「src/geo.rs」の形。フルパスは入れない）
+    pub label: String,
+    // 更新時刻（UNIX 時間のミリ秒）。読めなければ None
+    pub modified_ms: Option<u64>,
+}
+
+// 確認のダイアログの、展開したものの行の名前
+pub fn expanded_title(language: Language) -> &'static str {
+    match language {
+        Language::Rust => "展開したモジュール",
+        Language::Cpp | Language::Python => "展開したヘッダー",
+    }
 }
 
 impl Prepared {
+    // 確認のダイアログに出す、展開したものの表示の名前
+    pub fn expanded_labels(&self) -> Vec<String> {
+        self.expanded.iter().map(|e| e.label.clone()).collect()
+    }
+
     // サンプルテストのあとに変わったかを見る更新時刻（提出するファイルと、展開したヘッダーのいちばん新しいもの。C-10・D-248）
     // 提出するファイルの更新時刻が分からなければ None のまま（sample_gate は「変わった」とみなす）
     pub fn newest_modified_ms(&self, source_modified_ms: Option<u64>) -> Option<u64> {
         let source = source_modified_ms?;
-        let headers = self.expanded.iter().filter_map(|header| header.modified_ms);
-        Some(headers.fold(source, u64::max))
+        let expanded = self.expanded.iter().filter_map(|file| file.modified_ms);
+        Some(expanded.fold(source, u64::max))
     }
 }
 
@@ -357,30 +356,106 @@ pub fn prepare(
         .map(|c| c.as_os_str().to_string_lossy().into_owned())
         .collect::<Vec<_>>()
         .join("/");
-    let source = read_source(&path, &file)?;
-    let mut warnings = Vec::new();
-    let modules = module_files(&source);
-    if !modules.is_empty() {
-        warnings.push(format!(
-            "別のファイルを読むモジュール（{}）があります。ジャッジには、このファイルだけが置かれます",
-            modules
-                .iter()
-                .map(|name| format!("mod {name};"))
-                .collect::<Vec<_>>()
-                .join("、")
-        ));
-    }
+    // `mod x;` を展開する（Phase 28。D-250）。両方の形がある・リンクで輪になるときは Err（ネットワークの前に止まる）
+    let bundle = bundle_rust(&path, &file, dir)?;
+    // 注意は、展開できないモジュールと、展開したファイルの中の include! などだけ（展開できるものは、ジャッジに 1 ファイルで届く）
+    let mut warnings: Vec<String> = unexpanded_module_warning(&bundle.unexpanded)
+        .into_iter()
+        .chain(include_warning(&bundle.includes))
+        .collect();
     let lock = std::fs::read_to_string(metadata.workspace_root.join("Cargo.lock")).ok();
     warnings.extend(crate_warnings(&package.dependencies, lock.as_deref()));
     warnings.extend(bin_task_warning(&bins, bin, task));
     Ok(Prepared {
         language: Language::Rust,
-        source,
+        source: bundle.source,
         file,
         warnings,
         python: None,
-        expanded: Vec::new(),
+        expanded: bundle
+            .modules
+            .iter()
+            .map(|module| Expanded {
+                label: module.name.clone(),
+                modified_ms: module.modified_ms,
+            })
+            .collect(),
     })
+}
+
+// bin のソース（path。作業領域の中と確かめたもの）を読み、`mod x;` を展開する（Phase 28。D-250）。
+// package はパッケージのフォルダ。展開したあとが 512 KiB を超えるなら Err
+fn bundle_rust(path: &Path, file: &str, package: &Path) -> Result<rust_bundle::Bundle, String> {
+    let source = read_source(path, file)?;
+    let bundle = rust_bundle::bundle(path, &source, package)?;
+    if bundle.source.len() > SOURCE_LIMIT {
+        return Err(format!(
+            "モジュールを展開したあとの「{file}」は {} KiB あり、AtCoder の上限（512 KiB）を超えています",
+            bundle.source.len().div_ceil(1024)
+        ));
+    }
+    Ok(bundle)
+}
+
+// 展開できない `mod x;` の注意（なければ None。AC28-05）。名前は書いたまま、場所はパッケージのフォルダからの相対の名前
+fn unexpanded_module_warning(items: &[rust_bundle::Unexpanded]) -> Option<String> {
+    if items.is_empty() {
+        return None;
+    }
+    let listed = items
+        .iter()
+        .map(|item| {
+            let problem = match item.problem {
+                rust_bundle::Problem::NotFound => "見つからない",
+                rust_bundle::Problem::PathAttribute => "#[path] 付き",
+                rust_bundle::Problem::Outside => "パッケージのフォルダの外",
+                rust_bundle::Problem::Unreadable => "読めない",
+            };
+            format!("mod {};（{} の中・{problem}）", item.module, item.from)
+        })
+        .collect::<Vec<_>>()
+        .join("、");
+    Some(format!(
+        "展開できないモジュール（{listed}）があります。ジャッジには、このファイルだけが置かれます"
+    ))
+}
+
+// 展開したファイルの中の include!・include_str!・include_bytes! の注意（なければ None。F12 の 4）
+fn include_warning(files: &[String]) -> Option<String> {
+    (!files.is_empty()).then(|| {
+        format!(
+            "展開したモジュール（{}）の中に include! などがあります。読むファイルの場所がずれるうえ、ジャッジにはそのファイルがありません",
+            files.join("、")
+        )
+    })
+}
+
+// path（canonicalize 済み）が Rust のパッケージの bin のソースなら、そのパッケージのフォルダ（cargo metadata で確かめる。Phase 28）
+fn rust_bin_package(root: &Path, path: &Path) -> Result<Option<PathBuf>, String> {
+    if path.extension() != Some(std::ffi::OsStr::new("rs")) {
+        return Ok(None);
+    }
+    let Some(dir) = crate::toolchain::nearest_manifest_dir(root, path) else {
+        return Ok(None);
+    };
+    let cargo =
+        crate::toolchain::find_cargo().ok_or_else(|| "cargo が見つかりません".to_string())?;
+    let metadata: Metadata = serde_json::from_str(&crate::toolchain::metadata_json(&cargo, &dir)?)
+        .map_err(|_| "cargo metadata の出力を読めません".to_string())?;
+    let is_bin = metadata
+        .packages
+        .iter()
+        .filter(|package| {
+            package
+                .manifest_path
+                .parent()
+                .and_then(|parent| parent.canonicalize().ok())
+                .is_some_and(|parent| parent == dir)
+        })
+        .flat_map(|package| &package.targets)
+        .filter(|target| target.kind.iter().any(|kind| kind == "bin"))
+        .any(|target| target.src_path.canonicalize().is_ok_and(|src| src == path));
+    Ok(is_bin.then_some(dir))
 }
 
 // C++ の main.cpp を読み、提出の前の検査をする（Phase 16 作業 4。D-209）。dir はパッケージのディレクトリ。
@@ -427,7 +502,14 @@ pub fn prepare_cpp(
         file,
         warnings,
         python: None,
-        expanded: bundle.headers,
+        expanded: bundle
+            .headers
+            .iter()
+            .map(|header| Expanded {
+                label: header.label(),
+                modified_ms: header.modified_ms,
+            })
+            .collect(),
     })
 }
 
@@ -473,7 +555,8 @@ fn unexpanded_warning(items: &[cpp_bundle::Unexpanded]) -> Option<String> {
 }
 
 // 「コードをコピー」で写すもの（Phase 27。計画書の F10 の 10）。file は作業領域からのパス（`/` 区切り）。
-// C++ のパッケージの main.cpp なら、提出と同じく展開したもの（文法の確かめはしない）。ほかはファイルのまま
+// C++ のパッケージの main.cpp なら、提出と同じく展開したもの（文法の確かめはしない）。Rust のパッケージの bin のソースなら、
+// `mod x;` を展開したもの（Phase 28。F12 の 1：コンパイルの確かめはしない）。ほかはファイルのまま
 pub fn copy_source(root: &Path, file: &str, settings: &cpp::CppSettings) -> Result<String, String> {
     let path = root
         .join(file)
@@ -488,10 +571,13 @@ pub fn copy_source(root: &Path, file: &str, settings: &cpp::CppSettings) -> Resu
             .and_then(crate::toolchain::package_language)
             .is_some_and(|language| language == Language::Cpp);
     if is_cpp_main {
-        Ok(bundle_cpp(root, &path, file, settings)?.source)
-    } else {
-        read_source(&path, file)
+        return Ok(bundle_cpp(root, &path, file, settings)?.source);
     }
+    // Rust のパッケージの bin のソースなら、提出と同じく `mod x;` を展開したもの（Phase 28。AC28-02。コンパイルの確かめはしない）
+    if let Some(package) = rust_bin_package(root, &path)? {
+        return Ok(bundle_rust(&path, file, &package)?.source);
+    }
+    read_source(&path, file)
 }
 
 // Python の main.py を読み、提出の前の検査をする（Phase 19 作業 4。D-224）。dir はパッケージのディレクトリ。
@@ -967,8 +1053,11 @@ pub struct Confirmation {
     pub warnings: Vec<String>,
     // 注意に添える、ジャッジの環境の出どころ（言語ごと。D-209）
     pub judge_note: &'static str,
-    // C++ で展開したヘッダーの表示の名前（Phase 27。D-248。フルパスは出さない）。展開しなければ空
-    pub headers: Vec<String>,
+    // 展開したものの表示の名前（C++ のヘッダー〔Phase 27。D-248〕・Rust のモジュール〔Phase 28。D-250〕。フルパスは出さない）。
+    // 展開しなければ空
+    pub expanded: Vec<String>,
+    // その行の名前（expanded_title）
+    pub expanded_title: &'static str,
 }
 
 impl Confirmation {
@@ -978,13 +1067,14 @@ impl Confirmation {
         } else {
             format!("{:.1} KiB", self.size as f64 / 1024.0)
         };
-        // C++ でヘッダーを展開したときは、大きさが展開したあとのものであることと、展開したヘッダーを出す（Phase 27。D-248）
-        let (size, headers) = if self.headers.is_empty() {
+        // 展開したときは、大きさが展開したあとのものであることと、展開したもの（C++ のヘッダー・Rust のモジュール）を出す
+        // （Phase 27。D-248。Phase 28。D-250）
+        let (size, headers) = if self.expanded.is_empty() {
             (size, String::new())
         } else {
             (
                 format!("展開したあと {size}"),
-                format!("\n展開したヘッダー：{}", self.headers.join("、")),
+                format!("\n{}：{}", self.expanded_title, self.expanded.join("、")),
             )
         };
         let mut text = format!(
@@ -1198,11 +1288,8 @@ pub fn submit_flow(
                 .python
                 .map_or("", |interpreter| interpreter.submit_note()),
         },
-        headers: prepared
-            .expanded
-            .iter()
-            .map(cpp_bundle::Header::label)
-            .collect(),
+        expanded: prepared.expanded_labels(),
+        expanded_title: expanded_title(prepared.language),
     };
     if !confirm(&confirmation) {
         return SubmitOutcome::Cancelled;
@@ -1724,7 +1811,7 @@ pub fn sample_gate(
 }
 
 // 確認のダイアログを省くか（D-162）。省くなら、サンプルテストのケースの数。
-// 提出の前の検査の注意（別の問題のファイルかもしれない・別ファイルの mod・ジャッジにないクレートなど）があるときは、
+// 提出の前の検査の注意（別の問題のファイルかもしれない・展開できない別ファイルの mod・ジャッジにないクレートなど）があるときは、
 // 省かない（Phase 10 作業 2。D-165）
 fn dialog_skip(gate: &SampleGate, settings: &SubmitSettings, warnings: &[String]) -> Option<usize> {
     match gate {
@@ -1754,7 +1841,9 @@ pub fn refusal_before_network(
             "サンプルテストが通っていないので、提出しません（{reason}）"
         ));
     }
-    if prepared.expanded.is_empty() {
+    // 文法の確かめを求めるのは、C++ でヘッダーを展開したときだけ（Rust の mod の展開は、Phase 29 まで確かめずに送る。
+    // F12 の 1・足す条件 a）
+    if prepared.language != Language::Cpp || prepared.expanded.is_empty() {
         return None;
     }
     match syntax_check {
@@ -2624,12 +2713,6 @@ mod tests {
     }
 
     #[test]
-    fn finds_modules_in_other_files() {
-        let source = "mod a;\npub mod b;\n  #[path = \"x.rs\"] mod c; // c\npub(crate) mod d;\nmod e {\n}\n// mod f;\nlet mod_x = 1;\nmod g { fn h() {} }\n";
-        assert_eq!(module_files(source), vec!["a", "b", "c", "d"]);
-    }
-
-    #[test]
     fn warns_when_bin_and_task_letters_differ() {
         let two = ["a".to_string(), "b".to_string()];
         assert!(bin_task_warning(&two, "a", "abc480_b").is_some());
@@ -2925,12 +3008,7 @@ mod tests {
             prepared.source,
             "#include <vector>\n// ---- 展開：seg.hpp ----\nint seg();\n// ---- ここまで：seg.hpp ----\n#include \"none.hpp\"\nint main() { return 0; }\n"
         );
-        let labels: Vec<String> = prepared
-            .expanded
-            .iter()
-            .map(cpp_bundle::Header::label)
-            .collect();
-        assert_eq!(labels, ["seg.hpp（libraries/cpp）"]);
+        assert_eq!(prepared.expanded_labels(), ["seg.hpp（libraries/cpp）"]);
         assert_eq!(
             prepared.warnings,
             [
@@ -3002,11 +3080,8 @@ mod tests {
             last_test: "なし".into(),
             warnings: prepared.warnings.clone(),
             judge_note: cpp::JUDGE_SUBMIT_NOTE,
-            headers: prepared
-                .expanded
-                .iter()
-                .map(cpp_bundle::Header::label)
-                .collect(),
+            expanded: prepared.expanded_labels(),
+            expanded_title: expanded_title(Language::Cpp),
         };
         let message = confirmation.message();
         assert!(
@@ -3022,7 +3097,7 @@ mod tests {
         }
         // ヘッダーを展開しなければ、今までどおり（展開の行も「展開したあと」もない。AC27-10）
         let plain = Confirmation {
-            headers: Vec::new(),
+            expanded: Vec::new(),
             warnings: Vec::new(),
             ..confirmation
         };
@@ -3033,10 +3108,8 @@ mod tests {
     // Phase 27（AC27-09）：サンプルテストのあとに変わったかは、展開したヘッダーの更新時刻も見る
     #[test]
     fn checks_the_header_times_after_the_sample_test() {
-        let header = |modified_ms| cpp_bundle::Header {
-            name: "seg.hpp".into(),
-            place: cpp_bundle::Place::Library,
-            path: PathBuf::from("seg.hpp"),
+        let header = |modified_ms| Expanded {
+            label: "seg.hpp（libraries/cpp）".into(),
             modified_ms,
         };
         let mut prepared = prepared();
@@ -3094,10 +3167,8 @@ mod tests {
     fn refuses_before_the_network() {
         use std::sync::Arc;
         use std::sync::atomic::AtomicUsize;
-        let header = cpp_bundle::Header {
-            name: "seg.hpp".into(),
-            place: cpp_bundle::Place::Library,
-            path: PathBuf::from("seg.hpp"),
+        let header = Expanded {
+            label: "seg.hpp（libraries/cpp）".into(),
             modified_ms: None,
         };
         let plain = prepared();
@@ -3190,6 +3261,327 @@ mod tests {
         assert!(copy_source(&place.root, "../outside.cpp", &place.settings()).is_err());
     }
 
+    // Phase 28：Rust のパッケージ（作業領域の abc480/abc480_a。src/main.rs の bin が 1 つ）。値は偽のもの、中身は std だけの小さなもの
+    struct RustPlace {
+        base: PathBuf,
+        root: PathBuf,
+        dir: PathBuf,
+    }
+
+    impl RustPlace {
+        fn new(name: &str) -> RustPlace {
+            let base = std::env::temp_dir().join(format!(
+                "atcoder-studio-submit-rust-{name}-{}",
+                std::process::id()
+            ));
+            let _ = std::fs::remove_dir_all(&base);
+            std::fs::create_dir_all(base.join("ws/abc480/abc480_a/src")).unwrap();
+            let root = base.join("ws").canonicalize().unwrap();
+            let dir = root.join("abc480/abc480_a");
+            std::fs::write(
+                dir.join("Cargo.toml"),
+                "[package]\nname = \"abc480_a\"\nversion = \"0.1.0\"\nedition = \"2024\"\n\n[dependencies]\n",
+            )
+            .unwrap();
+            RustPlace { base, root, dir }
+        }
+
+        fn write(&self, relative: &str, text: &str) {
+            let path = self.dir.join(relative);
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(path, text).unwrap();
+        }
+
+        fn prepare(&self) -> Result<Prepared, String> {
+            let cargo = crate::toolchain::find_cargo().unwrap();
+            let metadata = crate::toolchain::metadata_json(&cargo, &self.dir).unwrap();
+            prepare(&self.root, &self.dir, &metadata, "abc480_a", "abc480_a")
+        }
+
+        fn copy(&self, relative: &str) -> Result<String, String> {
+            copy_source(
+                &self.root,
+                &format!("abc480/abc480_a/{relative}"),
+                &cpp::CppSettings::default(),
+            )
+        }
+
+        fn confirmation(&self, prepared: &Prepared) -> Confirmation {
+            Confirmation {
+                contest: "abc480".into(),
+                task: "abc480_a".into(),
+                task_title: "A - 例".into(),
+                end_text: "2026-10-26 21:00:00+09:00".into(),
+                file: prepared.file.clone(),
+                size: prepared.source.len(),
+                language: "Rust (rustc 1.89.0)".into(),
+                user: None,
+                last_test: "なし".into(),
+                warnings: prepared.warnings.clone(),
+                judge_note: JUDGE_CRATES_NOTE,
+                expanded: prepared.expanded_labels(),
+                expanded_title: expanded_title(prepared.language),
+            }
+        }
+
+        // 足す条件 d：絶対パス（一時フォルダ・ドライブ文字・`\\?\`・/Users/）が入らない
+        fn assert_no_absolute_path(&self, text: &str) {
+            let base = self.base.to_string_lossy().into_owned();
+            let root = self.root.to_string_lossy().into_owned();
+            for bad in [
+                base.as_str(),
+                root.as_str(),
+                ":\\",
+                ":/",
+                "/Users/",
+                "\\\\?\\",
+            ] {
+                assert!(!text.contains(bad), "{bad:?}：{text}");
+            }
+        }
+    }
+
+    impl Drop for RustPlace {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.base);
+        }
+    }
+
+    fn set_modified_secs(path: &Path, secs: u64) {
+        let file = std::fs::File::options().write(true).open(path).unwrap();
+        file.set_modified(UNIX_EPOCH + Duration::from_secs(secs))
+            .unwrap();
+    }
+
+    // Phase 28（AC28-01・02・08）：提出するのは展開したもの。展開できるものだけなら注意は出ず、確認のダイアログを省ける。
+    // ダイアログには「展開したモジュール」と展開したあとの大きさ。mod のないものは今までどおり
+    #[test]
+    fn prepares_an_expanded_rust_submission() {
+        let place = RustPlace::new("expanded");
+        place.write("src/geo.rs", "pub fn one() -> i32 {\n    1\n}\n");
+        place.write(
+            "src/main.rs",
+            "mod geo;\nfn main() {\n    println!(\"{}\", geo::one());\n}\n",
+        );
+        let prepared = place.prepare().unwrap();
+        assert_eq!(prepared.file, "abc480/abc480_a/src/main.rs");
+        assert_eq!(
+            prepared.source,
+            "mod geo {\n// ---- 展開：src/geo.rs ----\npub fn one() -> i32 {\n    1\n}\n// ---- ここまで：src/geo.rs ----\n}\nfn main() {\n    println!(\"{}\", geo::one());\n}\n"
+        );
+        assert!(prepared.warnings.is_empty(), "{:?}", prepared.warnings);
+        assert_eq!(prepared.expanded_labels(), ["src/geo.rs"]);
+        assert!(prepared.expanded[0].modified_ms.is_some());
+        let skip = SubmitSettings {
+            test_before_submit: true,
+            confirm_dialog: false,
+        };
+        assert_eq!(
+            dialog_skip(&SampleGate::Passed { total: 1 }, &skip, &prepared.warnings),
+            Some(1)
+        );
+        let message = place.confirmation(&prepared).message();
+        assert!(
+            message.contains("\n展開したモジュール：src/geo.rs\n"),
+            "{message}"
+        );
+        assert!(message.contains("main.rs（展開したあと "), "{message}");
+        place.assert_no_absolute_path(&message);
+        place.assert_no_absolute_path(&prepared.source);
+        // mod のない main.rs は今までどおり（AC28-08）
+        place.write("src/main.rs", "fn main() {}\n");
+        let prepared = place.prepare().unwrap();
+        assert_eq!(prepared.source, "fn main() {}\n");
+        assert!(prepared.expanded.is_empty() && prepared.warnings.is_empty());
+        let message = place.confirmation(&prepared).message();
+        assert!(!message.contains("展開"), "{message}");
+    }
+
+    // Phase 28（AC28-05・F12 の 4）：展開できない mod と、展開したファイルの中の include! などは注意を出す（確認のダイアログを省かない）
+    #[test]
+    fn warns_about_unexpandable_rust_modules() {
+        let place = RustPlace::new("unexpandable");
+        place.write("src/x.rs", "pub fn x() {}\n");
+        place.write(
+            "src/geo.rs",
+            "pub const T: &str = include_str!(\"t.txt\");\n",
+        );
+        place.write(
+            "src/main.rs",
+            "mod nothing;\n#[path = \"x.rs\"]\nmod x;\nmod geo;\nfn main() {}\n",
+        );
+        let prepared = place.prepare().unwrap();
+        assert_eq!(
+            prepared.warnings,
+            [
+                "展開できないモジュール（mod nothing;（src/main.rs の中・見つからない）、mod x;（src/main.rs の中・#[path] 付き））があります。ジャッジには、このファイルだけが置かれます",
+                "展開したモジュール（src/geo.rs）の中に include! などがあります。読むファイルの場所がずれるうえ、ジャッジにはそのファイルがありません",
+            ]
+        );
+        assert!(
+            prepared
+                .source
+                .contains("mod nothing;\n#[path = \"x.rs\"]\nmod x;\nmod geo {\n")
+        );
+        let skip = SubmitSettings {
+            test_before_submit: true,
+            confirm_dialog: false,
+        };
+        assert_eq!(
+            dialog_skip(&SampleGate::Passed { total: 1 }, &skip, &prepared.warnings),
+            None
+        );
+        for warning in &prepared.warnings {
+            place.assert_no_absolute_path(warning);
+        }
+    }
+
+    // Phase 28（AC28-04・足す条件 b）：geo.rs と geo/mod.rs の両方があれば、提出もコピーもネットワークの前に止まる
+    #[test]
+    fn refuses_both_rust_module_forms_before_the_network() {
+        let place = RustPlace::new("both");
+        place.write("src/geo.rs", "pub fn a() {}\n");
+        place.write("src/geo/mod.rs", "pub fn b() {}\n");
+        place.write("src/main.rs", "mod geo;\nfn main() {}\n");
+        for error in [
+            place.prepare().unwrap_err(),
+            place.copy("src/main.rs").unwrap_err(),
+        ] {
+            assert!(
+                error.contains("src/geo.rs") && error.contains("src/geo/mod.rs"),
+                "{error}"
+            );
+            place.assert_no_absolute_path(&error);
+        }
+    }
+
+    // Phase 28：展開したあとが 512 KiB を超えるなら送らない（D-250）
+    #[test]
+    fn refuses_an_expanded_rust_source_over_the_limit() {
+        let place = RustPlace::new("limit");
+        let half = format!("// {}\n", "a".repeat(300 * 1024));
+        place.write("src/a.rs", &half);
+        place.write("src/b.rs", &half);
+        place.write("src/main.rs", "mod a;\nmod b;\nfn main() {}\n");
+        let error = place.prepare().unwrap_err();
+        assert!(error.contains("展開したあと"), "{error}");
+        assert!(error.contains("512 KiB"), "{error}");
+    }
+
+    // Phase 28（AC28-07）：サンプルテストのあとに変わったかは、展開したモジュール（入れ子も）の更新時刻も見る
+    #[test]
+    fn checks_the_module_times_after_the_sample_test() {
+        let place = RustPlace::new("times");
+        place.write("src/geo.rs", "pub mod point;\n");
+        place.write("src/geo/point.rs", "pub struct P;\n");
+        place.write("src/main.rs", "mod geo;\nfn main() {}\n");
+        let main = place.dir.join("src/main.rs");
+        set_modified_secs(&main, 1_000_000);
+        set_modified_secs(&place.dir.join("src/geo.rs"), 1_100_000);
+        set_modified_secs(&place.dir.join("src/geo/point.rs"), 1_100_000);
+        let target = Target {
+            package: "abc480_a".to_string(),
+            bin: "abc480_a".to_string(),
+            language: Language::Rust,
+        };
+        let entry = history::EntryView {
+            time_ms: 1_500_000_000,
+            package: "abc480_a".to_string(),
+            bin: "abc480_a".to_string(),
+            kind: history::Kind::Test,
+            finish: Finish::Tested {
+                total: 2,
+                accepted: 2,
+                failed: 0,
+                unjudged: 0,
+                interrupted: false,
+                max_elapsed_ms: None,
+            },
+        };
+        let gate = || {
+            let prepared = place.prepare().unwrap();
+            sample_gate(
+                std::slice::from_ref(&entry),
+                &target,
+                prepared.newest_modified_ms(Some(1_000_000_000)),
+                true,
+            )
+        };
+        assert_eq!(gate(), SampleGate::Passed { total: 2 });
+        // 入れ子のモジュールを、サンプルテストのあとに変えた
+        set_modified_secs(&place.dir.join("src/geo/point.rs"), 2_000_000);
+        assert_eq!(
+            gate(),
+            SampleGate::Failed {
+                reason: "サンプルテストのあとで、ファイルが変わっています".to_string()
+            }
+        );
+    }
+
+    // Phase 28（足す条件 a）：文法の確かめを求めるのは、C++ で展開したときだけ。サンプルテストで止めるのは、言語に依らず今までどおり
+    #[test]
+    fn requires_the_syntax_check_only_for_expanded_cpp() {
+        let rust = Prepared {
+            language: Language::Rust,
+            expanded: vec![Expanded {
+                label: "src/geo.rs".into(),
+                modified_ms: None,
+            }],
+            ..prepared()
+        };
+        let cpp = Prepared {
+            language: Language::Cpp,
+            expanded: vec![Expanded {
+                label: "seg.hpp（libraries/cpp）".into(),
+                modified_ms: None,
+            }],
+            ..prepared()
+        };
+        let on = SubmitSettings {
+            test_before_submit: true,
+            confirm_dialog: true,
+        };
+        let passed = SampleGate::Passed { total: 2 };
+        let failed = SampleGate::Failed {
+            reason: "全 2 件中 AC 1 件".into(),
+        };
+        // (1) Rust で展開したものは、文法の確かめがなくても止めない
+        assert_eq!(refusal_before_network(&passed, &on, &rust, None), None);
+        // (2) C++ で展開したものは、今までどおり止める
+        assert!(
+            refusal_before_network(&passed, &on, &cpp, None)
+                .is_some_and(|reason| reason.contains("文法"))
+        );
+        // (3) サンプルテストが通っていなければ、言語に依らず止める
+        for prepared in [&rust, &cpp, &prepared()] {
+            assert_eq!(
+                refusal_before_network(&failed, &on, prepared, None),
+                Some("サンプルテストが通っていないので、提出しません（全 2 件中 AC 1 件）".into())
+            );
+        }
+    }
+
+    // Phase 28（AC28-02）：「コードをコピー」は、Rust の bin のソースなら展開したもの。モジュールのファイルなどはそのまま
+    #[test]
+    fn copies_the_expanded_rust_source() {
+        let place = RustPlace::new("copy");
+        place.write("src/geo.rs", "pub fn one() -> i32 {\n    1\n}\n");
+        place.write("src/main.rs", "mod geo;\nfn main() {}\n");
+        let copied = place.copy("src/main.rs").unwrap();
+        assert_eq!(
+            copied,
+            "mod geo {\n// ---- 展開：src/geo.rs ----\npub fn one() -> i32 {\n    1\n}\n// ---- ここまで：src/geo.rs ----\n}\nfn main() {}\n"
+        );
+        place.assert_no_absolute_path(&copied);
+        assert_eq!(
+            place.copy("src/geo.rs").unwrap(),
+            "pub fn one() -> i32 {\n    1\n}\n"
+        );
+        // mod のないものはそのまま
+        place.write("src/main.rs", "fn main() {}\n");
+        assert_eq!(place.copy("src/main.rs").unwrap(), "fn main() {}\n");
+    }
+
     #[test]
     fn chooses_the_cpp_option_and_note() {
         // 言語の選択肢に C++ を足したフォーム。C++ は C++23 (GCC 15.2.0) だけを選ぶ
@@ -3228,7 +3620,8 @@ mod tests {
             last_test: "なし".into(),
             warnings: vec!["注意".into()],
             judge_note: cpp::JUDGE_SUBMIT_NOTE,
-            headers: Vec::new(),
+            expanded: Vec::new(),
+            expanded_title: expanded_title(Language::Cpp),
         };
         let message = confirmation.message();
         assert!(message.contains("言語：C++23 (GCC 15.2.0)"));
@@ -3556,7 +3949,8 @@ mod tests {
             last_test: "全 3 件中 AC 3 件（10/26 20:10）".into(),
             warnings: vec!["クレート「serde」は、ジャッジにありません".into()],
             judge_note: JUDGE_CRATES_NOTE,
-            headers: Vec::new(),
+            expanded: Vec::new(),
+            expanded_title: expanded_title(Language::Rust),
         };
         let message = confirmation.message();
         for part in [

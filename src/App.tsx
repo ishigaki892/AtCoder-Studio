@@ -811,7 +811,8 @@ function App() {
   }
 
   // 「コードをコピーして公式の提出ページを開く」（期間の外・送らなかったとき。D-148 §2.5）。
-  // 保存してから、ディスクのファイルの中身をコピーする。C++ の main.cpp は、提出と同じくヘッダーを展開したもの（Phase 27）
+  // 保存してから、ディスクのファイルの中身をコピーする。C++ の main.cpp は、提出と同じくヘッダーを展開したもの（Phase 27）。
+  // Rust の bin のソースは、提出と同じく `mod x;` を展開したもの（Phase 28）
   async function handleCopyAndOpen(file: string, problem: { contest: string; task: string }) {
     setCopyNote(null);
     try {

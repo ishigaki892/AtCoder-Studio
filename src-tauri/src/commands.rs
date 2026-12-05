@@ -1417,7 +1417,8 @@ pub fn atcoder_refresh_submission(key: u64, app: AppHandle) -> Result<Submission
 }
 
 // 「コードをコピーして公式の提出ページを開く」でコピーする中身（Phase 27。F10 の 10）。file は作業領域からのパス。
-// C++ の main.cpp なら、提出と同じく展開したもの（文法の確かめはしない）。ほかはファイルのまま。
+// C++ の main.cpp なら、提出と同じく展開したもの（文法の確かめはしない）。Rust の bin のソースなら、`mod x;` を展開したもの
+// （Phase 28。コンパイルの確かめはしない）。ほかはファイルのまま。
 // コピーは画面が行う。保存は画面が先に済ませる
 #[tauri::command]
 pub async fn submit_source(
