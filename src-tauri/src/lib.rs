@@ -2,6 +2,7 @@ mod atcoder_problems;
 mod commands;
 mod compare;
 mod cpp;
+mod cpp_bundle;
 mod debug;
 mod history;
 mod images;
@@ -179,6 +180,7 @@ pub fn run() {
             commands::import_vscode_snippets,
             commands::template_files,
             commands::open_templates_folder,
+            commands::open_library_folder,
             commands::make_input,
             commands::fill_cpp_input,
             commands::fill_python_input,
@@ -217,6 +219,7 @@ pub fn run() {
             commands::contest_period,
             commands::watch_contest_start,
             commands::atcoder_refresh_submission,
+            commands::submit_source,
             commands::open_submit_page,
             commands::open_submission_page,
             commands::create_problem_package,

@@ -13,7 +13,7 @@ import {
 } from "../ipc/state";
 import { snippetsFile, type LoadedSnippets } from "../ipc/snippets";
 import type { Language } from "../ipc/workspace";
-import { openTemplatesFolder, templateFiles, type TemplateFiles } from "../ipc/scaffold";
+import { openLibraryFolder, openTemplatesFolder, templateFiles, type TemplateFiles } from "../ipc/scaffold";
 import {
   COMMAND_LABELS,
   COMMANDS,
@@ -417,6 +417,19 @@ export function TemplatesSection({ onError }: { onError: (message: string) => vo
           </tr>
         </tbody>
       </table>
+      <div className="settings-actions-row">
+        <span className="settings-name">libraries/cpp/</span>
+        <button
+          type="button"
+          className="settings-link"
+          onClick={() => openLibraryFolder().catch((e) => onError(String(e)))}
+        >
+          ライブラリのフォルダを開く
+        </button>
+      </div>
+      <p className="settings-note">
+        C++ の自作のライブラリ（ヘッダー）を置きます。main.cpp で <code>#include "seg.hpp"</code> のように読めば、ビルドと言語機能はここを探し、提出と「コードをコピー」では中身を展開した 1 つのファイルにします（フォルダがなければ、開くときに作ります）。
+      </p>
     </div>
   );
 }

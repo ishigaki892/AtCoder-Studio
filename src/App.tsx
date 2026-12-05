@@ -143,7 +143,6 @@ import { appendConsole, consoleKindOf, exitText, type ConsoleEntry, type Console
 import BottomRightPanel from "./panels/BottomRightPanel";
 import SubmissionPanel, { upsertSubmission, type SubmitNotice } from "./panels/SubmissionPanel";
 import { copyText } from "./panels/copyText";
-import { readFile } from "./ipc/workspace";
 import {
   atcoderLogin,
   atcoderLogout,
@@ -155,6 +154,7 @@ import {
   openSubmissionPage,
   openSubmitPage,
   refreshSubmission,
+  submitSource,
   type SessionView,
   type SubmissionView,
 } from "./ipc/submit";
@@ -811,7 +811,7 @@ function App() {
   }
 
   // 「コードをコピーして公式の提出ページを開く」（期間の外・送らなかったとき。D-148 §2.5）。
-  // 保存してから、ディスクのファイルの中身をコピーする
+  // 保存してから、ディスクのファイルの中身をコピーする。C++ の main.cpp は、提出と同じくヘッダーを展開したもの（Phase 27）
   async function handleCopyAndOpen(file: string, problem: { contest: string; task: string }) {
     setCopyNote(null);
     try {
@@ -819,7 +819,7 @@ function App() {
         setCopyNote("保存できなかったファイルがあるので、コピーしませんでした");
         return;
       }
-      const { content } = await readFile(file);
+      const content = await submitSource(file);
       if (!(await copyText(content))) {
         setCopyNote("コピーできませんでした");
         return;

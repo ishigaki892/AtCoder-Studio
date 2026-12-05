@@ -108,6 +108,14 @@ test("色は、色の変数の名前（settings.json の colors の名前）で�
   assert.deepEqual(filter.sections, ["colors"]);
 });
 
+test("「ライブラリ」「libraries」：C++ の自作のライブラリのフォルダ（テンプレートの分類）で合う（Phase 27）", () => {
+  for (const query of ["ライブラリ", "libraries", "LIBRARIES/CPP"]) {
+    const filter = filterSettings(query, WINDOWS_KEYS, COLORS);
+    assert.deepEqual(filter.sections, ["templates"], query);
+    assert.deepEqual([...filter.items], ["templates"], query);
+  }
+});
+
 test("合うものがなければ、分類は空", () => {
   const filter = filterSettings("合わない言葉 xyz", WINDOWS_KEYS, COLORS);
   assert.deepEqual(filter.sections, []);

@@ -19,6 +19,7 @@ use std::process::Stdio;
 
 const BROWSER_FAILURE: &str = "ブラウザを開けません";
 pub const TEMPLATES_FAILURE: &str = "テンプレートのフォルダを開けません";
+pub const LIBRARY_FAILURE: &str = "ライブラリのフォルダを開けません";
 
 // テキストファイルを開けないときの文
 fn text_failure(name: &str) -> String {
@@ -291,6 +292,7 @@ mod tests {
     fn unix_failure_texts_stay_the_same() {
         assert_eq!(BROWSER_FAILURE, "ブラウザを開けません");
         assert_eq!(TEMPLATES_FAILURE, "テンプレートのフォルダを開けません");
+        assert_eq!(LIBRARY_FAILURE, "ライブラリのフォルダを開けません");
         for failure in [BROWSER_FAILURE, TEMPLATES_FAILURE] {
             assert_eq!(finish(Ok(ExitStatus::from_raw(0)), failure), Ok(()));
             assert_eq!(

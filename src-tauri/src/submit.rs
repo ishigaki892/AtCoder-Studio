@@ -23,6 +23,7 @@ use tauri::{AppHandle, Emitter, Manager, Runtime};
 use tauri_plugin_dialog::{DialogExt, MessageDialogButtons, MessageDialogKind};
 
 use crate::cpp;
+use crate::cpp_bundle;
 use crate::history;
 use crate::language::Language;
 use crate::python::{self, Interpreter, PythonSettings};
@@ -298,6 +299,18 @@ pub struct Prepared {
     pub warnings: Vec<String>,
     // Python の処理系（提出の言語の選択肢を決める。Phase 19 作業 4。D-224）。ほかの言語は None
     pub python: Option<Interpreter>,
+    // C++ で展開したヘッダー（Phase 27。D-248）。ほかの言語と、展開しなかったときは空
+    pub expanded: Vec<cpp_bundle::Header>,
+}
+
+impl Prepared {
+    // サンプルテストのあとに変わったかを見る更新時刻（提出するファイルと、展開したヘッダーのいちばん新しいもの。C-10・D-248）
+    // 提出するファイルの更新時刻が分からなければ None のまま（sample_gate は「変わった」とみなす）
+    pub fn newest_modified_ms(&self, source_modified_ms: Option<u64>) -> Option<u64> {
+        let source = source_modified_ms?;
+        let headers = self.expanded.iter().filter_map(|header| header.modified_ms);
+        Some(headers.fold(source, u64::max))
+    }
 }
 
 // bin のソースを読み、提出の前の検査をする。metadata は、パッケージのディレクトリ（dir）での `cargo metadata --no-deps` の出力
@@ -366,12 +379,19 @@ pub fn prepare(
         file,
         warnings,
         python: None,
+        expanded: Vec::new(),
     })
 }
 
 // C++ の main.cpp を読み、提出の前の検査をする（Phase 16 作業 4。D-209）。dir はパッケージのディレクトリ。
-// gcc_version は手元の g++ の版（`-dumpfullversion`）。分からなければ None（版の注意は出さない）
-pub fn prepare_cpp(root: &Path, dir: &Path, gcc_version: Option<&str>) -> Result<Prepared, String> {
+// gcc_version は手元の g++ の版（`-dumpfullversion`）。分からなければ None（版の注意は出さない）。
+// `#include "…"` のヘッダーは、AC Library と libraries/cpp（settings）を使って展開する（Phase 27。D-237・D-248）
+pub fn prepare_cpp(
+    root: &Path,
+    dir: &Path,
+    gcc_version: Option<&str>,
+    settings: &cpp::CppSettings,
+) -> Result<Prepared, String> {
     // ソースが、リンクなどで作業領域の外を指していないことを確かめる
     let path = dir
         .join(cpp::SOURCE)
@@ -384,19 +404,15 @@ pub fn prepare_cpp(root: &Path, dir: &Path, gcc_version: Option<&str>) -> Result
         .map(|c| c.as_os_str().to_string_lossy().into_owned())
         .collect::<Vec<_>>()
         .join("/");
-    let source = read_source(&path, &file)?;
-    let mut warnings = Vec::new();
-    let headers = local_headers(&source);
-    if !headers.is_empty() {
-        warnings.push(format!(
-            "自分のヘッダーを読む #include（{}）があります。ジャッジには、このファイルだけが置かれます",
-            headers
-                .iter()
-                .map(|name| format!("#include \"{name}\""))
-                .collect::<Vec<_>>()
-                .join("、")
+    let bundle = bundle_cpp(root, &path, &file, settings)?;
+    if bundle.source.len() > SOURCE_LIMIT {
+        return Err(format!(
+            "ヘッダーを展開したあとの「{file}」は {} KiB あり、AtCoder の上限（512 KiB）を超えています",
+            bundle.source.len().div_ceil(1024)
         ));
     }
+    // 注意は、展開できないヘッダーだけ（展開できるものは、ジャッジに 1 ファイルで届く。D-237 の影響・足す条件 g）
+    let mut warnings: Vec<String> = unexpanded_warning(&bundle.unexpanded).into_iter().collect();
     if let Some(version) = gcc_version
         && version != cpp::JUDGE_VERSION
     {
@@ -407,11 +423,75 @@ pub fn prepare_cpp(root: &Path, dir: &Path, gcc_version: Option<&str>) -> Result
     }
     Ok(Prepared {
         language: Language::Cpp,
-        source,
+        source: bundle.source,
         file,
         warnings,
         python: None,
+        expanded: bundle.headers,
     })
+}
+
+// main.cpp（path。作業領域の中と確かめたもの）を読み、`#include "…"` を展開する（Phase 27。D-248）
+fn bundle_cpp(
+    root: &Path,
+    path: &Path,
+    file: &str,
+    settings: &cpp::CppSettings,
+) -> Result<cpp_bundle::Bundle, String> {
+    let source = read_source(path, file)?;
+    let places = cpp_bundle::Places {
+        root: root.to_path_buf(),
+        ac_library: settings.ac_library.clone(),
+        library: settings.library.clone(),
+    };
+    Ok(cpp_bundle::bundle(path, &source, &places))
+}
+
+// 展開できない `#include "…"` の注意（なければ None）。名前は書いたまま（絶対パスで書いたものは「（絶対パス）」）
+fn unexpanded_warning(items: &[cpp_bundle::Unexpanded]) -> Option<String> {
+    if items.is_empty() {
+        return None;
+    }
+    let listed = items
+        .iter()
+        .map(|item| {
+            let problem = match item.problem {
+                cpp_bundle::Problem::NotFound => "見つからない",
+                cpp_bundle::Problem::Outside => "作業領域・libraries/cpp・AC Library の外",
+                cpp_bundle::Problem::Unreadable => "読めない",
+            };
+            match &item.from {
+                Some(from) => format!("#include \"{}\"（{from} の中・{problem}）", item.name),
+                None => format!("#include \"{}\"（{problem}）", item.name),
+            }
+        })
+        .collect::<Vec<_>>()
+        .join("、");
+    Some(format!(
+        "展開できないヘッダーを読む #include（{listed}）があります。ジャッジには、このファイルだけが置かれます"
+    ))
+}
+
+// 「コードをコピー」で写すもの（Phase 27。計画書の F10 の 10）。file は作業領域からのパス（`/` 区切り）。
+// C++ のパッケージの main.cpp なら、提出と同じく展開したもの（文法の確かめはしない）。ほかはファイルのまま
+pub fn copy_source(root: &Path, file: &str, settings: &cpp::CppSettings) -> Result<String, String> {
+    let path = root
+        .join(file)
+        .canonicalize()
+        .map_err(|_| format!("「{file}」が見つかりません"))?;
+    if !path.starts_with(root) {
+        return Err("コピーするファイルが作業領域の外にあります".to_string());
+    }
+    let is_cpp_main = path.file_name() == Some(std::ffi::OsStr::new(cpp::SOURCE))
+        && path
+            .parent()
+            .and_then(crate::toolchain::package_language)
+            .is_some_and(|language| language == Language::Cpp);
+    if is_cpp_main {
+        Ok(bundle_cpp(root, &path, file, settings)?.source)
+    } else {
+        read_source(&path, file)
+    }
 }
 
 // Python の main.py を読み、提出の前の検査をする（Phase 19 作業 4。D-224）。dir はパッケージのディレクトリ。
@@ -458,6 +538,7 @@ pub fn prepare_python(
         file,
         warnings,
         python: Some(interpreter),
+        expanded: Vec::new(),
     })
 }
 
@@ -471,20 +552,6 @@ fn read_source(path: &Path, file: &str) -> Result<String, String> {
         ));
     }
     String::from_utf8(bytes).map_err(|_| format!("「{file}」を読めません（UTF-8 ではない）"))
-}
-
-// `#include "x.hpp"` のように、自分のヘッダーを読む行（ジャッジには 1 ファイルしか置かれない）。
-// 行ごとに見るだけで、ブロックのコメントの中は区別しない（注意を出すだけなので。module_files と同じ）
-fn local_headers(source: &str) -> Vec<String> {
-    source
-        .lines()
-        .filter_map(|line| {
-            let rest = line.trim_start().strip_prefix('#')?.trim_start();
-            let rest = rest.strip_prefix("include")?.trim_start();
-            let name = rest.strip_prefix('"')?;
-            Some(name[..name.find('"')?].to_string())
-        })
-        .collect()
 }
 
 // ---- ページの読み取り ----
@@ -900,6 +967,8 @@ pub struct Confirmation {
     pub warnings: Vec<String>,
     // 注意に添える、ジャッジの環境の出どころ（言語ごと。D-209）
     pub judge_note: &'static str,
+    // C++ で展開したヘッダーの表示の名前（Phase 27。D-248。フルパスは出さない）。展開しなければ空
+    pub headers: Vec<String>,
 }
 
 impl Confirmation {
@@ -909,8 +978,17 @@ impl Confirmation {
         } else {
             format!("{:.1} KiB", self.size as f64 / 1024.0)
         };
+        // C++ でヘッダーを展開したときは、大きさが展開したあとのものであることと、展開したヘッダーを出す（Phase 27。D-248）
+        let (size, headers) = if self.headers.is_empty() {
+            (size, String::new())
+        } else {
+            (
+                format!("展開したあと {size}"),
+                format!("\n展開したヘッダー：{}", self.headers.join("、")),
+            )
+        };
         let mut text = format!(
-            "次の内容で AtCoder に提出します。提出は取り消せません。\n\n問題：{}「{}」\nコンテスト：{}（終了 {}）\nファイル：{}（{size}）\n言語：{}\nユーザー：{}\n最後のサンプルテスト：{}",
+            "次の内容で AtCoder に提出します。提出は取り消せません。\n\n問題：{}「{}」\nコンテスト：{}（終了 {}）\nファイル：{}（{size}）{headers}\n言語：{}\nユーザー：{}\n最後のサンプルテスト：{}",
             self.task,
             self.task_title,
             self.contest,
@@ -1120,6 +1198,11 @@ pub fn submit_flow(
                 .python
                 .map_or("", |interpreter| interpreter.submit_note()),
         },
+        headers: prepared
+            .expanded
+            .iter()
+            .map(cpp_bundle::Header::label)
+            .collect(),
     };
     if !confirm(&confirmation) {
         return SubmitOutcome::Cancelled;
@@ -1652,10 +1735,40 @@ fn dialog_skip(gate: &SampleGate, settings: &SubmitSettings, warnings: &[String]
     }
 }
 
+// 送る前の文法の確かめ（Phase 27。D-248）。展開したものを受け取り、通らなければ送らなかった理由を返す
+pub type SyntaxCheck = Box<dyn FnOnce(&str) -> Result<(), String> + Send>;
+
+// ネットワークに出る前に止めるか。止めるなら、送らなかった理由。
+// 1. サンプルテストが通っていない（submit.testBeforeSubmit のとき。D-162）
+// 2. ヘッダーを展開したのに、文法の確かめが通らない・できない（Phase 27。F10 の 9。展開しなければ確かめない）
+pub fn refusal_before_network(
+    gate: &SampleGate,
+    settings: &SubmitSettings,
+    prepared: &Prepared,
+    syntax_check: Option<SyntaxCheck>,
+) -> Option<String> {
+    if let SampleGate::Failed { reason } = gate
+        && settings.test_before_submit
+    {
+        return Some(format!(
+            "サンプルテストが通っていないので、提出しません（{reason}）"
+        ));
+    }
+    if prepared.expanded.is_empty() {
+        return None;
+    }
+    match syntax_check {
+        Some(check) => check(&prepared.source).err(),
+        None => Some("ヘッダーを展開したものの文法を確かめられないので、提出しません".to_string()),
+    }
+}
+
 // 提出の前の確かめに使うもの（commands.rs が settings.json とテストのフォルダから決める。画面からは受け取らない）
 pub struct SubmitChecks {
     pub settings: SubmitSettings,
     pub has_cases: bool,
+    // C++ でヘッダーを展開したときの文法の確かめ（Phase 27）。ほかの言語は None
+    pub syntax_check: Option<SyntaxCheck>,
 }
 
 // 「提出」を押したとき（commands.rs から、メインスレッドの外で呼ぶ）
@@ -1685,12 +1798,14 @@ pub fn submit<R: Runtime>(
         .and_then(|path| std::fs::metadata(path).ok()?.modified().ok())
         .and_then(|modified| modified.duration_since(UNIX_EPOCH).ok())
         .map(|modified| modified.as_millis() as u64);
+    // C++ で展開したヘッダーの更新時刻も見る（Phase 27。AC27-09）
+    let source_modified_ms = prepared.newest_modified_ms(source_modified_ms);
     let gate = sample_gate(&entries, target, source_modified_ms, checks.has_cases);
-    if let SampleGate::Failed { reason } = &gate
-        && checks.settings.test_before_submit
+    if let Some(reason) =
+        refusal_before_network(&gate, &checks.settings, &prepared, checks.syntax_check)
     {
         return Ok(SubmitOutcome::Refused {
-            reason: format!("サンプルテストが通っていないので、提出しません（{reason}）"),
+            reason,
             file: prepared.file.clone(),
             warnings: prepared.warnings.clone(),
             submit_url: submit_url(contest, task),
@@ -2453,6 +2568,7 @@ mod tests {
             file: "src/bin/a.rs".to_string(),
             warnings: vec!["注意の例".to_string()],
             python: None,
+            expanded: Vec::new(),
         }
     }
 
@@ -2623,27 +2739,35 @@ mod tests {
         let dir = root.join("abc480/abc480_a");
         let source = "#include <bits/stdc++.h>\n  # include \"lib/x.hpp\"\n// #include \"y.hpp\" も行ごとに見る\n#include<atcoder/all>\nint main() {}\n";
         std::fs::write(dir.join("main.cpp"), source).unwrap();
-        let prepared = prepare_cpp(&root, &dir, Some("15.2.0")).unwrap();
+        let prepared =
+            prepare_cpp(&root, &dir, Some("15.2.0"), &cpp::CppSettings::default()).unwrap();
         assert_eq!(prepared.language, Language::Cpp);
         assert_eq!(prepared.file, "abc480/abc480_a/main.cpp");
         assert_eq!(prepared.source, source);
         assert_eq!(
             prepared.warnings,
             [
-                "自分のヘッダーを読む #include（#include \"lib/x.hpp\"）があります。ジャッジには、このファイルだけが置かれます"
+                "展開できないヘッダーを読む #include（#include \"lib/x.hpp\"（見つからない））があります。ジャッジには、このファイルだけが置かれます"
             ]
         );
         // 手元の GCC の版が違うと知らせる
         std::fs::write(dir.join("main.cpp"), "int main() {}\n").unwrap();
         assert_eq!(
-            prepare_cpp(&root, &dir, Some("14.2.0")).unwrap().warnings,
+            prepare_cpp(&root, &dir, Some("14.2.0"), &cpp::CppSettings::default())
+                .unwrap()
+                .warnings,
             ["手元の GCC（14.2.0）は、ジャッジ（15.2.0）と版が違います"]
         );
-        assert!(prepare_cpp(&root, &dir, None).unwrap().warnings.is_empty());
+        assert!(
+            prepare_cpp(&root, &dir, None, &cpp::CppSettings::default())
+                .unwrap()
+                .warnings
+                .is_empty()
+        );
         // 大きすぎる・作業領域の外を指すリンク・ない
         std::fs::write(dir.join("main.cpp"), vec![b'a'; SOURCE_LIMIT + 1]).unwrap();
         assert!(
-            prepare_cpp(&root, &dir, None)
+            prepare_cpp(&root, &dir, None, &cpp::CppSettings::default())
                 .unwrap_err()
                 .contains("512 KiB")
         );
@@ -2655,13 +2779,13 @@ mod tests {
         std::fs::remove_file(dir.join("main.cpp")).unwrap();
         std::os::unix::fs::symlink(&outside, dir.join("main.cpp")).unwrap();
         assert!(
-            prepare_cpp(&root, &dir, None)
+            prepare_cpp(&root, &dir, None, &cpp::CppSettings::default())
                 .unwrap_err()
                 .contains("作業領域の外")
         );
         std::fs::remove_file(dir.join("main.cpp")).unwrap();
         assert!(
-            prepare_cpp(&root, &dir, None)
+            prepare_cpp(&root, &dir, None, &cpp::CppSettings::default())
                 .unwrap_err()
                 .contains("main.cpp が見つかりません")
         );
@@ -2690,7 +2814,8 @@ mod tests {
         let dir = root.join("abc480/abc480_a");
         let source = "#include <bits/stdc++.h>\n  # include \"lib/x.hpp\"\n// #include \"y.hpp\" も行ごとに見る\n#include<atcoder/all>\nint main() {}\n";
         std::fs::write(dir.join("main.cpp"), source).unwrap();
-        let prepared = prepare_cpp(&root, &dir, Some("15.2.0")).unwrap();
+        let prepared =
+            prepare_cpp(&root, &dir, Some("15.2.0"), &cpp::CppSettings::default()).unwrap();
         assert_eq!(prepared.language, Language::Cpp);
         // Windows でも、作業領域からのパスは `/` でつなぐ
         assert_eq!(prepared.file, "abc480/abc480_a/main.cpp");
@@ -2698,20 +2823,27 @@ mod tests {
         assert_eq!(
             prepared.warnings,
             [
-                "自分のヘッダーを読む #include（#include \"lib/x.hpp\"）があります。ジャッジには、このファイルだけが置かれます"
+                "展開できないヘッダーを読む #include（#include \"lib/x.hpp\"（見つからない））があります。ジャッジには、このファイルだけが置かれます"
             ]
         );
         // 手元の GCC の版が違うと知らせる
         std::fs::write(dir.join("main.cpp"), "int main() {}\n").unwrap();
         assert_eq!(
-            prepare_cpp(&root, &dir, Some("14.2.0")).unwrap().warnings,
+            prepare_cpp(&root, &dir, Some("14.2.0"), &cpp::CppSettings::default())
+                .unwrap()
+                .warnings,
             ["手元の GCC（14.2.0）は、ジャッジ（15.2.0）と版が違います"]
         );
-        assert!(prepare_cpp(&root, &dir, None).unwrap().warnings.is_empty());
+        assert!(
+            prepare_cpp(&root, &dir, None, &cpp::CppSettings::default())
+                .unwrap()
+                .warnings
+                .is_empty()
+        );
         // 大きすぎる
         std::fs::write(dir.join("main.cpp"), vec![b'a'; SOURCE_LIMIT + 1]).unwrap();
         assert!(
-            prepare_cpp(&root, &dir, None)
+            prepare_cpp(&root, &dir, None, &cpp::CppSettings::default())
                 .unwrap_err()
                 .contains("512 KiB")
         );
@@ -2720,7 +2852,7 @@ mod tests {
         let linked = root.join("abc480/abc480_b");
         let junction = crate::win::TestJunction::new(&linked, &outside);
         assert!(
-            prepare_cpp(&root, &linked, None)
+            prepare_cpp(&root, &linked, None, &cpp::CppSettings::default())
                 .unwrap_err()
                 .contains("作業領域の外")
         );
@@ -2729,12 +2861,333 @@ mod tests {
         // ない
         std::fs::remove_file(dir.join("main.cpp")).unwrap();
         assert!(
-            prepare_cpp(&root, &dir, None)
+            prepare_cpp(&root, &dir, None, &cpp::CppSettings::default())
                 .unwrap_err()
                 .contains("main.cpp が見つかりません")
         );
         let _ = std::fs::remove_dir_all(&outside);
         let _ = std::fs::remove_dir_all(&base);
+    }
+
+    // Phase 27：C++ の展開の試しの場所（作業領域とアプリのフォルダの libraries/cpp）。値は偽のもの、中身は小さなもの
+    struct CppPlace {
+        base: PathBuf,
+        root: PathBuf,
+        dir: PathBuf,
+        lib: PathBuf,
+    }
+
+    impl CppPlace {
+        fn new(name: &str) -> CppPlace {
+            let base = std::env::temp_dir().join(format!(
+                "atcoder-studio-submit-bundle-{name}-{}",
+                std::process::id()
+            ));
+            let _ = std::fs::remove_dir_all(&base);
+            std::fs::create_dir_all(base.join("ws/abc480/abc480_a")).unwrap();
+            std::fs::create_dir_all(base.join("app/libraries/cpp")).unwrap();
+            let root = base.join("ws").canonicalize().unwrap();
+            let dir = root.join("abc480/abc480_a");
+            let lib = base.join("app/libraries/cpp").canonicalize().unwrap();
+            CppPlace {
+                base,
+                root,
+                dir,
+                lib,
+            }
+        }
+
+        fn settings(&self) -> cpp::CppSettings {
+            cpp::CppSettings {
+                compiler: String::new(),
+                ac_library: None,
+                library: Some(self.lib.clone()),
+            }
+        }
+    }
+
+    impl Drop for CppPlace {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.base);
+        }
+    }
+
+    // Phase 27（AC27-02・04・07）：提出するのは展開したもの。注意は展開できないものだけ。展開したヘッダーを持つ
+    #[test]
+    fn prepares_an_expanded_cpp_submission() {
+        let place = CppPlace::new("expanded");
+        std::fs::write(place.lib.join("seg.hpp"), "#pragma once\nint seg();\n").unwrap();
+        let source = "#include <vector>\n#include \"seg.hpp\"\n#include \"none.hpp\"\nint main() { return 0; }\n";
+        std::fs::write(place.dir.join("main.cpp"), source).unwrap();
+        let prepared = prepare_cpp(&place.root, &place.dir, None, &place.settings()).unwrap();
+        assert_eq!(prepared.file, "abc480/abc480_a/main.cpp");
+        assert_eq!(
+            prepared.source,
+            "#include <vector>\n// ---- 展開：seg.hpp ----\nint seg();\n// ---- ここまで：seg.hpp ----\n#include \"none.hpp\"\nint main() { return 0; }\n"
+        );
+        let labels: Vec<String> = prepared
+            .expanded
+            .iter()
+            .map(cpp_bundle::Header::label)
+            .collect();
+        assert_eq!(labels, ["seg.hpp（libraries/cpp）"]);
+        assert_eq!(
+            prepared.warnings,
+            [
+                "展開できないヘッダーを読む #include（#include \"none.hpp\"（見つからない））があります。ジャッジには、このファイルだけが置かれます"
+            ]
+        );
+        // 展開できるものだけなら、注意は出ない（確認のダイアログを省ける。足す条件 g）
+        std::fs::write(place.dir.join("main.cpp"), "#include \"seg.hpp\"\n").unwrap();
+        let prepared = prepare_cpp(&place.root, &place.dir, None, &place.settings()).unwrap();
+        assert!(prepared.warnings.is_empty(), "{:?}", prepared.warnings);
+        assert_eq!(prepared.expanded.len(), 1);
+        // libraries/cpp がなければ、見つからないと知らせる
+        let none = cpp::CppSettings::default();
+        let prepared = prepare_cpp(&place.root, &place.dir, None, &none).unwrap();
+        assert!(prepared.expanded.is_empty());
+        assert_eq!(prepared.warnings.len(), 1);
+        assert!(prepared.warnings[0].contains("seg.hpp\"（見つからない）"));
+    }
+
+    // Phase 27：展開したあとが 512 KiB を超えるなら送らない（D-248）
+    #[test]
+    fn refuses_an_expanded_source_over_the_limit() {
+        let place = CppPlace::new("limit");
+        let half = format!("// {}\n", "a".repeat(300 * 1024));
+        std::fs::write(place.lib.join("a.hpp"), &half).unwrap();
+        std::fs::write(place.lib.join("b.hpp"), &half).unwrap();
+        std::fs::write(
+            place.dir.join("main.cpp"),
+            "#include \"a.hpp\"\n#include \"b.hpp\"\n",
+        )
+        .unwrap();
+        let error = prepare_cpp(&place.root, &place.dir, None, &place.settings()).unwrap_err();
+        assert!(error.contains("展開したあと"), "{error}");
+        assert!(error.contains("512 KiB"), "{error}");
+    }
+
+    // 足す条件 c：注意・確認のダイアログに、絶対パスが入らない（展開したヘッダーは相対の名前だけ）
+    #[test]
+    fn keeps_absolute_paths_out_of_the_dialog() {
+        let place = CppPlace::new("dialog");
+        std::fs::create_dir_all(place.lib.join("graph")).unwrap();
+        std::fs::write(place.lib.join("graph/d.hpp"), "int d();\n").unwrap();
+        std::fs::write(place.dir.join("near.hpp"), "int near();\n").unwrap();
+        let absolute = place.lib.join("graph/d.hpp");
+        std::fs::write(
+            place.dir.join("main.cpp"),
+            format!(
+                "#include \"graph/d.hpp\"\n#include \"near.hpp\"\n#include \"{}\"\nint main() {{ return 0; }}\n",
+                absolute.display()
+            ),
+        )
+        .unwrap();
+        let prepared = prepare_cpp(&place.root, &place.dir, None, &place.settings()).unwrap();
+        assert_eq!(
+            prepared.warnings,
+            [
+                "展開できないヘッダーを読む #include（#include \"（絶対パス）\"（作業領域・libraries/cpp・AC Library の外））があります。ジャッジには、このファイルだけが置かれます"
+            ]
+        );
+        let confirmation = Confirmation {
+            contest: "abc480".into(),
+            task: "abc480_a".into(),
+            task_title: "A - 例".into(),
+            end_text: "2026-10-26 21:00:00+09:00".into(),
+            file: prepared.file.clone(),
+            size: prepared.source.len(),
+            language: "C++23 (GCC 15.2.0)".into(),
+            user: None,
+            last_test: "なし".into(),
+            warnings: prepared.warnings.clone(),
+            judge_note: cpp::JUDGE_SUBMIT_NOTE,
+            headers: prepared
+                .expanded
+                .iter()
+                .map(cpp_bundle::Header::label)
+                .collect(),
+        };
+        let message = confirmation.message();
+        assert!(
+            message.contains(
+                "展開したヘッダー：graph/d.hpp（libraries/cpp）、near.hpp（main.cpp の隣）"
+            ),
+            "{message}"
+        );
+        assert!(message.contains("main.cpp（展開したあと "), "{message}");
+        let base = place.base.to_string_lossy().into_owned();
+        for bad in [base.as_str(), ":\\", ":/", "/Users/", "\\\\?\\"] {
+            assert!(!message.contains(bad), "{bad:?}：{message}");
+        }
+        // ヘッダーを展開しなければ、今までどおり（展開の行も「展開したあと」もない。AC27-10）
+        let plain = Confirmation {
+            headers: Vec::new(),
+            warnings: Vec::new(),
+            ..confirmation
+        };
+        let message = plain.message();
+        assert!(!message.contains("展開"), "{message}");
+    }
+
+    // Phase 27（AC27-09）：サンプルテストのあとに変わったかは、展開したヘッダーの更新時刻も見る
+    #[test]
+    fn checks_the_header_times_after_the_sample_test() {
+        let header = |modified_ms| cpp_bundle::Header {
+            name: "seg.hpp".into(),
+            place: cpp_bundle::Place::Library,
+            path: PathBuf::from("seg.hpp"),
+            modified_ms,
+        };
+        let mut prepared = prepared();
+        assert_eq!(prepared.newest_modified_ms(Some(500)), Some(500));
+        prepared.expanded = vec![header(Some(1500)), header(None), header(Some(700))];
+        assert_eq!(prepared.newest_modified_ms(Some(500)), Some(1500));
+        assert_eq!(prepared.newest_modified_ms(Some(2000)), Some(2000));
+        // 提出するファイルの更新時刻が分からなければ、分からないまま（sample_gate は「変わった」とみなす）
+        assert_eq!(prepared.newest_modified_ms(None), None);
+        let target = Target {
+            package: "abc480_a".to_string(),
+            bin: "main".to_string(),
+            language: Language::Cpp,
+        };
+        let entry = history::EntryView {
+            time_ms: 1000,
+            package: "abc480_a".to_string(),
+            bin: "main".to_string(),
+            kind: history::Kind::Test,
+            finish: Finish::Tested {
+                total: 2,
+                accepted: 2,
+                failed: 0,
+                unjudged: 0,
+                interrupted: false,
+                max_elapsed_ms: None,
+            },
+        };
+        assert_eq!(
+            sample_gate(
+                std::slice::from_ref(&entry),
+                &target,
+                prepared.newest_modified_ms(Some(500)),
+                true
+            ),
+            SampleGate::Failed {
+                reason: "サンプルテストのあとで、ファイルが変わっています".to_string()
+            }
+        );
+        prepared.expanded = vec![header(Some(900))];
+        assert_eq!(
+            sample_gate(
+                std::slice::from_ref(&entry),
+                &target,
+                prepared.newest_modified_ms(Some(500)),
+                true
+            ),
+            SampleGate::Passed { total: 2 }
+        );
+    }
+
+    // Phase 27（AC27-08・F10 の 9）：ネットワークに出る前に止めるもの。サンプルテストの確かめが先で、
+    // 文法の確かめはヘッダーを展開したときだけ
+    #[test]
+    fn refuses_before_the_network() {
+        use std::sync::Arc;
+        use std::sync::atomic::AtomicUsize;
+        let header = cpp_bundle::Header {
+            name: "seg.hpp".into(),
+            place: cpp_bundle::Place::Library,
+            path: PathBuf::from("seg.hpp"),
+            modified_ms: None,
+        };
+        let plain = prepared();
+        let expanded = Prepared {
+            language: Language::Cpp,
+            source: "// ---- 展開：seg.hpp ----\n".into(),
+            expanded: vec![header],
+            ..prepared()
+        };
+        let calls = Arc::new(AtomicUsize::new(0));
+        let check = |result: Result<(), String>| -> Option<SyntaxCheck> {
+            let calls = calls.clone();
+            Some(Box::new(move |source: &str| {
+                assert!(source.contains("展開：seg.hpp"));
+                calls.fetch_add(1, Ordering::SeqCst);
+                result
+            }))
+        };
+        let on = SubmitSettings {
+            test_before_submit: true,
+            confirm_dialog: true,
+        };
+        let off = SubmitSettings {
+            test_before_submit: false,
+            confirm_dialog: true,
+        };
+        let failed = SampleGate::Failed {
+            reason: "全 2 件中 AC 1 件".into(),
+        };
+        let passed = SampleGate::Passed { total: 2 };
+        // サンプルテストが通っていなければ、文法の確かめはしない
+        assert_eq!(
+            refusal_before_network(&failed, &on, &expanded, check(Ok(()))),
+            Some("サンプルテストが通っていないので、提出しません（全 2 件中 AC 1 件）".into())
+        );
+        assert_eq!(calls.load(Ordering::SeqCst), 0);
+        // 展開していなければ、文法の確かめはしない（AC27-10）
+        assert_eq!(
+            refusal_before_network(&passed, &on, &plain, check(Err("x".into()))),
+            None
+        );
+        assert_eq!(calls.load(Ordering::SeqCst), 0);
+        // 展開したら確かめる。通らなければ、その理由で止める
+        assert_eq!(
+            refusal_before_network(&passed, &on, &expanded, check(Err("文法のエラー".into()))),
+            Some("文法のエラー".into())
+        );
+        assert_eq!(
+            refusal_before_network(&passed, &on, &expanded, check(Ok(()))),
+            None
+        );
+        // 提出の前のサンプルテストがオフで通っていないときも、文法は確かめる
+        assert_eq!(
+            refusal_before_network(&failed, &off, &expanded, check(Ok(()))),
+            None
+        );
+        assert_eq!(calls.load(Ordering::SeqCst), 3);
+        // 確かめる手段がなければ送らない
+        assert!(
+            refusal_before_network(&passed, &on, &expanded, None)
+                .is_some_and(|reason| reason.contains("文法"))
+        );
+    }
+
+    // Phase 27（AC27-04・F10 の 10）：「コードをコピー」は、C++ の main.cpp なら展開したもの、ほかはファイルのまま
+    #[test]
+    fn copies_the_expanded_source() {
+        let place = CppPlace::new("copy");
+        std::fs::write(place.lib.join("seg.hpp"), "int seg();\n").unwrap();
+        std::fs::write(
+            place.dir.join("main.cpp"),
+            "#include \"seg.hpp\"\nint main() { return 0; }\n",
+        )
+        .unwrap();
+        let copied =
+            copy_source(&place.root, "abc480/abc480_a/main.cpp", &place.settings()).unwrap();
+        assert_eq!(
+            copied,
+            "// ---- 展開：seg.hpp ----\nint seg();\n// ---- ここまで：seg.hpp ----\nint main() { return 0; }\n"
+        );
+        // C++ のパッケージの main.cpp でないもの（ヘッダーなど）は、そのまま
+        std::fs::write(place.dir.join("note.hpp"), "#include \"seg.hpp\"\n").unwrap();
+        assert_eq!(
+            copy_source(&place.root, "abc480/abc480_a/note.hpp", &place.settings()).unwrap(),
+            "#include \"seg.hpp\"\n"
+        );
+        // ないファイル・作業領域の外
+        assert!(copy_source(&place.root, "abc480/none.cpp", &place.settings()).is_err());
+        std::fs::write(place.base.join("outside.cpp"), "int x;\n").unwrap();
+        assert!(copy_source(&place.root, "../outside.cpp", &place.settings()).is_err());
     }
 
     #[test]
@@ -2775,6 +3228,7 @@ mod tests {
             last_test: "なし".into(),
             warnings: vec!["注意".into()],
             judge_note: cpp::JUDGE_SUBMIT_NOTE,
+            headers: Vec::new(),
         };
         let message = confirmation.message();
         assert!(message.contains("言語：C++23 (GCC 15.2.0)"));
@@ -3102,6 +3556,7 @@ mod tests {
             last_test: "全 3 件中 AC 3 件（10/26 20:10）".into(),
             warnings: vec!["クレート「serde」は、ジャッジにありません".into()],
             judge_note: JUDGE_CRATES_NOTE,
+            headers: Vec::new(),
         };
         let message = confirmation.message();
         for part in [

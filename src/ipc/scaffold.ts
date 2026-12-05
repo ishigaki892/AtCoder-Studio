@@ -105,3 +105,8 @@ export function templateFiles(): Promise<TemplateFiles> {
 export function openTemplatesFolder(): Promise<void> {
   return invoke("open_templates_folder");
 }
+
+// C++ の自作のライブラリのフォルダ（アプリのフォルダの libraries/cpp/）を開く（なければ空のフォルダを作る。Phase 27）
+export function openLibraryFolder(): Promise<void> {
+  return invoke("open_library_folder");
+}
