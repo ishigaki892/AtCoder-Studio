@@ -2,6 +2,9 @@ mod atcoder_problems;
 mod commands;
 mod compare;
 mod cpp;
+// T3 で提出と「コードをコピー」につなぐまでは、テストからだけ使う
+#[allow(dead_code)]
+mod cpp_bundle;
 mod debug;
 mod history;
 mod images;
