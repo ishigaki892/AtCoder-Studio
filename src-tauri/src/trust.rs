@@ -111,11 +111,31 @@ pub fn inspect(root: &Path, home: Option<&Path>) -> Inspection {
     inspection
 }
 
+// 確認の画面に出す名前・パス。改行などの制御文字・行や段落の区切り・文字の向きを変える記号は「?」にする。
+// フォルダとファイルの名前は作業領域を作った人が決められるので、そのまま出すと、確認の画面に偽の文
+// （「（見つかりませんでした）」など）を書けるため（docs/bug-review-2026-12-05.md の N-6）
+fn displayable(text: &str) -> String {
+    text.chars()
+        .map(|c| {
+            let bidi = matches!(
+                c,
+                '\u{061C}' | '\u{200E}' | '\u{200F}' | '\u{202A}'..='\u{202E}' | '\u{2066}'..='\u{2069}'
+            );
+            if c.is_control() || matches!(c, '\u{2028}' | '\u{2029}') || bidi {
+                '?'
+            } else {
+                c
+            }
+        })
+        .collect()
+}
+
 // 確認の画面の本文
 pub fn confirmation_message(name: &str, inspection: &Inspection) -> String {
+    let name = displayable(name);
     let mut list = String::new();
     for shown in inspection.found.iter().take(MAX_SHOWN) {
-        list.push_str(&format!("・{shown}\n"));
+        list.push_str(&format!("・{}\n", displayable(shown)));
     }
     if inspection.found.len() > MAX_SHOWN {
         list.push_str(&format!(
@@ -132,15 +152,15 @@ pub fn confirmation_message(name: &str, inspection: &Inspection) -> String {
     format!(
         "「{name}」のコードの実行を許可しますか。\n\
          \n\
-         信頼すると、rust-analyzer（コードの解析）・実行・サンプルテストが使えるようになります。\
-         これらは、このフォルダの build.rs、依存クレートのビルドスクリプトと手続きマクロ、設定ファイルで指定されたプログラムを、\
-         あなたの権限で実行します。ファイルを開いただけで、保存の前にも実行されます。\n\
+         信頼すると、言語サーバー（rust-analyzer・clangd・basedpyright）・実行・テスト・デバッグ・提出が使えるようになります。\
+         これらは、このフォルダのコードや、build.rs、依存クレートのビルドスクリプトと手続きマクロ、設定ファイルで指定されたプログラムを、\
+         あなたの権限で実行します。Rust では、ファイルを開いただけで、保存の前にも実行されます。\n\
          \n\
-         見つかった設定ファイル：\n{list}\n\
+         見つかった Rust の設定ファイル：\n{list}\n\
          この確認は保護ではありません。信頼したあとは、悪意のあるコードの実行を防げません。\
          設定ファイルの調査には限界があり、ここに表示されないもの（依存クレートのコード、隠しフォルダなど）からも実行されることがあります。\n\
          \n\
-         信頼しない場合も、ファイルの表示と編集はできます。あとで信頼するときは、フォルダを開き直してください。"
+         信頼しない場合も、ファイルの表示と編集はできます。あとで信頼するときは、ファイル一覧の上の「信頼する…」を押してください。"
     )
 }
 
@@ -300,5 +320,28 @@ mod tests {
         assert!(!text.contains("・p20/build.rs"));
         assert!(text.contains("・ほか 5 件"));
         assert!(text.contains("すべては調べていません"));
+        // 信頼し直す方法は、今の画面のボタン（D-172）
+        assert!(none.contains("「信頼する…」を押してください"));
+        assert!(!none.contains("フォルダを開き直してください"));
+    }
+
+    // N-6：名前・パスの改行などの制御文字・区切り・文字の向きを変える記号は「?」にして出す（確認の画面に偽の文を書かせない）
+    #[test]
+    fn does_not_let_names_forge_the_message() {
+        let forged = Inspection {
+            found: vec![
+                "a\n（見つかりませんでした）\n\nb/build.rs".to_string(),
+                "c\u{2028}d\u{202E}e\r\u{85}\t/build.rs".to_string(),
+            ],
+            incomplete: false,
+        };
+        let text = confirmation_message("ws\n\n安全です", &forged);
+        assert!(text.contains("「ws??安全です」"));
+        assert!(text.contains("・a?（見つかりませんでした）??b/build.rs\n"));
+        assert!(text.contains("・c?d?e???/build.rs\n"));
+        // 偽の行は、行の頭に出ない
+        assert!(!text.lines().any(|line| line == "（見つかりませんでした）"));
+        // 日本語・空白はそのまま
+        assert_eq!(displayable("問題 A_1.rs"), "問題 A_1.rs");
     }
 }

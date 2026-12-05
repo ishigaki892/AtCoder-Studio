@@ -198,8 +198,11 @@ pub fn find(
     library: Option<&Path>,
 ) -> Result<Found, FindError> {
     let mut command = Command::new(interpreter);
+    // 作業のフォルダは作業領域の外（/）にする。引数はどれも絶対パスなので、場所には頼らない。
+    // 処理系が pyenv・asdf・mise などの shim だと、作業のフォルダの .python-version・.tool-versions などで動かすプログラムを選ぶので、
+    // 信頼していない作業領域の「コードをコピー」から、作業領域のファイルが動かすプログラムを選べないようにする（N-3）
     command
-        .current_dir(package_dir)
+        .current_dir("/")
         .args(["-I", "-B", "-c", FIND])
         .arg(main)
         .arg(package_dir)
@@ -461,6 +464,27 @@ mod tests {
         command.current_dir(dir).args(["-E", "-B", script]);
         crate::toolchain::clear_ide_env(&mut command);
         command.output().unwrap()
+    }
+
+    // N-3：import をたどる処理系は、作業領域の外（/）で動かす（shim が、作業のフォルダの .python-version などで
+    // 動かすプログラムを選ばないように）。作業のフォルダを記録するだけの偽の処理系で確かめる
+    #[test]
+    fn runs_the_interpreter_outside_the_workspace() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = temp_dir("cwd");
+        let record = dir.join("cwd.txt");
+        let shim = dir.join("python3");
+        write(
+            &shim,
+            &format!("#!/bin/sh\npwd -P > '{}'\n", record.display()),
+        );
+        std::fs::set_permissions(&shim, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let package = dir.join("ws/pkg");
+        write(&package.join("main.py"), "print(1)\n");
+        write(&package.join(".python-version"), "system\n");
+        let _ = find(&shim, &package.join("main.py"), &package, None);
+        assert_eq!(std::fs::read_to_string(&record).unwrap().trim(), "/");
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

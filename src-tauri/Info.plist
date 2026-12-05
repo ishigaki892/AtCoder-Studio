@@ -1,0 +1,12 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<!--
+  Tauri が作る Info.plist に足す項目（docs/bug-review-2026-12-05.md の N-5）。
+  - NSAppleEventsUsageDescription：ゴミ箱に移すときに Finder を操作する許可を求める画面の説明
+-->
+<plist version="1.0">
+<dict>
+    <key>NSAppleEventsUsageDescription</key>
+    <string>ファイルやフォルダをゴミ箱に移すときに、Finder を使います。</string>
+</dict>
+</plist>

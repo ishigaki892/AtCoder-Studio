@@ -185,6 +185,18 @@ fn ensure_dir_inside(root: &Path, dir: &Path) -> Result<(), String> {
             relative(root, dir)
         ));
     }
+    // 作る前に、いちばん近いある親（リンクは解決する）が作業領域の中かを確かめる。途中のフォルダが外を指すリンクのとき、
+    // 外にフォルダを作ってから断ることのないように（docs/bug-review-2026-12-05.md の N-7）
+    let existing = dir.ancestors().find(|path| path.exists());
+    if !existing
+        .and_then(|path| path.canonicalize().ok())
+        .is_some_and(|real| real.starts_with(root))
+    {
+        return Err(format!(
+            "「{}」が作業領域の外にあります",
+            relative(root, dir)
+        ));
+    }
     std::fs::create_dir_all(dir).map_err(|_| format!("「{}」を作れません", relative(root, dir)))?;
     if !dir.canonicalize().is_ok_and(|real| real.starts_with(root)) {
         return Err(format!(
@@ -1456,6 +1468,21 @@ mod tests {
             Err("取れません".to_string())
         );
         assert!(!root.0.join("abc480").exists());
+    }
+
+    // N-7：途中のフォルダが外を指すリンクのとき、外にフォルダを作ってから断らない（作る前に断る）
+    #[test]
+    fn does_not_create_folders_through_outside_links() {
+        let root = TempDir::new("through");
+        let outside = TempDir::new("through-target");
+        std::fs::create_dir_all(root.0.join("pkg")).unwrap();
+        std::os::unix::fs::symlink(&outside.0, root.0.join("pkg/test")).unwrap();
+        let error = ensure_dir_inside(&root.0, &root.0.join("pkg/test/main/deep")).unwrap_err();
+        assert!(error.contains("作業領域の外"), "{error}");
+        assert_eq!(std::fs::read_dir(&outside.0).unwrap().count(), 0);
+        // 中なら、深いところまで作る
+        ensure_dir_inside(&root.0, &root.0.join("pkg/examples/a/b")).unwrap();
+        assert!(root.0.join("pkg/examples/a/b").is_dir());
     }
 
     fn tasks(names: &[&str]) -> Vec<TaskEntry> {

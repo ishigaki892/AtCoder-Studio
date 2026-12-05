@@ -158,7 +158,7 @@ fn with_session_fallback(
 // 公開されているページを、ログインなしで curl で取得する。https だけを許し、リダイレクトの先も https に限る
 fn fetch_public(url: &str) -> Result<String, FetchError> {
     wait_for_interval();
-    let output = Command::new("/usr/bin/curl")
+    let output = crate::session::curl()
         .args([
             "--silent",
             "--show-error",

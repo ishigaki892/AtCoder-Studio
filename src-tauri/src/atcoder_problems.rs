@@ -3,10 +3,11 @@
 // 決まりは「1 秒より長くあけて読む」（api.md の Caution）。IDE は 2 秒あける。
 // データのファイルはアプリのフォルダの atcoder-problems/ に保存し、保存から 24 時間たっていたら読み直す。
 // 読めなかったときは保存してあるものを使う。中身の形を確かめてから保存する（形が違うものは保存しない）。
-// 読み方：/usr/bin/curl・https だけ・--compressed・リダイレクトはたどらない・Cookie は付けない・30 秒・50 MB
+// 読み方：/usr/bin/curl（~/.curlrc は読まない）・https だけ・--compressed・リダイレクトはたどらない・Cookie は付けない・30 秒・
+// 50 MB（受け取る大きさと、展開したあとの大きさ）
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
-use std::process::Command;
+use std::process::Stdio;
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant, SystemTime};
 
@@ -21,6 +22,8 @@ const SPACING: Duration = Duration::from_secs(2);
 pub const MAX_AGE: Duration = Duration::from_secs(24 * 60 * 60);
 const TIMEOUT_SECS: &str = "30";
 const MAX_BYTES_ARG: &str = "50000000";
+// 展開したあとの大きさの上限（N-4）。いちばん大きい contest-problem.json は 3.3 MB（2026-12-02 に保存したもの）
+const MAX_OUTPUT_BYTES: u64 = 50_000_000;
 // 一度に聞いてよい問題の数
 const MAX_IDS: usize = 200;
 
@@ -943,7 +946,7 @@ pub fn fetch(url: &str) -> Result<String, String> {
         return Err("AtCoder Problems の URL ではありません".to_string());
     }
     wait_for_spacing();
-    let output = Command::new("/usr/bin/curl")
+    let child = crate::session::curl()
         .args([
             "--silent",
             "--show-error",
@@ -957,8 +960,18 @@ pub fn fetch(url: &str) -> Result<String, String> {
             MAX_BYTES_ARG,
             url,
         ])
-        .output()
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
         .map_err(|error| format!("curl を起動できません：{error}"))?;
+    // --max-filesize は圧縮した大きさにしか効かないので、展開したあとの大きさも抑える（N-4）
+    let Some(output) = crate::session::read_limited(child, MAX_OUTPUT_BYTES)? else {
+        return Err(format!(
+            "AtCoder Problems のデータが大きすぎるので読みません（{} MB を超えています）",
+            MAX_OUTPUT_BYTES / 1_000_000
+        ));
+    };
     if !output.status.success() {
         return Err(crate::session::curl_failure(
             "AtCoder Problems のデータを読めません",

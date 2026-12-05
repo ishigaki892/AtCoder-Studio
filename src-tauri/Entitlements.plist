@@ -1,0 +1,12 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<!--
+  配るアプリの entitlements（Hardened Runtime を付けたときに要るもの。docs/bug-review-2026-12-05.md の N-5）。
+  - automation.apple-events：ファイル・フォルダをゴミ箱に移すとき、trash クレートが osascript で Finder に頼む（Apple Events）ため
+-->
+<plist version="1.0">
+<dict>
+    <key>com.apple.security.automation.apple-events</key>
+    <true/>
+</dict>
+</plist>

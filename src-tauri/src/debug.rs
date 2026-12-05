@@ -702,9 +702,7 @@ impl Shared {
                 );
             }
             "process" => {
-                self.lock_state().debuggee_pid = body["systemProcessId"]
-                    .as_i64()
-                    .and_then(|pid| i32::try_from(pid).ok());
+                self.lock_state().debuggee_pid = debuggee_pid_of(body);
             }
             "exited" => {
                 let code = body["exitCode"]
@@ -1268,6 +1266,16 @@ impl Client {
     }
 }
 
+// process の知らせの、デバッグ対象の pid。止めるときに SIGKILL を送る先になるので、1 より大きく、IDE 自身でないものだけを使う。
+// -1 は「送れるすべてのプロセス」、0 は IDE のプロセスグループ、1 は launchd になるため
+// （ポートを横取りした偽の debugpy が送ってきても、利用者のプロセスをまとめて止めない。docs/bug-review-2026-12-05.md の N-2）
+fn debuggee_pid_of(body: &Value) -> Option<i32> {
+    body["systemProcessId"]
+        .as_i64()
+        .and_then(|pid| i32::try_from(pid).ok())
+        .filter(|&pid| pid > 1 && pid as u32 != std::process::id())
+}
+
 // pid のプロセスがあるか（回収されていないものを含む）
 fn alive(pid: i32) -> bool {
     // SAFETY: シグナル 0 は送らずに、あるかだけを確かめる
@@ -1714,6 +1722,27 @@ mod tests {
     fn write(path: &Path, text: &str) {
         fs::create_dir_all(path.parent().unwrap()).unwrap();
         fs::write(path, text).unwrap();
+    }
+
+    // N-2：止めるときに SIGKILL を送る先にならない pid（-1・0・1・IDE 自身・範囲の外・数でない）は使わない
+    #[test]
+    fn accepts_only_plausible_debuggee_pids() {
+        let pid = |value: Value| debuggee_pid_of(&json!({ "systemProcessId": value }));
+        assert_eq!(pid(json!(12345)), Some(12345));
+        assert_eq!(pid(json!(2)), Some(2));
+        for bad in [
+            json!(-1),
+            json!(0),
+            json!(1),
+            json!(std::process::id()),
+            json!(i64::from(i32::MAX) + 1),
+            json!(i64::from(i32::MIN) - 1),
+            json!("123"),
+            Value::Null,
+        ] {
+            assert_eq!(pid(bad.clone()), None, "{bad}");
+        }
+        assert_eq!(debuggee_pid_of(&json!({})), None);
     }
 
     #[test]

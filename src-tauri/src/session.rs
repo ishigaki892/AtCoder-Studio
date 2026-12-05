@@ -2,7 +2,8 @@
 //
 // - ログインは、IDE が開く別の窓（保存しない WebView、IDE の権限なし）で利用者が行う。IDE はパスワードを扱わない
 // - ログインのあとに Cookie の REVEL_SESSION だけを読み、macOS の Keychain に置く（/usr/bin/security。値は標準入力で渡す）
-// - Cookie の値は、コマンドの引数・ファイル・記録・画面・WebView に出さない。curl にも、設定として標準入力から渡す
+// - Cookie の値は、コマンドの引数・ファイル・記録・画面・WebView に出さない。curl にも、設定として標準入力から渡す。
+//   curl には利用者の ~/.curlrc を読ませない（-q。N-1）
 // - サーバーが応答で REVEL_SESSION を入れ替えたら、Keychain の値も置き換える（docs/phase6/01-pre-start-research.md §8.1）
 // - ログインのページへ移されたら、ログインが切れたとみなし、Keychain の値を消す
 //
@@ -349,7 +350,7 @@ impl Client {
                 quote_config(&format!("{key}={value}"))
             ));
         }
-        let mut command = Command::new("/usr/bin/curl");
+        let mut command = curl();
         command.args([
             "--silent",
             "--show-error",
@@ -380,51 +381,82 @@ impl Client {
             .ok_or_else(|| "curl に渡せません".to_string())?
             .write_all(config.as_bytes())
             .map_err(|error| format!("curl に渡せません：{error}"))?;
-        // 標準エラーは別のスレッドで読み、標準出力は上限まで読む（超えたら止める。V-5）
-        let mut stderr = child
-            .stderr
-            .take()
-            .ok_or_else(|| "curl が終わりません".to_string())?;
-        let errors = std::thread::spawn(move || {
-            let mut bytes = Vec::new();
-            let _ = std::io::Read::read_to_end(
-                &mut std::io::Read::take(&mut stderr, 64 * 1024),
-                &mut bytes,
-            );
-            bytes
-        });
         let limit = if compressed {
             MAX_OUTPUT_COMPRESSED
         } else {
             MAX_OUTPUT_PLAIN
         };
-        let mut stdout = Vec::new();
-        if let Some(out) = child.stdout.take() {
-            let _ =
-                std::io::Read::read_to_end(&mut std::io::Read::take(out, limit + 1), &mut stdout);
-        }
-        if stdout.len() as u64 > limit {
-            let _ = child.kill();
-            let _ = child.wait();
+        let Some(output) = read_limited(child, limit)? else {
             return Err(format!(
                 "AtCoder からの応答が大きすぎるので読みません（{} MB を超えています）",
                 limit / 1_000_000
             ));
-        }
-        let status = child
-            .wait()
-            .map_err(|error| format!("curl が終わりません：{error}"))?;
-        let stderr = errors.join().unwrap_or_default();
-        if !status.success() {
+        };
+        if !output.status.success() {
             return Err(curl_failure(
                 "AtCoder につながりません",
-                status.code(),
-                &String::from_utf8_lossy(&stderr),
+                output.status.code(),
+                &String::from_utf8_lossy(&output.stderr),
             ));
         }
-        let text = String::from_utf8_lossy(&stdout);
+        let text = String::from_utf8_lossy(&output.stdout);
         Ok(split_response(&text))
     }
+}
+
+// curl を起動する命令。最初の引数を -q にして、利用者の ~/.curlrc（CURL_HOME・XDG_CONFIG_HOME のものも）を読ませない。
+// location・trace-ascii・verbose などが書いてあると、Cookie が別のホスト・ファイル・エラー文に出るため
+// （docs/bug-review-2026-12-05.md の N-1）。-q は最初の引数のときだけ効くので、ほかの引数はこのあとに足す
+pub(crate) fn curl() -> Command {
+    let mut command = Command::new("/usr/bin/curl");
+    command.arg("-q");
+    command
+}
+
+// 終わった curl の出力。標準出力は上限まで、標準エラーは 64 KiB まで
+pub(crate) struct CurlOutput {
+    pub status: std::process::ExitStatus,
+    pub stdout: Vec<u8>,
+    pub stderr: Vec<u8>,
+}
+
+// 標準出力・標準エラーを piped にして起動した curl を、終わるまで読む。標準エラーは別のスレッドで読み、
+// 標準出力は limit まで読む。超えたら止めて None を返す（--max-filesize は受け取る〔圧縮した〕大きさにしか効かないので、
+// 展開したあとの大きさはここで抑える。V-5・N-4）
+pub(crate) fn read_limited(
+    mut child: std::process::Child,
+    limit: u64,
+) -> Result<Option<CurlOutput>, String> {
+    let mut stderr = child
+        .stderr
+        .take()
+        .ok_or_else(|| "curl が終わりません".to_string())?;
+    let errors = std::thread::spawn(move || {
+        let mut bytes = Vec::new();
+        let _ = std::io::Read::read_to_end(
+            &mut std::io::Read::take(&mut stderr, 64 * 1024),
+            &mut bytes,
+        );
+        bytes
+    });
+    let mut stdout = Vec::new();
+    if let Some(out) = child.stdout.take() {
+        let _ = std::io::Read::read_to_end(&mut std::io::Read::take(out, limit + 1), &mut stdout);
+    }
+    if stdout.len() as u64 > limit {
+        let _ = child.kill();
+        let _ = child.wait();
+        return Ok(None);
+    }
+    let status = child
+        .wait()
+        .map_err(|error| format!("curl が終わりません：{error}"))?;
+    let stderr = errors.join().unwrap_or_default();
+    Ok(Some(CurlOutput {
+        status,
+        stdout,
+        stderr,
+    }))
 }
 
 // ログインのページへの移動か（/login、https://atcoder.jp/login?...）
@@ -786,6 +818,72 @@ pub(crate) mod tests {
             format!("{head}\n{}", String::from_utf8(body).unwrap())
         });
         (url, handle)
+    }
+
+    // N-1（docs/bug-review-2026-12-05.md）：利用者の ~/.curlrc を読まない
+    // （読むと、location・trace-ascii・verbose などで Cookie が別のホスト・ファイル・エラー文に出る）
+    #[test]
+    fn curl_ignores_user_curlrc() {
+        let home =
+            std::env::temp_dir().join(format!("atcoder-studio-curlrc-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&home);
+        std::fs::create_dir_all(&home).unwrap();
+        std::fs::write(home.join(".curlrc"), "header = \"X-From-Curlrc: 1\"\n").unwrap();
+        let send = |mut command: Command| {
+            let (url, server) =
+                serve_once("HTTP/1.1 200 OK\r\nContent-Length: 0\r\nConnection: close\r\n\r\n");
+            let status = command
+                .env("HOME", &home)
+                .env("CURL_HOME", &home)
+                .env("XDG_CONFIG_HOME", &home)
+                .args([
+                    "--silent",
+                    "--proto",
+                    "=http",
+                    "--max-time",
+                    "10",
+                    url.as_str(),
+                ])
+                .stdout(Stdio::null())
+                .status()
+                .unwrap();
+            assert!(status.success());
+            server.join().unwrap().to_ascii_lowercase()
+        };
+        // 確かめ方が正しいこと：-q がなければ、この HOME の .curlrc を読む
+        assert!(send(Command::new("/usr/bin/curl")).contains("x-from-curlrc"));
+        assert!(!send(curl()).contains("x-from-curlrc"));
+        let _ = std::fs::remove_dir_all(&home);
+    }
+
+    // V-5・N-4：出力が上限を超えたら、読むのをやめて止める（終わらない出力でも待ち続けない）。上限までなら全部読む
+    #[test]
+    fn read_limited_stops_at_the_limit() {
+        let spawn = |script: &str| {
+            Command::new("/bin/sh")
+                .args(["-c", script])
+                .stdin(Stdio::null())
+                .stdout(Stdio::piped())
+                .stderr(Stdio::piped())
+                .spawn()
+                .unwrap()
+        };
+        assert!(
+            read_limited(spawn("exec /usr/bin/yes"), 1000)
+                .unwrap()
+                .is_none()
+        );
+        assert!(
+            read_limited(spawn("head -c 1001 /dev/zero"), 1000)
+                .unwrap()
+                .is_none()
+        );
+        let output = read_limited(spawn("head -c 1000 /dev/zero; echo oops >&2; exit 3"), 1000)
+            .unwrap()
+            .unwrap();
+        assert_eq!(output.stdout.len(), 1000);
+        assert_eq!(output.stderr, b"oops\n");
+        assert_eq!(output.status.code(), Some(3));
     }
 
     #[test]

@@ -7,7 +7,6 @@
 // 取得は /usr/bin/curl・https だけ・リダイレクトはたどらない・Cookie は付けない・問題ページと同じ 1 秒の間隔
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
-use std::process::Command;
 
 use crate::problem::ProblemId;
 use crate::sanitize::{IMAGE_NOTE, ImageTag, ImageView, sanitize_with};
@@ -213,7 +212,7 @@ pub fn fetch_image(url: &str) -> Result<Vec<u8>, FetchFailure> {
         return Err(FetchFailure::Image);
     }
     crate::problem::wait_for_interval();
-    let output = Command::new("/usr/bin/curl")
+    let output = crate::session::curl()
         .args([
             "--silent",
             "--fail",

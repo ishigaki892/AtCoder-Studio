@@ -18,6 +18,8 @@ use serde::{Deserialize, Serialize};
 const DEFAULT_1200_SINCE: i64 = 1_761_955_200;
 // 予想 diff を出すのに要る人数（AtCoder Problems と同じ）
 const MIN_DIFFICULTY_USERS: usize = 40;
+// これより難しい推定（直す前）は信用できないとして出さない（AtCoder Problems と同じ。D-277）
+const MAX_DIFFICULTY: i64 = 6000;
 // 展開した順位表の大きさの上限（D-233。ABC481 は 9.7 MB）
 const MAX_STANDINGS_BYTES: usize = 50_000_000;
 
@@ -255,8 +257,9 @@ pub fn raw_performance(aperfs: &[f64], rank: f64) -> f64 {
     (upper + lower) / 2.0
 }
 
-// 解けた人数の期待値が accepted と等しくなる難易度（直す前。AtCoder Problems の _fit_1plm_binary_search）
-pub fn raw_difficulty(ratings: &[f64], accepted: usize) -> i64 {
+// 解けた人数の期待値が accepted と等しくなる難易度（直す前。AtCoder Problems の _fit_1plm_binary_search）。
+// accepted は、参加しない確率で割った人数（小数）のこともある
+pub fn raw_difficulty(ratings: &[f64], accepted: f64) -> i64 {
     let (mut lower, mut upper) = (-10000i64, 10000i64);
     while upper - lower > 1 {
         let middle = (upper + lower).div_euclid(2);
@@ -264,13 +267,43 @@ pub fn raw_difficulty(ratings: &[f64], accepted: usize) -> i64 {
             .iter()
             .map(|rating| 1.0 / (1.0 + 6f64.powf((middle as f64 - rating) / 400.0)))
             .sum();
-        if expected < accepted as f64 {
+        if expected < accepted {
             upper = middle;
         } else {
             lower = middle;
         }
     }
     lower
+}
+
+// 参加しない確率も合わせて推定した難易度（直す前。AtCoder Problems の fit_3plm_irt。AGC の A に使う。D-277）。
+// 参加しない確率 q を 0 から 0.025 ずつ 0.5 未満まで試し、解けた人数を (1 − q) で割った人数で難易度を求め、
+// 「参加して解ける確率 =（1 − q）× ロジスティック」の対数尤度がいちばん大きいものを選ぶ。
+// q は AtCoder Problems と同じく足していく（20 回）。尤度が同じなら、難易度の大きいほう（Python の max と同じ）
+pub fn raw_difficulty_with_retreat(ratings: &[f64], solved: &[bool]) -> i64 {
+    let discrimination = 6f64.ln() / 400.0;
+    let accepted = solved.iter().filter(|solved| **solved).count() as f64;
+    let mut best: Option<(f64, i64)> = None;
+    let mut retreat = 0.0f64;
+    while retreat < 0.5 {
+        let participate = 1.0 - retreat;
+        let difficulty = raw_difficulty(ratings, accepted / participate);
+        let likelihood: f64 = ratings
+            .iter()
+            .zip(solved)
+            .map(|(rating, solved)| {
+                // AtCoder Problems の safe_sigmoid・safe_log と同じ
+                let x = discrimination * (rating - difficulty as f64);
+                let p = participate / (1.0 + (-x).min(750.0).exp());
+                (if *solved { p } else { 1.0 - p }).max(1e-100).ln()
+            })
+            .sum();
+        if best.is_none_or(|(l, d)| likelihood > l || (likelihood == l && difficulty > d)) {
+            best = Some((likelihood, difficulty));
+        }
+        retreat += 0.025;
+    }
+    best.map_or(0, |(_, difficulty)| difficulty)
 }
 
 // ABC の A・B（ABC042 から）。高いレートの人が飛ばすことがあるので、Rated の人だけで推定する（AtCoder Problems と同じ）
@@ -280,6 +313,11 @@ fn very_easy(task: &str) -> bool {
             .and_then(|number| number.parse::<u32>().ok())
             .is_some_and(|number| number >= 42)
     }) && (task.ends_with("_a") || task.ends_with("_b"))
+}
+
+// AGC の A。解かずに去る人が多いので、提出のない人も入れ、参加しない確率も合わせて推定する（AtCoder Problems と同じ。D-277）
+fn agc_easiest(task: &str) -> bool {
+    task.starts_with("agc") && task.ends_with("_a")
 }
 
 // 自分の順位
@@ -384,12 +422,24 @@ pub fn summarize(standings: &StandingsJson, user: Option<&str>, kind: Kind, star
         }
         summary.performance = Some(positivize(x).round() as i64);
     }
+    // 予想 diff の内部のレート（D-277）。AtCoder Problems は終わったあとの順位表を使い、Rated の人の参加回数には
+    // その回が入っている（【手元】ABC486 の順位表。2026-12-02）。開催中はまだ入っていない【推測】ので、
+    // Rated で提出のある人は 1 を足してそろえる（提出のない人は Rated にならない。AGC の A では計算に入る）。
+    // 予想 perf（上）は変えない
+    let difficulty_rating = |row: &Row| {
+        let competitions = if !standings.fixed && row.is_rated && row.total_result.count > 0 {
+            row.competitions + 1
+        } else {
+            row.competitions
+        };
+        inner_rating(before(row), competitions)
+    };
     summary.difficulties = standings
         .task_info
         .iter()
         .map(|info| TaskDifficulty {
             task: info.task_screen_name.clone(),
-            difficulty: difficulty_of(rows, &info.task_screen_name, &before),
+            difficulty: difficulty_of(rows, &info.task_screen_name, &difficulty_rating),
         })
         .collect();
     summary
@@ -500,8 +550,8 @@ pub fn virtual_place(
     place
 }
 
-// 1 問の予想 diff（D-232）。満点で AC の人を「解けた」とする
-fn difficulty_of(rows: &[Row], task: &str, before: &dyn Fn(&Row) -> i64) -> Option<i64> {
+// 1 問の予想 diff（D-232・D-277）。満点で AC の人を「解けた」とする。rating は内部のレート（使えない人は None）
+fn difficulty_of(rows: &[Row], task: &str, rating: &dyn Fn(&Row) -> Option<f64>) -> Option<i64> {
     let score = |row: &Row| {
         row.task_results
             .get(task)
@@ -512,22 +562,31 @@ fn difficulty_of(rows: &[Row], task: &str, before: &dyn Fn(&Row) -> i64) -> Opti
         return None;
     }
     let easy = very_easy(task);
-    let users: Vec<(&Row, f64)> = rows
+    let agc_a = agc_easiest(task);
+    let users: Vec<(f64, bool)> = rows
         .iter()
-        .filter(|row| row.total_result.count > 0 && (!easy || row.is_rated))
-        .filter_map(|row| Some((row, inner_rating(before(row), row.competitions)?)))
-        .collect();
-    let accepted = users
-        .iter()
-        .filter(|(row, _)| {
-            score(row) == max_score && row.task_results.get(task).is_some_and(|r| r.status == 1)
+        .filter(|row| agc_a || (row.total_result.count > 0 && (!easy || row.is_rated)))
+        .filter_map(|row| {
+            let solved = score(row) == max_score
+                && row.task_results.get(task).is_some_and(|r| r.status == 1);
+            Some((rating(row)?, solved))
         })
-        .count();
+        .collect();
+    let accepted = users.iter().filter(|(_, solved)| *solved).count();
     if users.len() < MIN_DIFFICULTY_USERS || accepted == 0 || accepted == users.len() {
         return None;
     }
-    let ratings: Vec<f64> = users.iter().map(|(_, rating)| *rating).collect();
-    Some(positivize(raw_difficulty(&ratings, accepted) as f64).round() as i64)
+    let ratings: Vec<f64> = users.iter().map(|(rating, _)| *rating).collect();
+    let raw = if agc_a {
+        let solved: Vec<bool> = users.iter().map(|(_, solved)| *solved).collect();
+        raw_difficulty_with_retreat(&ratings, &solved)
+    } else {
+        raw_difficulty(&ratings, accepted as f64)
+    };
+    if raw > MAX_DIFFICULTY {
+        return None;
+    }
+    Some(positivize(raw as f64).round() as i64)
 }
 
 // ---- 追跡するユーザー（Phase 31。D-253） ----
@@ -912,11 +971,53 @@ mod tests {
     fn computes_difficulty_where_half_is_expected_to_solve() {
         // 全員が 1000 なら、半分が解けたときの難易度は 1000
         let ratings = vec![1000.0; 100];
-        assert_eq!(raw_difficulty(&ratings, 50), 1000);
+        assert_eq!(raw_difficulty(&ratings, 50.0), 1000);
         // 解けた人が多いほど易しい
-        assert!(raw_difficulty(&ratings, 90) < 1000);
+        assert!(raw_difficulty(&ratings, 90.0) < 1000);
         assert!(very_easy("abc481_a") && very_easy("abc042_b"));
         assert!(!very_easy("abc481_c") && !very_easy("abc041_a") && !very_easy("arc200_a"));
+    }
+
+    #[test]
+    fn estimates_the_retreat_rate_like_atcoder_problems() {
+        // 見本の値は、AtCoder Problems の fit_3plm_irt・_fit_1plm_binary_search を Python で動かしたもの（2026-12-02）。
+        // 参加しない確率 0.05 を選び、2393 になる（参加しない確率を考えなければ 2426）
+        let ratings: Vec<f64> = (0..60).map(|i| 1500.0 + 25.0 * i as f64).collect();
+        let solved: Vec<bool> = (0..60).map(|i| i >= 30 && i % 4 != 0).collect();
+        let accepted = solved.iter().filter(|solved| **solved).count() as f64;
+        assert_eq!(raw_difficulty_with_retreat(&ratings, &solved), 2393);
+        assert_eq!(raw_difficulty(&ratings, accepted), 2426);
+        assert!(agc_easiest("agc079_a") && !agc_easiest("agc079_b") && !agc_easiest("abc481_a"));
+    }
+
+    #[test]
+    fn treats_agc_a_and_extreme_difficulties_like_atcoder_problems() {
+        // 40 人が提出し、20 人が x_a（AGC の A なら agc900_a）を解いた。提出していない 40 人もレートがある
+        let make = |task: &str, rating: i64| {
+            let mut rows: Vec<String> = (1..=40)
+                .map(|i| {
+                    let solved: &[&str] = if i <= 20 { &[task, "z"] } else { &["z"] };
+                    row(&format!("u{i}"), i, true, rating, 10, solved)
+                })
+                .collect();
+            rows.extend((41..=80).map(|i| row(&format!("idle{i}"), 41, true, rating, 10, &[])));
+            standings(true, &[task], &rows)
+        };
+        let difficulty = |data: &StandingsJson| {
+            summarize(data, None, Kind::Rated(ABC), 0).difficulties[0].difficulty
+        };
+        // AGC の A 以外は、提出した 40 人の半分が解いた：内部のレートと同じ
+        let inner = inner_rating(1000, 10).unwrap();
+        let b = difficulty(&make("agc900_b", 1000)).unwrap();
+        assert!((b as f64 - inner).abs() <= 2.0, "{b}");
+        // AGC の A は、提出していない 40 人も入れ、参加しない確率も合わせて推定する
+        let ratings = vec![inner; 80];
+        let solved: Vec<bool> = (1..=80).map(|i| i <= 20).collect();
+        let a = difficulty(&make("agc900_a", 1000)).unwrap();
+        assert_eq!(a, raw_difficulty_with_retreat(&ratings, &solved));
+        assert_ne!(a, b);
+        // 直す前の推定が 6000 を超えたら出さない
+        assert_eq!(difficulty(&make("agc900_b", 9000)), None);
     }
 
     #[test]
@@ -957,9 +1058,20 @@ mod tests {
         assert!((inner - 1156.8).abs() < 0.5, "{inner}");
         let performance = summary.performance.unwrap();
         assert!((1450..1520).contains(&performance), "{performance}");
-        // x_c は 50 人（提出あり・参加したことがある。Unrated の me2 も入る）のうち 25 人が解いた：内部のレートと同じ
+        // x_c は 50 人（提出あり・参加したことがある。Unrated の me2 も入る）のうち 25 人が解いた：内部のレートと同じ。
+        // 開催中なので、Rated の人は参加回数に 1 を足す（D-277）。49 人が 11 回、Unrated の me2 だけ 10 回
         let c = summary.difficulties[0].difficulty.unwrap();
-        assert!((c as f64 - inner).abs() <= 2.0, "{c}");
+        let inner_after = inner_rating(1000, 11).unwrap();
+        assert!((c as f64 - inner_after).abs() <= 2.0, "{c}");
+        // 終わったあと（Fixed）は、参加回数をそのまま使う
+        let fixed = summarize(
+            &standings(true, &["x_c", "x_d"], &rows),
+            Some("me"),
+            Kind::Rated(ABC),
+            1_800_000_000,
+        );
+        let c_fixed = fixed.difficulties[0].difficulty.unwrap();
+        assert!((c_fixed as f64 - inner).abs() <= 2.0, "{c_fixed}");
         // x_d は 45 人が解いた。x_c より易しい
         assert!(summary.difficulties[1].difficulty.unwrap() < c);
         assert_eq!(summary.note, None);
