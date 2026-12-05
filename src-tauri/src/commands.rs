@@ -969,6 +969,7 @@ fn cpp_settings_of(app: &AppHandle) -> CppSettings {
     app_dir(app)
         .map(|dir| CppSettings {
             ac_library: cpp::ac_library_dir(&dir),
+            library: cpp::library_dir(&dir),
             ..storage::cpp_settings(&dir)
         })
         .unwrap_or_default()
@@ -1317,8 +1318,9 @@ pub async fn atcoder_submit(
         return Err("別の処理を実行中です".to_string());
     }
     let dir = package_dir(&root, &target)?;
-    // C++ のコンパイラの設定（版の注意に使う。D-209）
-    let cpp_settings = storage::cpp_settings(&app_dir(&app)?);
+    // C++ のコンパイラの設定（版の注意に使う。D-209）と、AC Library・libraries/cpp の場所（展開と文法の確かめに使う。
+    // Phase 27。D-248）
+    let cpp_settings = cpp_settings_of(&app);
     // Python の処理系の設定（提出の言語と、import・版の注意に使う。D-224）
     let python_settings = storage::python_settings(&app_dir(&app)?);
     // 実行履歴に残す先。UTF-8 で表せないパスの作業領域は、記録しない（record_history と同じ）
@@ -1351,7 +1353,7 @@ pub async fn atcoder_submit(
                     .ok()
                     .map(|(_, number)| number);
                 (
-                    submit::prepare_cpp(&root, &dir, version.as_deref())?,
+                    submit::prepare_cpp(&root, &dir, version.as_deref(), &cpp_settings)?,
                     vec![cpp::BIN.to_string()],
                 )
             }
@@ -1368,6 +1370,19 @@ pub async fn atcoder_submit(
         let has_cases = toolchain::test_dir(&dir, &bins, &target.bin)
             .dir
             .is_some_and(|tests| run::has_test_cases(&tests));
+        // C++ でヘッダーを展開したときの、送る前の文法の確かめ（Phase 27。F10 の 9。g++ がなければ送らない）
+        let syntax_check: Option<submit::SyntaxCheck> = (target.language == Language::Cpp)
+            .then(|| {
+                let dir = dir.clone();
+                Box::new(move |source: &str| {
+                    let compiler = cpp::find_compiler(&cpp_settings).map_err(|reason| {
+                        format!(
+                            "ヘッダーを展開したものの文法を確かめる g++ がないので、提出しません（{reason}）"
+                        )
+                    })?;
+                    cpp::check_syntax(&compiler, &dir, source, &cpp_settings)
+                }) as submit::SyntaxCheck
+            });
         submit::submit(
             &app,
             prepared,
@@ -1379,6 +1394,7 @@ pub async fn atcoder_submit(
             submit::SubmitChecks {
                 settings,
                 has_cases,
+                syntax_check,
             },
         )
     })
@@ -1396,6 +1412,22 @@ pub fn atcoder_submissions(state: State<'_, submit::SubmitState>) -> Vec<Submiss
 #[tauri::command]
 pub fn atcoder_refresh_submission(key: u64, app: AppHandle) -> Result<SubmissionView, String> {
     submit::refresh(&app, key)
+}
+
+// 「コードをコピーして公式の提出ページを開く」でコピーする中身（Phase 27。F10 の 10）。file は作業領域からのパス。
+// C++ の main.cpp なら、提出と同じく展開したもの（文法の確かめはしない）。ほかはファイルのまま。
+// コピーは画面が行う。保存は画面が先に済ませる
+#[tauri::command]
+pub async fn submit_source(
+    file: String,
+    app: AppHandle,
+    workspace: State<'_, Workspace>,
+) -> Result<String, String> {
+    let root = workspace.trusted_root()?;
+    let settings = cpp_settings_of(&app);
+    tauri::async_runtime::spawn_blocking(move || submit::copy_source(&root, &file, &settings))
+        .await
+        .map_err(|_| "コピーする中身を読めません".to_string())?
 }
 
 // 公式の提出のページを既定のブラウザで開く（期間の外・送れなかったときの「コードをコピーして公式の提出ページを開く」。

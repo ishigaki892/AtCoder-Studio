@@ -63,6 +63,7 @@ fn main() {
             "contest_period",
             "watch_contest_start",
             "atcoder_refresh_submission",
+            "submit_source",
             "open_submit_page",
             "open_submission_page",
             "create_problem_package",

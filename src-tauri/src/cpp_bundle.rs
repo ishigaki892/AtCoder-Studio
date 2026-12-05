@@ -91,18 +91,6 @@ pub struct Bundle {
     pub unexpanded: Vec<Unexpanded>,
 }
 
-impl Bundle {
-    // ヘッダーを展開したか（送る前の文法の確かめをするか）
-    pub fn expanded(&self) -> bool {
-        !self.headers.is_empty()
-    }
-
-    // 展開したヘッダーの、いちばん新しい更新時刻（サンプルテストのあとに変わったかを見る。C-10）
-    pub fn newest_header_ms(&self) -> Option<u64> {
-        self.headers.iter().filter_map(|h| h.modified_ms).max()
-    }
-}
-
 // 行が `#include "名前"` なら、その名前。行の頭の空白と、`#` と `include` の間の空白は許す。
 // `"` のあとは見ない（コメントがあってもよい）。空の名前は None
 pub fn quoted_include(line: &str) -> Option<&str> {
@@ -490,9 +478,8 @@ mod tests {
         let source = "#include <vector>\r\n#include<atcoder/all>\nint main() { return 0; }";
         let bundle = fixture.bundle(source);
         assert_eq!(bundle.source, source);
-        assert!(!bundle.expanded());
+        assert!(bundle.headers.is_empty());
         assert!(bundle.unexpanded.is_empty());
-        assert_eq!(bundle.newest_header_ms(), None);
     }
 
     // libraries/cpp のヘッダーを、目印のコメントで挟んで入れる。`#pragma once` の行は消す
@@ -509,11 +496,10 @@ mod tests {
             bundle.source,
             "#include <vector>\n// ---- 展開：segtree.hpp ----\nstruct Seg { int n; };\n// ---- ここまで：segtree.hpp ----\nint main() { return 0; }\n"
         );
-        assert!(bundle.expanded());
+        assert!(!bundle.headers.is_empty());
         assert_eq!(names(&bundle), ["segtree.hpp（libraries/cpp）"]);
         assert_eq!(bundle.headers[0].place, Place::Library);
         assert!(bundle.headers[0].modified_ms.is_some());
-        assert_eq!(bundle.newest_header_ms(), bundle.headers[0].modified_ms);
         assert!(bundle.unexpanded.is_empty());
     }
 
@@ -623,7 +609,7 @@ mod tests {
         let source = "#include \"atcoder/dsu.hpp\"\nint main() { return 0; }\n";
         let bundle = fixture.bundle(source);
         assert_eq!(bundle.source, source);
-        assert!(!bundle.expanded());
+        assert!(bundle.headers.is_empty());
         assert!(bundle.unexpanded.is_empty());
 
         std::fs::remove_file(fixture.lib.join("atcoder/dsu.hpp")).unwrap();
@@ -656,7 +642,7 @@ mod tests {
         );
         let bundle = fixture.bundle(&source);
         assert_eq!(bundle.source, source);
-        assert!(!bundle.expanded());
+        assert!(bundle.headers.is_empty());
         let problems: Vec<(String, Problem)> = bundle
             .unexpanded
             .iter()
@@ -751,7 +737,7 @@ mod tests {
         let bundle = fixture.bundle(&format!(
             "#include \"graph/d.hpp\"\n#include \"near.hpp\"\n{absolute}\n"
         ));
-        assert!(bundle.expanded());
+        assert!(!bundle.headers.is_empty());
         let mut shown: Vec<String> = names(&bundle);
         shown.extend(bundle.unexpanded.iter().map(|item| item.name.clone()));
         shown.extend(

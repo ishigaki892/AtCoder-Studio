@@ -2,8 +2,6 @@ mod atcoder_problems;
 mod commands;
 mod compare;
 mod cpp;
-// T3 で提出と「コードをコピー」につなぐまでは、テストからだけ使う
-#[allow(dead_code)]
 mod cpp_bundle;
 mod debug;
 mod history;
@@ -220,6 +218,7 @@ pub fn run() {
             commands::contest_period,
             commands::watch_contest_start,
             commands::atcoder_refresh_submission,
+            commands::submit_source,
             commands::open_submit_page,
             commands::open_submission_page,
             commands::create_problem_package,

@@ -98,6 +98,12 @@ export function openSubmitPage(problem: ProblemId): Promise<void> {
   return invoke("open_submit_page", { contest: problem.contest, task: problem.task });
 }
 
+// 「コードをコピーして公式の提出ページを開く」でコピーする中身（Phase 27）。file は作業領域からのパス。
+// C++ の main.cpp なら、提出と同じく `#include "…"` のヘッダーを展開したもの。ほかはファイルのまま
+export function submitSource(file: string): Promise<string> {
+  return invoke("submit_source", { file });
+}
+
 // 提出の詳細（submissionId があるとき）か、自分の提出の一覧を、既定のブラウザで開く
 export function openSubmissionPage(contest: string, submissionId: number | null): Promise<void> {
   return invoke("open_submission_page", { contest, submissionId });

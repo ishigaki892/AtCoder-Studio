@@ -66,6 +66,7 @@
     "allow-contest-period",
     "allow-watch-contest-start",
     "allow-atcoder-refresh-submission",
+    "allow-submit-source",
     "allow-open-submit-page",
     "allow-open-submission-page",
     "allow-create-problem-package",

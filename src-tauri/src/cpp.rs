@@ -36,11 +36,14 @@ const OUTPUT_DIR: &str = "target";
 
 // settings.json の cpp の欄（D-205）。compiler が空なら探す。
 // ac_library は settings.json には書かず、アプリのフォルダにあれば IDE が入れる（D-206）
+// library（自作のライブラリ。libraries/cpp）も settings.json には書かず、アプリのフォルダにあれば IDE が入れる（Phase 27。D-248）
 #[derive(Debug, Clone, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct CppSettings {
     pub compiler: String,
     #[serde(skip)]
     pub ac_library: Option<PathBuf>,
+    #[serde(skip)]
+    pub library: Option<PathBuf>,
 }
 
 // AC Library の置き場所（アプリのフォルダの中。D-206）。この下に atcoder/ を置く
@@ -51,6 +54,22 @@ pub fn ac_library_dir(app_dir: &Path) -> Option<PathBuf> {
     let dir = app_dir.join(AC_LIBRARY_DIR);
     dir.join("atcoder").is_dir().then_some(dir)
 }
+
+// 自作のライブラリの置き場所（アプリのフォルダの中。Phase 27。D-248）。提出と「コードをコピー」のときに展開する
+pub const LIBRARY_DIR: &str = "libraries/cpp";
+
+// アプリのフォルダに libraries/cpp があれば、その場所（-I に渡す。AC Library のあと。計画書の F10 の 2）
+pub fn library_dir(app_dir: &Path) -> Option<PathBuf> {
+    let dir = app_dir.join(LIBRARY_DIR);
+    dir.is_dir().then_some(dir)
+}
+
+// 送る前の文法の確かめの時間の上限（F10 の 9）
+pub const SYNTAX_LIMIT: std::time::Duration = std::time::Duration::from_secs(60);
+// 送らなかった理由に出す、g++ の標準エラーの行の数（F10 の 9）
+const SYNTAX_LINES: usize = 30;
+// 文法の確かめに渡す、展開したもの（パッケージの target/ に一時的に書き、g++ の標準入力にする）
+const SYNTAX_INPUT: &str = "atcoder-studio-syntax-check.cpp";
 
 // file（canonicalize 済み）が、C++ のパッケージ dir の main.cpp か、dir の test/ の中なら、その対象（D-204）
 pub fn target_in_package(root: &Path, dir: &Path, file: &Path) -> Option<Target> {
@@ -229,6 +248,7 @@ pub fn build_args(release: bool, output: &Path, settings: &CppSettings) -> Vec<S
         SOURCE,
         sdk_path(),
         settings.ac_library.as_deref(),
+        settings.library.as_deref(),
     )
 }
 
@@ -240,6 +260,7 @@ pub fn build_args_for(source: &str, output: &Path, settings: &CppSettings) -> Ve
         source,
         sdk_path(),
         settings.ac_library.as_deref(),
+        settings.library.as_deref(),
     )
 }
 
@@ -249,8 +270,9 @@ fn build_args_with(
     source: &str,
     sdk: Option<&str>,
     ac_library: Option<&Path>,
+    library: Option<&Path>,
 ) -> Vec<String> {
-    let mut args = flags_with(release, sdk, ac_library);
+    let mut args = flags_with(release, sdk, ac_library, library);
     // Windows（段階 2 S9）：主スレッドのスタックを 1 GiB にする。ビルドの命令だけに付け、flags_with（clangd の解析の命令と
     // 共通）には入れない
     #[cfg(windows)]
@@ -289,8 +311,106 @@ pub fn example_output_path(dir: &Path, name: &str) -> PathBuf {
     executable(dir.join(OUTPUT_DIR).join("examples").join(name))
 }
 
-// ビルドのオプション（出力の場所とソースの前まで）
-fn flags_with(release: bool, sdk: Option<&str>, ac_library: Option<&Path>) -> Vec<String> {
+// 送る前の文法の確かめ（Phase 27。D-248）に渡す引数。提出用のビルドと同じ引数から、libraries/cpp の -I だけを外し
+// （展開したものだけでコンパイルできるかを見る。足す条件 a）、`-fsyntax-only -x c++ -`（標準入力を読む）を付ける
+pub fn syntax_args(settings: &CppSettings) -> Vec<String> {
+    syntax_args_with(sdk_path(), settings.ac_library.as_deref())
+}
+
+fn syntax_args_with(sdk: Option<&str>, ac_library: Option<&Path>) -> Vec<String> {
+    let mut args = flags_with(true, sdk, ac_library, None);
+    args.extend(["-fsyntax-only", "-x", "c++", "-"].map(String::from));
+    args
+}
+
+// 展開したもの source の文法を、手元の g++ で確かめる（Phase 27。D-248）。dir はパッケージのディレクトリ。
+// 通らなければ、送らなかった理由（g++ の標準エラーの頭の 30 行）を Err で返す
+pub fn check_syntax(
+    compiler: &Path,
+    dir: &Path,
+    source: &str,
+    settings: &CppSettings,
+) -> Result<(), String> {
+    check_syntax_with(compiler, dir, source, syntax_args(settings), SYNTAX_LIMIT)
+}
+
+// 展開したものは、パッケージの target/ に一時的なファイルとして書き、g++ の標準入力にする（`<stdin>` として読ませるので、
+// エラーの文にパスが出ない）。g++ は target/ で動かす（標準入力の `"…"` は今のフォルダから探されるので、ヘッダーのない所にする。
+// F10 の 9）。時間の上限を超えたら、process::run が子孫（cc1plus など）ごと止める
+fn check_syntax_with(
+    compiler: &Path,
+    dir: &Path,
+    source: &str,
+    args: Vec<String>,
+    limit: std::time::Duration,
+) -> Result<(), String> {
+    use crate::process::{Limits, Outcome};
+    let work = dir.join(OUTPUT_DIR);
+    std::fs::create_dir_all(&work)
+        .map_err(|error| format!("文法の確かめの場所（target/）を作れません：{error}"))?;
+    let input = work.join(SYNTAX_INPUT);
+    std::fs::write(&input, source)
+        .map_err(|error| format!("文法の確かめのファイルを書けません：{error}"))?;
+    let result = std::fs::File::open(&input)
+        .map_err(|error| format!("文法の確かめのファイルを読めません：{error}"))
+        .and_then(|stdin| {
+            let mut command = crate::process::command(compiler);
+            command.current_dir(&work).args(&args);
+            crate::toolchain::clear_ide_env(&mut command);
+            let cancel = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+            crate::process::run(
+                command,
+                Some(stdin),
+                &Limits {
+                    time: Some(limit),
+                    output: crate::process::OUTPUT_LIMIT,
+                    memory: None,
+                },
+                &cancel,
+                |_, _| {},
+            )
+            .map_err(|error| format!("文法を確かめる g++ を{error}"))
+        });
+    let _ = std::fs::remove_file(&input);
+    let result = result.map_err(|error| format!("{error}。提出しません"))?;
+    match result.outcome {
+        Outcome::Exited(0) => Ok(()),
+        Outcome::Exited(_) => Err(format!(
+            "ヘッダーを展開したものに g++ のエラーがあるので、提出しません（<stdin> の行番号は展開したあとのものです）\n{}",
+            head_lines(&String::from_utf8_lossy(&result.stderr), SYNTAX_LINES)
+        )),
+        Outcome::TimedOut => Err(format!(
+            "ヘッダーを展開したものの文法の確かめが {} 秒で終わらないので、提出しません",
+            limit.as_secs()
+        )),
+        other => Err(format!(
+            "ヘッダーを展開したものの文法の確かめが異常に終わったので、提出しません（{other:?}）"
+        )),
+    }
+}
+
+// text の頭の count 行。残りがあれば「ほか N 行」を足す
+fn head_lines(text: &str, count: usize) -> String {
+    let lines: Vec<&str> = text.lines().collect();
+    let mut shown = lines
+        .iter()
+        .take(count)
+        .copied()
+        .collect::<Vec<_>>()
+        .join("\n");
+    if lines.len() > count {
+        shown.push_str(&format!("\n（ほか {} 行）", lines.len() - count));
+    }
+    shown
+}
+
+// ビルドのオプション（出力の場所とソースの前まで）。-I は AC Library → libraries/cpp の順（F10 の 2）
+fn flags_with(
+    release: bool,
+    sdk: Option<&str>,
+    ac_library: Option<&Path>,
+    library: Option<&Path>,
+) -> Vec<String> {
     let mut args: Vec<String> = vec!["-std=gnu++23".into()];
     if release {
         args.push("-O2".into());
@@ -318,6 +438,9 @@ fn flags_with(release: bool, sdk: Option<&str>, ac_library: Option<&Path>) -> Ve
     if let Some(dir) = ac_library {
         args.push(format!("-I{}", dir.to_string_lossy()));
     }
+    if let Some(dir) = library {
+        args.push(format!("-I{}", dir.to_string_lossy()));
+    }
     args
 }
 
@@ -335,10 +458,11 @@ fn analysis_command_with(
     file: &Path,
     sdk: Option<&str>,
     ac_library: Option<&Path>,
+    library: Option<&Path>,
 ) -> Vec<String> {
     let mut command = vec![compiler.to_string_lossy().into_owned()];
     command.extend(
-        flags_with(true, sdk, ac_library)
+        flags_with(true, sdk, ac_library, library)
             .into_iter()
             .filter(|flag| !GCC_ONLY.iter().any(|prefix| flag.starts_with(prefix))),
     );
@@ -359,6 +483,7 @@ pub fn compilation_database(
         packages,
         sdk_path(),
         settings.ac_library.as_deref(),
+        settings.library.as_deref(),
     )
 }
 
@@ -367,6 +492,7 @@ fn compilation_database_with(
     packages: &[PathBuf],
     sdk: Option<&str>,
     ac_library: Option<&Path>,
+    library: Option<&Path>,
 ) -> serde_json::Value {
     let mut changes = serde_json::Map::new();
     for package in packages {
@@ -390,7 +516,7 @@ fn compilation_database_with(
             if changes.len() >= MAX_ANALYZED_FILES {
                 break;
             }
-            let command = analysis_command_with(compiler, &file, sdk, ac_library);
+            let command = analysis_command_with(compiler, &file, sdk, ac_library, library);
             changes.insert(
                 file.to_string_lossy().into_owned(),
                 serde_json::json!({
@@ -639,6 +765,7 @@ mod tests {
             let error = find_compiler(&CppSettings {
                 compiler: compiler.to_string(),
                 ac_library: None,
+                library: None,
             })
             .unwrap_err();
             assert!(error.contains(compiler), "{error}");
@@ -655,6 +782,7 @@ mod tests {
         let error = find_compiler(&CppSettings {
             compiler: r"C:\nonexistent\gcc".to_string(),
             ac_library: None,
+            library: None,
         })
         .unwrap_err();
         assert!(
@@ -736,6 +864,7 @@ mod tests {
         let analysis = analysis_command_with(
             Path::new(r"C:\gcc\bin\g++.exe"),
             Path::new(r"C:\p\main.cpp"),
+            None,
             None,
             None,
         );
@@ -842,6 +971,7 @@ mod tests {
             SOURCE,
             Some("/sdk"),
             Some(Path::new("/app/acl")),
+            None,
         );
         for expected in [
             "-std=gnu++23",
@@ -855,7 +985,7 @@ mod tests {
         assert!(args.windows(2).any(|pair| pair == ["-isysroot", "/sdk"]));
         assert!(args.iter().any(|arg| arg == "-I/app/acl"));
         assert_eq!(args[args.len() - 3..], ["-o", "/p/target/main", "main.cpp"]);
-        let debug = build_args_with(false, output, SOURCE, None, None);
+        let debug = build_args_with(false, output, SOURCE, None, None, None);
         assert!(debug.iter().any(|arg| arg == "-g") && debug.iter().any(|arg| arg == "-O0"));
         // 範囲外の読み書きの検査は、デバッグ用のビルドだけ（D-214）
         assert!(debug.iter().any(|arg| arg == "-D_GLIBCXX_ASSERTIONS"));
@@ -936,6 +1066,7 @@ compilation terminated.
             &[package.clone(), empty],
             Some("/sdk"),
             Some(Path::new("/app/acl")),
+            None,
         );
         let changes = database["compilationDatabaseChanges"].as_object().unwrap();
         #[cfg(not(windows))]
@@ -1014,7 +1145,7 @@ compilation terminated.
         let plain = crate::trust::without_verbatim(&package);
         let compiler = Path::new(r"C:\mingw64\bin\g++.exe");
         let database =
-            compilation_database_with(compiler, std::slice::from_ref(&package), None, None);
+            compilation_database_with(compiler, std::slice::from_ref(&package), None, None, None);
         let changes = database["compilationDatabaseChanges"].as_object().unwrap();
         let main = plain.join(SOURCE).to_string_lossy().into_owned();
         let generator = plain
@@ -1120,6 +1251,7 @@ compilation terminated.
         let settings = CppSettings {
             compiler: String::new(),
             ac_library: Some(library.0.clone()),
+            library: None,
         };
         std::fs::write(
             dir.0.join(SOURCE),
@@ -1162,5 +1294,181 @@ compilation terminated.
                 .any(|item| item.level == "error" && item.line == Some(1)),
             "{items:?}"
         );
+    }
+
+    // Phase 27：libraries/cpp があれば、その場所（なければ None）
+    #[test]
+    fn finds_the_library_dir() {
+        let app = TempDir::new("library-dir");
+        assert_eq!(library_dir(&app.0), None);
+        std::fs::create_dir_all(app.0.join("libraries/cpp")).unwrap();
+        assert_eq!(library_dir(&app.0), Some(app.0.join(LIBRARY_DIR)));
+    }
+
+    // Phase 27：libraries/cpp の -I は、AC Library のあと（F10 の 2）。ビルド（提出用・デバッグ用）と clangd の命令に付ける
+    #[test]
+    fn adds_the_library_after_ac_library() {
+        let output = Path::new("/p/target/main");
+        let acl = Path::new("/app/acl");
+        let lib = Path::new("/app/lib");
+        for release in [true, false] {
+            let args = build_args_with(release, output, SOURCE, None, Some(acl), Some(lib));
+            let position = |flag: &str| args.iter().position(|arg| arg == flag);
+            let (Some(ac_at), Some(lib_at)) = (position("-I/app/acl"), position("-I/app/lib"))
+            else {
+                panic!("-I がない：{args:?}");
+            };
+            assert!(ac_at < lib_at, "{args:?}");
+        }
+        let analysis = analysis_command_with(
+            Path::new("/gcc/g++"),
+            Path::new("/p/main.cpp"),
+            None,
+            None,
+            Some(lib),
+        );
+        assert!(
+            analysis.iter().any(|arg| arg == "-I/app/lib"),
+            "{analysis:?}"
+        );
+        // libraries/cpp がなければ付けない
+        let args = build_args_with(true, output, SOURCE, None, None, None);
+        assert!(!args.iter().any(|arg| arg.starts_with("-I")), "{args:?}");
+    }
+
+    // 足す条件 a：文法の確かめの引数は、提出用のビルドと同じ（-std・定義・警告の扱い・AC Library の -I）。
+    // 違うのは、libraries/cpp の -I がないこと・出力とソースの代わりに `-fsyntax-only -x c++ -` であること・
+    // Windows のスタックの大きさ（リンクの引数）がないことだけ
+    #[test]
+    fn checks_syntax_with_the_build_options() {
+        let output = Path::new("/p/target/main");
+        let settings = CppSettings {
+            compiler: String::new(),
+            ac_library: Some(PathBuf::from("/app/acl")),
+            library: Some(PathBuf::from("/app/lib")),
+        };
+        let lib_flag = format!("-I{}", Path::new("/app/lib").to_string_lossy());
+        let build = build_args(true, output, &settings);
+        assert!(build.contains(&lib_flag), "{build:?}");
+        let mut expected: Vec<String> = build
+            .into_iter()
+            .filter(|arg| *arg != lib_flag && !arg.starts_with("-Wl,--stack"))
+            .collect();
+        let tail = expected.split_off(expected.len() - 3);
+        assert_eq!(
+            tail,
+            ["-o", "/p/target/main", SOURCE].map(|arg| {
+                if arg == "/p/target/main" {
+                    output.to_string_lossy().into_owned()
+                } else {
+                    arg.to_string()
+                }
+            })
+        );
+        expected.extend(["-fsyntax-only", "-x", "c++", "-"].map(String::from));
+        let syntax = syntax_args(&settings);
+        assert_eq!(syntax, expected);
+        assert!(
+            syntax
+                .iter()
+                .any(|arg| *arg == format!("-I{}", Path::new("/app/acl").to_string_lossy()))
+        );
+        assert!(!syntax.contains(&lib_flag));
+        // 中の関数でも同じ（SDK を渡したとき）
+        let with_sdk = syntax_args_with(Some("/sdk"), Some(Path::new("/app/acl")));
+        assert!(
+            with_sdk
+                .windows(2)
+                .any(|pair| pair == ["-isysroot", "/sdk"])
+        );
+        assert_eq!(
+            with_sdk[with_sdk.len() - 4..],
+            ["-fsyntax-only", "-x", "c++", "-"]
+        );
+    }
+
+    // 文法の確かめ：起動できないコンパイラは、送らなかった理由になる
+    #[test]
+    fn refuses_when_the_syntax_checker_cannot_start() {
+        let dir = TempDir::new("syntax-missing");
+        let error = check_syntax_with(
+            &dir.0.join("no-such-gcc"),
+            &dir.0,
+            "int main() { return 0; }\n",
+            vec!["-fsyntax-only".into()],
+            SYNTAX_LIMIT,
+        )
+        .unwrap_err();
+        assert!(error.contains("起動できません"), "{error}");
+        // 標準入力に使った一時的なファイルは残さない
+        assert!(!dir.0.join("target").join(SYNTAX_INPUT).exists());
+    }
+
+    // 手元に g++ があるときだけ、本当に文法を確かめる（足す条件 b：g++ だけのヘッダーは使わない小さな中身）
+    #[test]
+    fn checks_syntax_with_local_gcc() {
+        let Ok(compiler) = find_compiler(&CppSettings::default()) else {
+            eprintln!("g++ がないので飛ばします");
+            return;
+        };
+        if let Err(reason) = version(&compiler) {
+            eprintln!("GCC ではないので飛ばします（{reason}）");
+            return;
+        }
+        let package = TempDir::new("syntax-package");
+        let app = TempDir::new("syntax-app");
+        let lib = app.0.join("libraries/cpp");
+        std::fs::create_dir_all(&lib).unwrap();
+        std::fs::write(
+            lib.join("seg.hpp"),
+            "#pragma once\ninline int seg(int x) { return x + 1; }\n",
+        )
+        .unwrap();
+        let settings = CppSettings {
+            compiler: String::new(),
+            ac_library: None,
+            library: Some(lib.clone()),
+        };
+        // ふつうのもの・展開したもの
+        assert_eq!(
+            check_syntax(
+                &compiler,
+                &package.0,
+                "int main() { return 0; }\n",
+                &settings
+            ),
+            Ok(())
+        );
+        let source = "#include \"seg.hpp\"\nint main() { return seg(1) - 2; }\n";
+        std::fs::write(package.0.join(SOURCE), source).unwrap();
+        let places = crate::cpp_bundle::Places {
+            root: package.0.clone(),
+            ac_library: None,
+            library: Some(lib.clone()),
+        };
+        let bundled = crate::cpp_bundle::bundle(&package.0.join(SOURCE), source, &places);
+        assert!(!bundled.headers.is_empty());
+        assert_eq!(
+            check_syntax(&compiler, &package.0, &bundled.source, &settings),
+            Ok(())
+        );
+        // 展開していないもの：libraries/cpp の -I を外しているので、見つからないエラーになる
+        let error = check_syntax(&compiler, &package.0, source, &settings).unwrap_err();
+        assert!(error.contains("seg.hpp"), "{error}");
+        // 文法の誤り：<stdin> の行番号で、頭の 30 行と「ほか …行」
+        let broken: String = (1..=40)
+            .map(|i| format!("int f{i}() {{ return x{i}; }}\n"))
+            .collect();
+        let error = check_syntax(&compiler, &package.0, &broken, &settings).unwrap_err();
+        assert!(error.contains("<stdin>:1:"), "{error}");
+        assert!(error.contains("ほか "), "{error}");
+        // 1 行目は説明の文。そのあとが g++ の標準エラーの頭の 30 行と「ほか …行」
+        let shown = error
+            .lines()
+            .skip(1)
+            .filter(|line| line.contains("<stdin>"))
+            .count();
+        assert!(shown <= SYNTAX_LINES, "{shown} 行：{error}");
+        assert!(!package.0.join("target").join(SYNTAX_INPUT).exists());
     }
 }
