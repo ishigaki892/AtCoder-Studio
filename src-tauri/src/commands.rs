@@ -1114,7 +1114,9 @@ pub async fn read_source(uri: String, app: AppHandle) -> Result<ReadOnlySource, 
         .unwrap_or_default();
     tauri::async_runtime::spawn_blocking(move || {
         let cpp_roots = cpp::find_compiler(&cpp)
-            .map(|compiler| cpp::header_dirs(&compiler, cpp.ac_library.as_deref()))
+            .map(|compiler| {
+                cpp::header_dirs(&compiler, cpp.ac_library.as_deref(), cpp.library.as_deref())
+            })
             .unwrap_or_default();
         // Python：basedpyright の typeshed と、設定の処理系の標準ライブラリ・site-packages（D-225）
         #[cfg(not(windows))]
@@ -1683,7 +1685,10 @@ fn template_for(dir: &Path) -> Result<scaffold::Template, String> {
         main_loop: settings.main_loop,
     });
     if language == Language::Cpp {
-        template.compile_flags = cpp::compile_flags(cpp::ac_library_dir(dir).as_deref());
+        template.compile_flags = cpp::compile_flags(
+            cpp::ac_library_dir(dir).as_deref(),
+            cpp::library_dir(dir).as_deref(),
+        );
     }
     Ok(template)
 }
@@ -1936,6 +1941,13 @@ pub fn fill_python_input(
 pub fn open_templates_folder(app: AppHandle) -> Result<(), String> {
     let dir = scaffold::ensure_template_dir(&app_dir(&app)?)?;
     crate::open::folder(&dir, crate::open::TEMPLATES_FAILURE)
+}
+
+// 自作の C++ のライブラリのフォルダ（アプリのフォルダの libraries/cpp/）を開く。なければ空のフォルダを作る（Phase 27。AC27-01）
+#[tauri::command]
+pub fn open_library_folder(app: AppHandle) -> Result<(), String> {
+    let dir = cpp::ensure_library_dir(&app_dir(&app)?)?;
+    crate::open::folder(&dir, crate::open::LIBRARY_FAILURE)
 }
 
 // 言語のスニペットのファイルを既定のテキストエディタで開く（Phase 13 作業 2。D-187）。なければ空のもの（{ }）を作る。
@@ -2279,6 +2291,9 @@ mod tests {
         // Phase 24 で足したもの
         assert!(registered.contains("problem_difficulties"));
         assert!(registered.contains("past_problems"));
+        // Phase 27 で足したもの
+        assert!(registered.contains("submit_source"));
+        assert!(registered.contains("open_library_folder"));
     }
 
     // Phase 23（AC23-08。F7）：画像を取得するのは load_problem_images だけ。問題を作る処理（scaffold.rs と、

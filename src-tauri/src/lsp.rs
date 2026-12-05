@@ -3478,7 +3478,7 @@ mod tests {
             .to_string();
         let path = path_of_uri(&target).unwrap().canonicalize().unwrap();
         assert!(path.to_string_lossy().contains("/include/c++/"), "{target}");
-        let headers = crate::cpp::header_dirs(&compiler, None);
+        let headers = crate::cpp::header_dirs(&compiler, None, None);
         assert!(
             headers.iter().any(|dir| path.starts_with(dir)),
             "{path:?} {headers:?}"
@@ -3639,7 +3639,7 @@ mod tests {
                 .contains("/include/c++/"),
             "標準ヘッダーの中でない"
         );
-        let headers = crate::cpp::header_dirs(&compiler, None);
+        let headers = crate::cpp::header_dirs(&compiler, None, None);
         assert!(
             crate::sources::read_source(&target, &headers, &[]).is_ok(),
             "読み取り専用で読めない"

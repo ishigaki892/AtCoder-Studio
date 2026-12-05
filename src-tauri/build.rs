@@ -25,6 +25,7 @@ fn main() {
             "import_vscode_snippets",
             "template_files",
             "open_templates_folder",
+            "open_library_folder",
             "make_input",
             "fill_cpp_input",
             "fill_python_input",

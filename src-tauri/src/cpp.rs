@@ -64,6 +64,26 @@ pub fn library_dir(app_dir: &Path) -> Option<PathBuf> {
     dir.is_dir().then_some(dir)
 }
 
+// 「ライブラリのフォルダを開く」の前に、libraries/cpp を作る（なければ。Phase 27。AC27-01）
+pub fn ensure_library_dir(app_dir: &Path) -> Result<PathBuf, String> {
+    let dir = app_dir.join(LIBRARY_DIR);
+    std::fs::create_dir_all(&dir).map_err(|_| "ライブラリのフォルダを作れません".to_string())?;
+    Ok(dir)
+}
+
+// 実行ログの最初に出す、自作のライブラリの場所の行（Phase 27。元の版の usage.md「実行ログの最初に、読み込む場所が表示されます」）
+pub fn library_note(library: Option<&Path>) -> String {
+    match library {
+        Some(dir) => format!(
+            "自作のライブラリ：{}（提出と「コードをコピー」のときに展開します）",
+            dir.display()
+        ),
+        None => format!(
+            "自作のライブラリ：なし（使うときは、アプリのフォルダの {LIBRARY_DIR}/ にヘッダーを置いてください）"
+        ),
+    }
+}
+
 // 送る前の文法の確かめの時間の上限（F10 の 9）
 pub const SYNTAX_LIMIT: std::time::Duration = std::time::Duration::from_secs(60);
 // 送らなかった理由に出す、g++ の標準エラーの行の数（F10 の 9）
@@ -543,8 +563,12 @@ fn parse_search_dirs(stderr: &str) -> Vec<PathBuf> {
 }
 
 // 定義ジャンプの行き先として、読み取り専用で開いてよい C++ のヘッダーの場所（D-210・D-133）。
-// GCC の検索の場所（`g++ -E -v`）、SDK の usr/include、AC Library。canonicalize 済み、ないものは載せない
-pub fn header_dirs(compiler: &Path, ac_library: Option<&Path>) -> Vec<PathBuf> {
+// GCC の検索の場所（`g++ -E -v`）、SDK の usr/include、AC Library、libraries/cpp（Phase 27。F10 の 11）。canonicalize 済み、ないものは載せない
+pub fn header_dirs(
+    compiler: &Path,
+    ac_library: Option<&Path>,
+    library: Option<&Path>,
+) -> Vec<PathBuf> {
     let mut dirs = header_dirs_command(compiler)
         .output()
         .map(|output| parse_search_dirs(&String::from_utf8_lossy(&output.stderr)))
@@ -553,6 +577,7 @@ pub fn header_dirs(compiler: &Path, ac_library: Option<&Path>) -> Vec<PathBuf> {
         dirs.push(Path::new(sdk).join("usr/include"));
     }
     dirs.extend(ac_library.map(Path::to_path_buf));
+    dirs.extend(library.map(Path::to_path_buf));
     let mut real: Vec<PathBuf> = Vec::new();
     for dir in dirs.iter().filter_map(|dir| dir.canonicalize().ok()) {
         if !real.contains(&dir) {
@@ -582,8 +607,8 @@ pub const CLANG_FORMAT: &str =
     "# AtCoder Studio が作った。clangd の整形の書き方\nBasedOnStyle: LLVM\nIndentWidth: 4\n";
 
 // パッケージの compile_flags.txt の中身（clangd が読む。Phase 17 の言語機能で使う。D-208・D-210）。
-// ビルドと同じ言語の版・定義と、AC Library の場所。1 行に 1 つ
-pub fn compile_flags(ac_library: Option<&Path>) -> String {
+// ビルドと同じ言語の版・定義と、AC Library・libraries/cpp の場所（Phase 27）。1 行に 1 つ
+pub fn compile_flags(ac_library: Option<&Path>, library: Option<&Path>) -> String {
     let mut flags: Vec<String> = [
         "-std=gnu++23",
         "-Wall",
@@ -594,6 +619,9 @@ pub fn compile_flags(ac_library: Option<&Path>) -> String {
     .map(String::from)
     .to_vec();
     if let Some(dir) = ac_library {
+        flags.push(format!("-I{}", dir.to_string_lossy()));
+    }
+    if let Some(dir) = library {
         flags.push(format!("-I{}", dir.to_string_lossy()));
     }
     let mut text = flags.join("\n");
@@ -872,7 +900,7 @@ mod tests {
             !analysis.iter().any(|arg| arg.contains("--stack")),
             "{analysis:?}"
         );
-        assert!(!compile_flags(None).contains("--stack"));
+        assert!(!compile_flags(None, None).contains("--stack"));
     }
 
     #[cfg(windows)]
@@ -915,7 +943,7 @@ mod tests {
         );
         // header_dirs も、同じ場所を返す
         assert!(
-            header_dirs(&compiler, None)
+            header_dirs(&compiler, None, None)
                 .iter()
                 .any(|dir| dir.join("bits/stdc++.h").is_file())
         );
@@ -1000,10 +1028,10 @@ mod tests {
     #[test]
     fn writes_compile_flags_for_clangd() {
         assert_eq!(
-            compile_flags(Some(Path::new("/app/acl"))),
+            compile_flags(Some(Path::new("/app/acl")), None),
             "-std=gnu++23\n-Wall\n-Wextra\n-DATCODER\n-DONLINE_JUDGE\n-I/app/acl\n"
         );
-        assert!(!compile_flags(None).contains("-I"));
+        assert!(!compile_flags(None, None).contains("-I"));
     }
 
     #[test]
@@ -1303,6 +1331,70 @@ compilation terminated.
         assert_eq!(library_dir(&app.0), None);
         std::fs::create_dir_all(app.0.join("libraries/cpp")).unwrap();
         assert_eq!(library_dir(&app.0), Some(app.0.join(LIBRARY_DIR)));
+    }
+
+    // Phase 27（AC27-01）：「ライブラリのフォルダを開く」の前に、なければ作る（あっても失敗しない。中身は消さない）
+    #[test]
+    fn makes_the_library_dir_when_opening() {
+        let app = TempDir::new("library-make");
+        let dir = ensure_library_dir(&app.0).unwrap();
+        assert_eq!(dir, app.0.join(LIBRARY_DIR));
+        assert!(dir.is_dir());
+        std::fs::write(dir.join("seg.hpp"), "int seg();\n").unwrap();
+        assert_eq!(ensure_library_dir(&app.0).unwrap(), dir);
+        assert!(dir.join("seg.hpp").is_file());
+    }
+
+    // Phase 27：実行ログの最初の行（あれば場所、なければ置き場所の案内）
+    #[test]
+    fn notes_the_library_in_the_run_log() {
+        assert_eq!(
+            library_note(Some(Path::new("/app/libraries/cpp"))),
+            format!(
+                "自作のライブラリ：{}（提出と「コードをコピー」のときに展開します）",
+                Path::new("/app/libraries/cpp").display()
+            )
+        );
+        assert_eq!(
+            library_note(None),
+            "自作のライブラリ：なし（使うときは、アプリのフォルダの libraries/cpp/ にヘッダーを置いてください）"
+        );
+    }
+
+    // Phase 27：新しく作る問題の compile_flags.txt に、libraries/cpp の -I を AC Library のあとに書く（F10 の 2・12）
+    #[test]
+    fn writes_the_library_into_compile_flags() {
+        assert_eq!(
+            compile_flags(Some(Path::new("/app/acl")), Some(Path::new("/app/lib"))),
+            "-std=gnu++23\n-Wall\n-Wextra\n-DATCODER\n-DONLINE_JUDGE\n-I/app/acl\n-I/app/lib\n"
+        );
+        assert_eq!(
+            compile_flags(None, Some(Path::new("/app/lib"))),
+            "-std=gnu++23\n-Wall\n-Wextra\n-DATCODER\n-DONLINE_JUDGE\n-I/app/lib\n"
+        );
+    }
+
+    // Phase 27（F10 の 11）：定義へのジャンプで読み取り専用で開ける場所に、libraries/cpp を足す（AC Library のあと）
+    #[test]
+    fn lists_the_library_as_a_header_dir() {
+        let app = TempDir::new("library-headers");
+        let acl = app.0.join("libraries/ac-library");
+        let lib = app.0.join("libraries/cpp");
+        std::fs::create_dir_all(acl.join("atcoder")).unwrap();
+        std::fs::create_dir_all(&lib).unwrap();
+        // コンパイラは起動できないもの（標準ヘッダーの場所は空になる）
+        let dirs = header_dirs(&app.0.join("no-gcc"), Some(&acl), Some(&lib));
+        let position = |dir: &Path| {
+            let real = dir.canonicalize().unwrap();
+            dirs.iter().position(|found| *found == real)
+        };
+        let (Some(ac_at), Some(lib_at)) = (position(&acl), position(&lib)) else {
+            panic!("{dirs:?}");
+        };
+        assert!(ac_at < lib_at, "{dirs:?}");
+        // ないフォルダは載せない
+        let none = header_dirs(&app.0.join("no-gcc"), None, Some(&app.0.join("none")));
+        assert!(!none.iter().any(|dir| dir.ends_with("none")), "{none:?}");
     }
 
     // Phase 27：libraries/cpp の -I は、AC Library のあと（F10 の 2）。ビルド（提出用・デバッグ用）と clangd の命令に付ける

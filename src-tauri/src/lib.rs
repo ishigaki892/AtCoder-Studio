@@ -180,6 +180,7 @@ pub fn run() {
             commands::import_vscode_snippets,
             commands::template_files,
             commands::open_templates_folder,
+            commands::open_library_folder,
             commands::make_input,
             commands::fill_cpp_input,
             commands::fill_python_input,

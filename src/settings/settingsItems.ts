@@ -163,8 +163,9 @@ export const SETTINGS_ITEMS: SettingsItem[] = [
   {
     id: "templates",
     section: "templates",
-    label: "雛形のフォルダ",
-    description: "「コンテストを作る」「この問題を作る」で作る問題の中身（templates/）。保存とは関係ありません。",
+    label: "雛形とライブラリのフォルダ",
+    description:
+      "「コンテストを作る」「この問題を作る」で作る問題の中身（templates/）と、C++ の自作のライブラリ（libraries/cpp/。提出のときに展開します）。保存とは関係ありません。",
     json: null,
   },
 ];

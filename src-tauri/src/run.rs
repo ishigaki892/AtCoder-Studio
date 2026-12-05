@@ -931,6 +931,11 @@ fn prepare_cpp<T>(
             ),
         ),
     }
+    // 自作のライブラリ（Phase 27。D-248）
+    info(
+        channel,
+        format!("{}\n", cpp::library_note(settings.library.as_deref())),
+    );
 
     let bins = vec![cpp::BIN.to_string()];
     let examples = cpp::example_names(dir);
