@@ -20,6 +20,9 @@ mod process;
 mod python;
 mod random;
 mod run;
+// T3 で提出と「コードをコピー」につなぐまでは、テストからだけ使う
+#[allow(dead_code)]
+mod rust_bundle;
 mod sanitize;
 mod scaffold;
 mod search;

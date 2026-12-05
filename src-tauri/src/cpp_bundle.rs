@@ -127,7 +127,7 @@ fn looks_absolute(name: &str) -> bool {
 }
 
 // main.cpp の改行（最初の改行が CRLF なら CRLF。改行がなければ LF）
-fn newline_of(source: &str) -> &'static str {
+pub(crate) fn newline_of(source: &str) -> &'static str {
     match source.find('\n') {
         Some(at) if source[..at].ends_with('\r') => "\r\n",
         _ => "\n",
@@ -147,14 +147,14 @@ fn read_header(path: &Path) -> Option<String> {
     })
 }
 
-fn modified_ms(path: &Path) -> Option<u64> {
+pub(crate) fn modified_ms(path: &Path) -> Option<u64> {
     let modified = std::fs::metadata(path).ok()?.modified().ok()?;
     let elapsed = modified.duration_since(std::time::UNIX_EPOCH).ok()?;
     Some(elapsed.as_millis() as u64)
 }
 
 // base からの相対のパスを `/` でつなぐ
-fn relative_name(path: &Path, base: &Path) -> Option<String> {
+pub(crate) fn relative_name(path: &Path, base: &Path) -> Option<String> {
     let relative = path.strip_prefix(base).ok()?;
     Some(
         relative
