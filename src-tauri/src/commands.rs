@@ -1372,19 +1372,30 @@ pub async fn atcoder_submit(
         let has_cases = toolchain::test_dir(&dir, &bins, &target.bin)
             .dir
             .is_some_and(|tests| run::has_test_cases(&tests));
-        // C++ でヘッダーを展開したときの、送る前の文法の確かめ（Phase 27。F10 の 9。g++ がなければ送らない）
-        let syntax_check: Option<submit::SyntaxCheck> = (target.language == Language::Cpp)
-            .then(|| {
+        // 展開したときの送る前の確かめ。C++ は文法（Phase 27。F10 の 9。g++ がなければ送らない）、
+        // Rust は作業用のパッケージでのビルド（Phase 29。F13。cargo がなければ送らない）
+        let expanded_check: Option<submit::ExpandedCheck> = match target.language {
+            Language::Cpp => {
                 let dir = dir.clone();
-                Box::new(move |source: &str| {
+                Some(Box::new(move |source: &str| {
                     let compiler = cpp::find_compiler(&cpp_settings).map_err(|reason| {
                         format!(
                             "ヘッダーを展開したものの文法を確かめる g++ がないので、提出しません（{reason}）"
                         )
                     })?;
                     cpp::check_syntax(&compiler, &dir, source, &cpp_settings)
-                }) as submit::SyntaxCheck
-            });
+                }))
+            }
+            Language::Rust => prepared.rust_check.clone().map(|plan| {
+                Box::new(move |source: &str| {
+                    let cargo = toolchain::find_cargo().ok_or_else(|| {
+                        "展開したもののビルドを確かめる cargo がないので、提出しません".to_string()
+                    })?;
+                    crate::rust_check::check_build(&cargo, &plan, source)
+                }) as submit::ExpandedCheck
+            }),
+            Language::Python => None,
+        };
         submit::submit(
             &app,
             prepared,
@@ -1396,7 +1407,7 @@ pub async fn atcoder_submit(
             submit::SubmitChecks {
                 settings,
                 has_cases,
-                syntax_check,
+                expanded_check,
             },
         )
     })

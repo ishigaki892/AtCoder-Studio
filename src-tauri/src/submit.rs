@@ -278,6 +278,8 @@ pub struct Prepared {
     pub python: Option<Interpreter>,
     // 展開したもの（C++ のヘッダー〔Phase 27。D-248〕・Rust のモジュール〔Phase 28。D-250〕）。Python と、展開しなかったときは空
     pub expanded: Vec<Expanded>,
+    // Rust の送る前のビルドの確かめに使うもの（Phase 29。D-251）。Rust のときだけ
+    pub rust_check: Option<crate::rust_check::Plan>,
 }
 
 // 展開した 1 つのファイル（確認のダイアログの表示と、サンプルテストのあとに変わったかに使う）
@@ -320,6 +322,7 @@ pub fn prepare(
     bin: &str,
     task: &str,
 ) -> Result<Prepared, String> {
+    let metadata_text = metadata;
     let metadata: Metadata = serde_json::from_str(metadata)
         .map_err(|_| "cargo metadata の出力を読めません".to_string())?;
     let package = metadata
@@ -363,9 +366,35 @@ pub fn prepare(
         .into_iter()
         .chain(include_warning(&bundle.includes))
         .collect();
-    let lock = std::fs::read_to_string(metadata.workspace_root.join("Cargo.lock")).ok();
+    let lock_path = metadata.workspace_root.join("Cargo.lock");
+    let lock = std::fs::read_to_string(&lock_path).ok();
     warnings.extend(crate_warnings(&package.dependencies, lock.as_deref()));
     warnings.extend(bin_task_warning(&bins, bin, task));
+    // 送る前のビルドの確かめに使うもの（Phase 29。D-251）。相対パスの依存は、絶対パスにする（足す条件 d）
+    let manifest = crate::rust_library::package_in(metadata_text, dir)?;
+    let manifest_dir = manifest.manifest_path.parent().map(Path::to_path_buf);
+    let dependencies = manifest
+        .dependencies
+        .iter()
+        .map(|dependency| {
+            let mut dependency = dependency.clone();
+            if let Some(path) = &dependency.path {
+                let path = match &manifest_dir {
+                    Some(base) if path.is_relative() => base.join(path),
+                    _ => path.clone(),
+                };
+                dependency.path = Some(path.canonicalize().unwrap_or(path));
+            }
+            dependency
+        })
+        .collect();
+    let rust_check = crate::rust_check::Plan {
+        package_dir: dir.to_path_buf(),
+        edition: manifest.edition,
+        dependencies,
+        lock: lock.is_some().then_some(lock_path),
+        libraries: None,
+    };
     Ok(Prepared {
         language: Language::Rust,
         source: bundle.source,
@@ -380,6 +409,7 @@ pub fn prepare(
                 modified_ms: module.modified_ms,
             })
             .collect(),
+        rust_check: Some(rust_check),
     })
 }
 
@@ -510,6 +540,7 @@ pub fn prepare_cpp(
                 modified_ms: header.modified_ms,
             })
             .collect(),
+        rust_check: None,
     })
 }
 
@@ -625,6 +656,7 @@ pub fn prepare_python(
         warnings,
         python: Some(interpreter),
         expanded: Vec::new(),
+        rust_check: None,
     })
 }
 
@@ -1822,17 +1854,18 @@ fn dialog_skip(gate: &SampleGate, settings: &SubmitSettings, warnings: &[String]
     }
 }
 
-// 送る前の文法の確かめ（Phase 27。D-248）。展開したものを受け取り、通らなければ送らなかった理由を返す
-pub type SyntaxCheck = Box<dyn FnOnce(&str) -> Result<(), String> + Send>;
+// 展開したものの送る前の確かめ（C++ は文法の確かめ〔Phase 27。D-248〕、Rust はビルドの確かめ〔Phase 29。D-251〕）。
+// 展開したものを受け取り、通らなければ送らなかった理由を返す
+pub type ExpandedCheck = Box<dyn FnOnce(&str) -> Result<(), String> + Send>;
 
 // ネットワークに出る前に止めるか。止めるなら、送らなかった理由。
 // 1. サンプルテストが通っていない（submit.testBeforeSubmit のとき。D-162）
-// 2. ヘッダーを展開したのに、文法の確かめが通らない・できない（Phase 27。F10 の 9。展開しなければ確かめない）
+// 2. 展開したのに、確かめが通らない・できない（C++ は Phase 27・F10 の 9、Rust は Phase 29・F13。展開しなければ確かめない）
 pub fn refusal_before_network(
     gate: &SampleGate,
     settings: &SubmitSettings,
     prepared: &Prepared,
-    syntax_check: Option<SyntaxCheck>,
+    expanded_check: Option<ExpandedCheck>,
 ) -> Option<String> {
     if let SampleGate::Failed { reason } = gate
         && settings.test_before_submit
@@ -1841,14 +1874,20 @@ pub fn refusal_before_network(
             "サンプルテストが通っていないので、提出しません（{reason}）"
         ));
     }
-    // 文法の確かめを求めるのは、C++ でヘッダーを展開したときだけ（Rust の mod の展開は、Phase 29 まで確かめずに送る。
-    // F12 の 1・足す条件 a）
-    if prepared.language != Language::Cpp || prepared.expanded.is_empty() {
+    // 確かめを求めるのは、C++ と Rust で展開したとき（Phase 28 の「Rust は確かめずに送る」〔F12 の 1〕を、Phase 29 で変えた）
+    if prepared.expanded.is_empty() {
         return None;
     }
-    match syntax_check {
+    let missing = match prepared.language {
+        Language::Cpp => "ヘッダーを展開したものの文法を確かめられないので、提出しません",
+        Language::Rust => {
+            "モジュール・ライブラリを展開したもののビルドを確かめられないので、提出しません"
+        }
+        Language::Python => return None,
+    };
+    match expanded_check {
         Some(check) => check(&prepared.source).err(),
-        None => Some("ヘッダーを展開したものの文法を確かめられないので、提出しません".to_string()),
+        None => Some(missing.to_string()),
     }
 }
 
@@ -1856,8 +1895,8 @@ pub fn refusal_before_network(
 pub struct SubmitChecks {
     pub settings: SubmitSettings,
     pub has_cases: bool,
-    // C++ でヘッダーを展開したときの文法の確かめ（Phase 27）。ほかの言語は None
-    pub syntax_check: Option<SyntaxCheck>,
+    // 展開したときの確かめ（C++ は文法〔Phase 27〕、Rust はビルド〔Phase 29〕）。Python は None
+    pub expanded_check: Option<ExpandedCheck>,
 }
 
 // 「提出」を押したとき（commands.rs から、メインスレッドの外で呼ぶ）
@@ -1891,7 +1930,7 @@ pub fn submit<R: Runtime>(
     let source_modified_ms = prepared.newest_modified_ms(source_modified_ms);
     let gate = sample_gate(&entries, target, source_modified_ms, checks.has_cases);
     if let Some(reason) =
-        refusal_before_network(&gate, &checks.settings, &prepared, checks.syntax_check)
+        refusal_before_network(&gate, &checks.settings, &prepared, checks.expanded_check)
     {
         return Ok(SubmitOutcome::Refused {
             reason,
@@ -2658,6 +2697,7 @@ mod tests {
             warnings: vec!["注意の例".to_string()],
             python: None,
             expanded: Vec::new(),
+            rust_check: None,
         }
     }
 
@@ -3179,7 +3219,7 @@ mod tests {
             ..prepared()
         };
         let calls = Arc::new(AtomicUsize::new(0));
-        let check = |result: Result<(), String>| -> Option<SyntaxCheck> {
+        let check = |result: Result<(), String>| -> Option<ExpandedCheck> {
             let calls = calls.clone();
             Some(Box::new(move |source: &str| {
                 assert!(source.contains("展開：seg.hpp"));
@@ -3353,6 +3393,43 @@ mod tests {
             .unwrap();
     }
 
+    // Phase 29（AC29-10）：Rust の提出には、送る前のビルドの確かめに使うもの（パッケージのフォルダ・edition・依存・Cargo.lock）が付く。
+    // mod だけを展開したものが、作業用のパッケージでビルドでき、問題のパッケージのファイルは変わらない（足す条件 a）
+    #[test]
+    fn prepares_the_rust_check_plan() {
+        let place = RustPlace::new("plan");
+        place.write("src/geo.rs", "pub fn one() -> i32 {\n    1\n}\n");
+        place.write(
+            "src/main.rs",
+            "mod geo;\nfn main() {\n    println!(\"{}\", geo::one());\n}\n",
+        );
+        let plan = place.prepare().unwrap().rust_check.unwrap();
+        assert_eq!(plan.package_dir, place.dir);
+        assert_eq!(plan.edition, "2024");
+        assert!(plan.dependencies.is_empty() && plan.lock.is_none());
+        place.write("Cargo.lock", "version = 4\n");
+        let prepared = place.prepare().unwrap();
+        let plan = prepared.rust_check.clone().unwrap();
+        assert_eq!(
+            plan.lock
+                .as_deref()
+                .and_then(|lock| lock.canonicalize().ok()),
+            place.dir.join("Cargo.lock").canonicalize().ok()
+        );
+        let files = ["Cargo.toml", "Cargo.lock", "src/main.rs", "src/geo.rs"];
+        let before: Vec<Vec<u8>> = files
+            .iter()
+            .map(|f| std::fs::read(place.dir.join(f)).unwrap())
+            .collect();
+        let cargo = crate::toolchain::find_cargo().unwrap();
+        crate::rust_check::check_build(&cargo, &plan, &prepared.source).unwrap();
+        let after: Vec<Vec<u8>> = files
+            .iter()
+            .map(|f| std::fs::read(place.dir.join(f)).unwrap())
+            .collect();
+        assert_eq!(before, after);
+    }
+
     // Phase 28（AC28-01・02・08）：提出するのは展開したもの。展開できるものだけなら注意は出ず、確認のダイアログを省ける。
     // ダイアログには「展開したモジュール」と展開したあとの大きさ。mod のないものは今までどおり
     #[test]
@@ -3518,9 +3595,10 @@ mod tests {
         );
     }
 
-    // Phase 28（足す条件 a）：文法の確かめを求めるのは、C++ で展開したときだけ。サンプルテストで止めるのは、言語に依らず今までどおり
+    // Phase 29（AC29-08・10。F12 の 1 を変える）：展開したものの確かめを求めるのは、C++ と Rust で展開したとき。
+    // サンプルテストで止めるのは、言語に依らず今までどおり（Phase 28 の足す条件 a の (2)・(3)）
     #[test]
-    fn requires_the_syntax_check_only_for_expanded_cpp() {
+    fn requires_the_check_for_expanded_cpp_and_rust() {
         let rust = Prepared {
             language: Language::Rust,
             expanded: vec![Expanded {
@@ -3545,8 +3623,34 @@ mod tests {
         let failed = SampleGate::Failed {
             reason: "全 2 件中 AC 1 件".into(),
         };
-        // (1) Rust で展開したものは、文法の確かめがなくても止めない
-        assert_eq!(refusal_before_network(&passed, &on, &rust, None), None);
+        // (1) Rust で展開したものは、ビルドの確かめがなければ止める（Phase 28 では止めなかった）
+        assert_eq!(
+            refusal_before_network(&passed, &on, &rust, None),
+            Some(
+                "モジュール・ライブラリを展開したもののビルドを確かめられないので、提出しません"
+                    .into()
+            )
+        );
+        // ビルドの確かめが通れば送る（AC29-10）。通らなければ、その理由で止める（AC29-08）
+        let built = |result: Result<(), String>| -> Option<ExpandedCheck> {
+            Some(Box::new(move |source: &str| {
+                assert_eq!(source, prepared().source);
+                result
+            }))
+        };
+        assert_eq!(
+            refusal_before_network(&passed, &on, &rust, built(Ok(()))),
+            None
+        );
+        assert_eq!(
+            refusal_before_network(&passed, &on, &rust, built(Err("ビルドのエラー".into()))),
+            Some("ビルドのエラー".into())
+        );
+        // 展開していない Rust は確かめない（今までどおり）
+        assert_eq!(
+            refusal_before_network(&passed, &on, &prepared(), built(Err("x".into()))),
+            None
+        );
         // (2) C++ で展開したものは、今までどおり止める
         assert!(
             refusal_before_network(&passed, &on, &cpp, None)
@@ -4317,6 +4421,19 @@ mod tests {
         assert!(warnings.contains("proconio") && warnings.contains("0.4.5"));
         assert!(warnings.contains("mylib"));
         assert!(warnings.contains("bin「a」"));
+        // Phase 29：送る前のビルドの確かめに使う依存。`../mylib` の相対パスは、絶対パスになる（足す条件 d）
+        let plan = prepared.rust_check.clone().unwrap();
+        let names: Vec<&str> = plan.dependencies.iter().map(|d| d.name.as_str()).collect();
+        // cargo metadata は、依存を名前の順に並べる
+        assert_eq!(names, ["mylib", "proconio"]);
+        let mylib = plan.dependencies[0].path.clone().unwrap();
+        assert!(mylib.is_absolute() && mylib.ends_with("mylib"), "{mylib:?}");
+        assert_eq!(
+            plan.lock
+                .as_deref()
+                .and_then(|lock| lock.canonicalize().ok()),
+            dir.join("Cargo.lock").canonicalize().ok()
+        );
         // 上限を超えるコードは送らない
         std::fs::write(dir.join("src/bin/b.rs"), "/".repeat(SOURCE_LIMIT + 1)).unwrap();
         assert!(

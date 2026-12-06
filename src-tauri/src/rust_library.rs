@@ -1247,12 +1247,8 @@ mod tests {
     #[test]
     fn bundles_real_crates_and_compiles_with_local_rustc() {
         let fixture = Fixture::new("real");
-        // `\\?\` を外し、`/` でつなぐ（canonicalize した `\\?\` の形は、cargo が読めない）
-        let slash = |path: &Path| {
-            crate::trust::without_verbatim(path)
-                .to_string_lossy()
-                .replace('\\', "/")
-        };
+        // `\\?\` を外し、`/` でつなぐ（canonicalize した `\\?\` の形は、cargo が読めない。OS に依らない関数を使う）
+        let slash = |path: &Path| crate::rust_check::plain_path(path);
         let b = fixture.libs.join("acd_fake_b");
         let a = fixture.libs.join("acd_fake_a");
         fixture.write(
