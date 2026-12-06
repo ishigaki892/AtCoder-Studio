@@ -69,7 +69,7 @@ const OUTPUT_LIMIT: usize = 16 * 1024 * 1024;
 // ---- 字句（文字列・文字・コメントを飛ばし、識別子と記号だけを見る） ----
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Kind {
+pub(crate) enum Kind {
     Ident,
     // `r#name`（キーワードとはみなさない）
     RawIdent,
@@ -80,10 +80,10 @@ enum Kind {
 }
 
 #[derive(Debug, Clone, Copy)]
-struct Token {
-    kind: Kind,
-    start: usize,
-    end: usize,
+pub(crate) struct Token {
+    pub(crate) kind: Kind,
+    pub(crate) start: usize,
+    pub(crate) end: usize,
 }
 
 fn is_ident_start(b: u8) -> bool {
@@ -216,7 +216,7 @@ fn word_end(bytes: &[u8], at: usize) -> (Kind, usize) {
     (Kind::Ident, i)
 }
 
-fn tokens(source: &str) -> Vec<Token> {
+pub(crate) fn tokens(source: &str) -> Vec<Token> {
     let bytes = source.as_bytes();
     let mut out = Vec::new();
     // 頭の BOM は飛ばす（識別子の文字と見ないように）
@@ -263,7 +263,7 @@ fn tokens(source: &str) -> Vec<Token> {
 }
 
 // tokens[open]（開く記号）に対応する閉じる記号のあとの位置
-fn after_matching(tokens: &[Token], open: usize, opener: u8, closer: u8) -> usize {
+pub(crate) fn after_matching(tokens: &[Token], open: usize, opener: u8, closer: u8) -> usize {
     let mut depth = 0usize;
     for (i, token) in tokens.iter().enumerate().skip(open) {
         if token.kind == Kind::Punct(opener) {
@@ -397,7 +397,7 @@ fn scan(source: &str) -> Scan {
 // ---- 展開 ----
 
 // モジュールのファイルを読む（UTF-8・上限まで）。頭の BOM は外す
-fn read_module(path: &Path) -> Option<String> {
+pub(crate) fn read_module(path: &Path) -> Option<String> {
     let bytes = std::fs::read(path).ok()?;
     if bytes.len() > FILE_LIMIT {
         return None;

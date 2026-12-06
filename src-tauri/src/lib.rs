@@ -21,6 +21,9 @@ mod python;
 mod random;
 mod run;
 mod rust_bundle;
+// T4 で提出と「コードをコピー」につなぐまでは、テストからだけ使う
+#[allow(dead_code)]
+mod rust_library;
 mod sanitize;
 mod scaffold;
 mod search;
