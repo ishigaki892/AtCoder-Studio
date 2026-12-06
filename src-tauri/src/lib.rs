@@ -20,6 +20,7 @@ mod process;
 mod python;
 mod random;
 mod run;
+mod rust_bundle;
 mod sanitize;
 mod scaffold;
 mod search;

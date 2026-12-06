@@ -120,7 +120,7 @@ pub const JUDGE_VERSION: &str = "1.89.0";
 pub const JUDGE_NOTE: &str = "rustc 1.89.0、edition 2024（AtCoder の 2025/10 版の言語一覧。2026/06/16 時点の確認。その後に変わっている可能性があります）";
 
 // cargo と同じ場所の rustc（rustup のプロキシ）。なければ PATH の rustc
-fn rustc_beside(cargo: &Path) -> PathBuf {
+pub(crate) fn rustc_beside(cargo: &Path) -> PathBuf {
     cargo
         .parent()
         .map(|dir| dir.join(exe_name("rustc")))
