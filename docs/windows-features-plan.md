@@ -59,6 +59,7 @@ docs/windows-port-plan.md と同じ（確認済み・未確認・不明。本文
 | F10（2026-12-05） | Phase 27 の細部（9 章の「決めたこと」の 0〜13 と、足す条件の a〜g。どれも CP1 の返事で利用者が決めた）。新しい依存は足さない。展開・提出の注意・文法の確かめ・-I・「ライブラリのフォルダを開く」は共通のコードに足すので、macOS にも入る。今の「自分のヘッダーを読む #include があります」の注意は、macOS でも「見つからないヘッダーがあるときだけ」に変わる（展開できるものでは注意が出ず、確認のダイアログを省ける場合が増える）。AC27-03 は未確認のまま完了とし、次に開催中のコンテストで利用者が自分の解答で確かめる。報告・計画書・メッセージに守りの目印の命令の文を書かない（CP1 の報告を書くとき G99 が止めたため） | Phase 27・全体 |
 | F12（2026-12-06） | Phase 28 の細部（10 章の「決めたこと」の 1〜9 と、足す条件の a〜d。どれも CP1 の返事で利用者が決めた）。新しい依存は足さない。送る前のコンパイルの確かめは作らない（元の版と同じく Phase 29）。展開・注意の変化・コピー・確認のダイアログの行は共通のコードに足すので、macOS にも入る。今の「別のファイルを読むモジュール（mod x;）があります」の注意は、macOS でも展開できないときだけに変わる（確認のダイアログを省ける場合が増える）。CP3 の AC28-03 は、元の版の手順（src/bin/a.rs）と違い、src/main.rs の形の入れ子で見る | Phase 28 |
 | F13（2026-12-06） | Phase 29 の細部（11 章の「決めたこと」の 1〜21 と、足す条件の a〜h。どれも CP1 の返事で利用者が決めた）。新しい依存は足さない。Rust でモジュールかライブラリを展開した提出は、送る前に作業用のパッケージで `cargo build --release --offline` して確かめる（F12 の 1 の「確かめずに送る」を、元の版と同じく Phase 29 で変える）。展開・確かめ・注意の変化・設定の画面の行・読み取り専用で開ける場所は共通のコードに足すので、macOS にも入る。libraries/rust の中のパスの依存には「ジャッジでは使えません」の注意を出さない（確認のダイアログを省ける場合が増える）。報告・計画書に、例としてもユーザーのフォルダを含むパスの形を書かない（CP1 の報告を書くとき G21 が止めたため） | Phase 29・全体 |
+| F14（2026-12-07） | Phase 29 の push のあと、CI の build (macos-latest) が cargo clippy の段で落ちた（E0061。lsp.rs の #[cfg(not(windows))] のテスト analyzes_python_with_local_basedpyright の中の read_source の呼び出しが、T4 で足した 4 つ目の引数のない古い形のままだった。Windows ではコンパイルされないので、手元の確かめで分からなかった）。macOS / Unix の経路を変える例外として、その呼び出し 1 か所だけに `&[]` を足す（テストの中身・ほかの cfg(not(windows)) の所は変えない。CP2 の返事で利用者が許可した）。直す前に、このブランチで形を変えた関数（read_source・prepare・copy_source・rust_bin_package・refusal_before_network）と、フィールドを足した構造体の、cfg で分けた所の使い方を全部探し、古い形はこの 1 か所だけだった。これからは、共通の関数の形を変えたら、cfg(unix)・cfg(not(windows))・cfg(target_os = "macos") の所の呼び出しも Grep で探す。手元に macOS のターゲットは足さない（新しいツールのため） | Phase 29・全体 |
 | F11（2026-12-06） | 利用者の方針：元の版の .md に沿って進めるのは Phase 40 まで。Phase 41（Python の整形）・42（問題ごとの経過時間）は元の版に沿っては作らない（欲しければ独自の機能として作る）。そのあとは、利用者が決めた独自の機能を足していく。独自の機能の進め方（受け入れ条件の決め方・番号・ブランチの名前・CLAUDE.md の書き換え）は、Phase 40 のあとで決める | 全体 |
 
 ### あとの小さな作業（まとめ。2026-12-06）
@@ -67,6 +68,8 @@ docs/windows-port-plan.md と同じ（確認済み・未確認・不明。本文
 - 提出の確認のダイアログを省く設定にするときの OS の確認で、既定のボタンが「省く」になっている。「キャンセル」にする（tauri-plugin-dialog で既定のボタンを選べるかを調べる。Phase 26。8 章の「Phase 26 の push と merge」）
 - C++ の送る前の文法の確かめのエラーの頭に「cc1plus.exe: warning:  is shorter than expected」（名前のところが空）が出る。出さないようにする（入力の名前の渡し方などを調べる。Phase 27。9.2・9.3）
 - 提出の前の検査の注意の下にいつも出る「（ジャッジのクレートは、AtCoder の 2025/10 版の言語の一覧（2026-10-14 に確認）のものです）」の行が、C++ の注意にも出る。Rust の注意があるときだけにする（SubmissionPanel.tsx。Phase 27 より前から。9.2・9.3）
+- macOS の cargo clippy で、notify.rs の TITLE_UNITS・BODY_UNITS・utf16_truncate が使われていない（dead_code）の warning が 3 つ出る。Windows の通知でだけ使うもので、macOS では使われない。
+  notify.rs を最後に変えたのは ab80ec9（main に入っている。Phase 29 のブランチでは変えていない）ので、前からのもの（前の CI でも出ていたかは未確認）。cfg を付けるなどで出ないようにする（Phase 29 の CI で見つけた。11.4）
 
 ---
 
@@ -1895,3 +1898,17 @@ CP3 の手順の案（細部は CP3 の報告で書く）
 - AC29-03：次に開催中のコンテストで、利用者が自分の解答（libraries/rust のライブラリを使うもの）で確かめ、結果をこの章に足す。作業の Claude は問題文を読まず、解答を書かず、助言もしない
 - ac-library-rs を使う形を画面で見ること（足す条件 g）：依存がもう手元にある問題で、次に Rust の問題を作るときに見られる
 - macOS の画面と動きは未確認（push のあと CI の macos-latest でビルド・clippy・テストだけを確かめる）
+- macOS の clippy の notify.rs の warning 3 つ（前からのもの）：2 章の「あとの小さな作業」に足した（11.4）
+
+### 11.4 CI の macos-latest で落ちたこと（2026-12-07。T6）
+
+- T1〜T5（1dc1db0 まで）を push したあと、CI の build (macos-latest) が cargo clippy の段で落ちた（windows-latest は通った。merge の前。利用者から聞いたこと）。
+  エラーは E0061（this function takes 4 arguments but 3 arguments were supplied）で、場所は src/lsp.rs の 3773 行。ほかに notify.rs の dead_code の warning が 3 つ
+- 原因：T4 で sources::read_source に 4 つ目の引数（rust_roots）を足したとき、lsp.rs の #[cfg(not(windows))] のテスト analyzes_python_with_local_basedpyright の中の呼び出しが、古い形のままだった。
+  Windows ではこのテストがコンパイルされないので、手元の全体の確かめでは分からなかった（ほかの 3 つの呼び出しは T4 で直していた）
+- 直す前に調べたこと：main..HEAD で形を変えた関数は read_source・prepare・copy_source・rust_bin_package・refusal_before_network（rust_bundle.rs の 3 つは pub(crate) にしただけ）。
+  これらの呼び出しを Grep で全部探し、古い形は lsp.rs の 1 か所だけだった。cfg(unix) のテスト（sources.rs の 3 つ・submit.rs の prepares_a_cpp_submission）は、形を変えていない関数（allowed_roots・prepare_cpp）だけを使う。
+  フィールドを足した構造体（Prepared・Confirmation・Expanded・MetaDependency・SubmitChecks など）を、cfg で分けた所で組み立てている所もなかった
+- 直したこと（F14。macOS / Unix の経路を変える例外として、CP2 の返事で利用者が許可した）：その呼び出しに 4 つ目の引数 `&[]` を足しただけ。テストの中身・ほかの cfg(not(windows)) の所は変えていない
+- 直す前の失敗は CI の macos の E0061（Windows では再現できない。手元に macOS のターゲットは足していない）。直したあとの macOS のビルドは、push のあとの CI で確かめる
+- notify.rs の warning 3 つは、このブランチで変えていない前からのもの（2 章の「あとの小さな作業」に足した）

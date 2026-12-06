@@ -3770,7 +3770,7 @@ mod tests {
         let typeshed = basedpyright_typeshed().expect("typeshed が見つからない");
         assert!(path.starts_with(&typeshed), "{path:?} {typeshed:?}");
         assert!(
-            crate::sources::read_source(&target, &[], &[typeshed])
+            crate::sources::read_source(&target, &[], &[typeshed], &[])
                 .unwrap()
                 .content
                 .contains("class deque")
