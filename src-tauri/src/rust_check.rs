@@ -45,7 +45,7 @@ pub(crate) fn plain_path(path: &Path) -> String {
 }
 
 // TOML のふつうの文字列
-fn quoted(text: &str) -> String {
+pub(crate) fn quoted(text: &str) -> String {
     let mut out = String::from("\"");
     for c in text.chars() {
         match c {

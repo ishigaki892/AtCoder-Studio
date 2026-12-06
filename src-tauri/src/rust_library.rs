@@ -18,6 +18,32 @@ use serde::Deserialize;
 use crate::cpp_bundle::{modified_ms, newline_of, relative_name};
 use crate::rust_bundle::{Kind, Module, Unexpanded, after_matching, read_module, tokens};
 
+// 自作のライブラリの置き場所（アプリのフォルダの中。Phase 29。D-249）
+pub const LIBRARY_DIR: &str = "libraries/rust";
+
+// アプリのフォルダに libraries/rust があれば、その場所
+pub fn library_dir(app_dir: &Path) -> Option<PathBuf> {
+    let dir = app_dir.join(LIBRARY_DIR);
+    dir.is_dir().then_some(dir)
+}
+
+// 「ライブラリのフォルダを開く（Rust）」の前に、libraries/rust を作る（なければ。AC29-01）
+pub fn ensure_library_dir(app_dir: &Path) -> Result<PathBuf, String> {
+    let dir = app_dir.join(LIBRARY_DIR);
+    std::fs::create_dir_all(&dir).map_err(|_| "ライブラリのフォルダを作れません".to_string())?;
+    Ok(dir)
+}
+
+// 設定の画面の、問題の Cargo.toml に写して使う行（F13 の 15・16）。パスは `/` 区切りで `\\?\` を付けない
+// （TOML のふつうの文字列の中の `\` はエスケープになるため）
+pub fn dependency_template(app_dir: &Path) -> String {
+    let path = format!(
+        "{}/mylib",
+        crate::rust_check::plain_path(&app_dir.join(LIBRARY_DIR))
+    );
+    format!("mylib = {{ path = {} }}", crate::rust_check::quoted(&path))
+}
+
 // `cargo metadata --no-deps` の依存（使うところだけ）
 #[derive(Debug, Clone, Deserialize, PartialEq, Eq)]
 pub struct Dependency {
@@ -94,6 +120,8 @@ pub struct IncludedLibrary {
     pub place: String,
     // 入れたファイル（lib.rs が先。名前はライブラリのフォルダからの相対のパス。例：src/lib.rs）
     pub files: Vec<Module>,
+    // ライブラリのフォルダ（canonicalize 済み。送る前のビルドの確かめで、依存から除くのに使う。表示には使わない）
+    pub dir: PathBuf,
 }
 
 // 使っているが入れなかったライブラリ（libraries/rust の中のもの）
@@ -661,6 +689,7 @@ pub fn attach(
             name: name.clone(),
             place,
             files: library.files.clone(),
+            dir: library.dir.clone(),
         });
     }
     Ok(Attached {
@@ -1209,6 +1238,52 @@ mod tests {
             .unwrap();
         assert_eq!(attached.libraries.len(), 1);
         assert_eq!(attached.libraries[0].place, "libraries/rust/acd_fake_lib");
+    }
+
+    // AC29-01：libraries/rust を作り、写して使う行は `mylib = { path = "<アプリのフォルダ>/libraries/rust/mylib" }`。
+    // `/` 区切りで `\\?\` がなく、手元の cargo が読める（名前を偽のものにして確かめる）
+    #[test]
+    fn makes_the_library_folder_and_a_dependency_line() {
+        let temp = TempDir::new("folder");
+        let app = temp.0.join("app");
+        std::fs::create_dir_all(&app).unwrap();
+        let app = app.canonicalize().unwrap();
+        assert_eq!(library_dir(&app), None);
+        let dir = ensure_library_dir(&app).unwrap();
+        assert!(dir.is_dir() && dir.ends_with("libraries/rust"), "{dir:?}");
+        assert_eq!(library_dir(&app), Some(app.join(LIBRARY_DIR)));
+        let line = dependency_template(&app);
+        let expected_path = format!(
+            "{}/libraries/rust/mylib",
+            crate::rust_check::plain_path(&app)
+        );
+        assert_eq!(line, format!("mylib = {{ path = \"{expected_path}\" }}"));
+        assert!(!line.contains('\\') && !line.contains("//?/"), "{line}");
+        let lib = dir.join("acd_fake_lib");
+        std::fs::create_dir_all(lib.join("src")).unwrap();
+        std::fs::write(
+            lib.join("Cargo.toml"),
+            "[package]\nname = \"acd_fake_lib\"\nversion = \"0.1.0\"\nedition = \"2024\"\n",
+        )
+        .unwrap();
+        std::fs::write(lib.join("src/lib.rs"), "").unwrap();
+        let main = temp.0.join("main");
+        std::fs::create_dir_all(main.join("src")).unwrap();
+        std::fs::write(
+            main.join("Cargo.toml"),
+            format!(
+                "[package]\nname = \"acd_fake_main\"\nversion = \"0.1.0\"\nedition = \"2024\"\n\n[dependencies]\n{}\n\n[workspace]\n",
+                line.replace("mylib", "acd_fake_lib")
+            ),
+        )
+        .unwrap();
+        std::fs::write(main.join("src/main.rs"), "fn main() {}\n").unwrap();
+        let main = main.canonicalize().unwrap();
+        let cargo = crate::toolchain::find_cargo().unwrap();
+        let metadata = crate::toolchain::metadata_json(&cargo, &main).unwrap();
+        let package = package_in(&metadata, &main).unwrap();
+        let path = package.dependencies[0].path.clone().unwrap();
+        assert_eq!(path.canonicalize().unwrap(), lib.canonicalize().unwrap());
     }
 
     // package_in：manifest_path のフォルダが dir のパッケージを取り出す

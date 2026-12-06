@@ -13,7 +13,15 @@ import {
 } from "../ipc/state";
 import { snippetsFile, type LoadedSnippets } from "../ipc/snippets";
 import type { Language } from "../ipc/workspace";
-import { openLibraryFolder, openTemplatesFolder, templateFiles, type TemplateFiles } from "../ipc/scaffold";
+import {
+  openLibraryFolder,
+  openRustLibraryFolder,
+  openTemplatesFolder,
+  rustLibraryDependency,
+  templateFiles,
+  type TemplateFiles,
+} from "../ipc/scaffold";
+import { copyText } from "../panels/copyText";
 import {
   COMMAND_LABELS,
   COMMANDS,
@@ -366,6 +374,14 @@ export function SnippetsSection({
 // Finder（Windows はエクスプローラー）から戻ったときに、あるかどうかを確かめ直す
 export function TemplatesSection({ onError }: { onError: (message: string) => void }) {
   const [files, setFiles] = useState<TemplateFiles | null>(null);
+  // Rust の自作のライブラリの、写して使う依存の行（Phase 29。AC29-01）
+  const [rustLine, setRustLine] = useState("");
+  const [rustCopied, setRustCopied] = useState(false);
+  useEffect(() => {
+    rustLibraryDependency()
+      .then(setRustLine)
+      .catch((e) => onError(String(e)));
+  }, []);
   useEffect(() => {
     const refresh = () => {
       templateFiles()
@@ -430,6 +446,44 @@ export function TemplatesSection({ onError }: { onError: (message: string) => vo
       <p className="settings-note">
         C++ の自作のライブラリ（ヘッダー）を置きます。main.cpp で <code>#include "seg.hpp"</code> のように読めば、ビルドと言語機能はここを探し、提出と「コードをコピー」では中身を展開した 1 つのファイルにします（フォルダがなければ、開くときに作ります）。
       </p>
+      <div className="settings-actions-row">
+        <span className="settings-name">libraries/rust/</span>
+        <button
+          type="button"
+          className="settings-link"
+          onClick={() => openRustLibraryFolder().catch((e) => onError(String(e)))}
+        >
+          ライブラリのフォルダを開く（Rust）
+        </button>
+      </div>
+      <p className="settings-note">
+        Rust の自作のライブラリのクレートを置きます（例：このフォルダで <code>cargo new --lib mylib</code>）。問題の Cargo.toml の [dependencies]
+        に次の行を写して（mylib は自分のクレートの名前に）、main で <code>use mylib::…</code> のように使えば、提出と「コードをコピー」では、使っているライブラリを
+        main.rs の後ろに展開した 1 つのファイルにします。提出の前に、展開したものがビルドできるかを確かめます（フォルダがなければ、開くときに作ります）。
+      </p>
+      {rustLine && (
+        <div className="settings-actions-row">
+          <code className="settings-snippet-prefix">{rustLine}</code>
+          <button
+            type="button"
+            className="settings-link"
+            onClick={() => {
+              copyText(rustLine)
+                .then((ok) => {
+                  if (ok) {
+                    setRustCopied(true);
+                    window.setTimeout(() => setRustCopied(false), 1500);
+                  } else {
+                    onError("クリップボードに入れられませんでした");
+                  }
+                })
+                .catch((e) => onError(String(e)));
+            }}
+          >
+            {rustCopied ? "コピーしました" : "行をコピー"}
+          </button>
+        </div>
+      )}
     </div>
   );
 }

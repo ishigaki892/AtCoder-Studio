@@ -3641,7 +3641,7 @@ mod tests {
         );
         let headers = crate::cpp::header_dirs(&compiler, None, None);
         assert!(
-            crate::sources::read_source(&target, &headers, &[]).is_ok(),
+            crate::sources::read_source(&target, &headers, &[], &[]).is_ok(),
             "読み取り専用で読めない"
         );
         // 記号は入れ子の形。main と、P の中の f
@@ -3948,7 +3948,7 @@ mod tests {
         }
         let target = target.expect("定義の答えに場所がない");
         eprintln!("definition の URI の頭：{}", drive_part(&target));
-        let found = crate::sources::read_source(&target, &[], &[])
+        let found = crate::sources::read_source(&target, &[], &[], &[])
             .expect("定義の行き先を読み取り専用で読めない");
         assert!(found.content.contains("pub struct Vec"));
         // サーバーの答えとログに、`\\?\`・%5C%5C%3F の形が何回出たか（中身は出さない）
@@ -4166,7 +4166,7 @@ mod tests {
         let path = path_of_uri(&target).unwrap().canonicalize().unwrap();
         assert!(path.starts_with(&typeshed), "typeshed の中でない");
         assert!(
-            crate::sources::read_source(&target, &[], std::slice::from_ref(&typeshed))
+            crate::sources::read_source(&target, &[], std::slice::from_ref(&typeshed), &[])
                 .expect("読み取り専用で読めない")
                 .content
                 .contains("class deque")

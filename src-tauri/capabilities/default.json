@@ -29,6 +29,8 @@
     "allow-template-files",
     "allow-open-templates-folder",
     "allow-open-library-folder",
+    "allow-open-rust-library-folder",
+    "allow-rust-library-dependency",
     "allow-make-input",
     "allow-fill-cpp-input",
     "allow-fill-python-input",

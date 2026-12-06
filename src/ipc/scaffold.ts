@@ -110,3 +110,13 @@ export function openTemplatesFolder(): Promise<void> {
 export function openLibraryFolder(): Promise<void> {
   return invoke("open_library_folder");
 }
+
+// Rust の自作のライブラリのフォルダ（アプリのフォルダの libraries/rust/）を開く（なければ空のフォルダを作る。Phase 29。AC29-01）
+export function openRustLibraryFolder(): Promise<void> {
+  return invoke("open_rust_library_folder");
+}
+
+// 問題の Cargo.toml の [dependencies] に写して使う行（`mylib = { path = "…/libraries/rust/mylib" }`。`/` 区切り。Phase 29）
+export function rustLibraryDependency(): Promise<string> {
+  return invoke<string>("rust_library_dependency");
+}
