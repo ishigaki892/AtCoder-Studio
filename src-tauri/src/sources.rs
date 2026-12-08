@@ -31,7 +31,7 @@ pub struct ReadOnlySource {
     pub language: Language,
 }
 
-const NOT_ALLOWED: &str = "作業領域の外のファイルです。読み取り専用で開けるのは、Rust の標準ライブラリと依存クレートのソース（~/.rustup/toolchains と ~/.cargo/registry/src の中の .rs）と、C++ の標準ヘッダー（使う g++ と SDK のもの）・AC Library と、Python の型の情報（basedpyright の typeshed）・標準ライブラリ・site-packages（設定の処理系のもの）の .py・.pyi だけです";
+const NOT_ALLOWED: &str = "作業領域の外のファイルです。読み取り専用で開けるのは、Rust の標準ライブラリと依存クレートのソース（~/.rustup/toolchains と ~/.cargo/registry/src の中の .rs）・自作のライブラリ（アプリのフォルダの libraries/rust の中の .rs）と、C++ の標準ヘッダー（使う g++ と SDK のもの）・AC Library と、Python の型の情報（basedpyright の typeshed）・標準ライブラリ・site-packages（設定の処理系のもの）の .py・.pyi だけです";
 
 // 許可する場所（canonicalize 済み。なければ載せない）。rustup_home・cargo_home は環境変数 RUSTUP_HOME・CARGO_HOME の値
 fn allowed_roots(
@@ -139,15 +139,18 @@ pub fn read_source(
     uri: &str,
     cpp_roots: &[PathBuf],
     python_roots: &[PathBuf],
+    rust_roots: &[PathBuf],
 ) -> Result<ReadOnlySource, String> {
     let home = crate::toolchain::home_dir();
     let rustup_home = std::env::var_os("RUSTUP_HOME").map(PathBuf::from);
     let cargo_home = std::env::var_os("CARGO_HOME").map(PathBuf::from);
-    let roots = allowed_roots(
+    let mut roots = allowed_roots(
         home.as_deref(),
         rustup_home.as_deref(),
         cargo_home.as_deref(),
     );
+    // アプリのフォルダの libraries/rust（Phase 29。F13 の 17）
+    roots.extend(rust_roots.iter().filter_map(|dir| dir.canonicalize().ok()));
     let python_roots: Vec<PathBuf> = python_roots
         .iter()
         .filter_map(|dir| dir.canonicalize().ok())
@@ -363,6 +366,30 @@ mod tests {
         assert!(read_from(&roots, &[], &[], None, &file_uri(&custom_cargo)).is_ok());
         // ない場所は載せない
         assert!(allowed_roots(None, None, None).is_empty());
+    }
+
+    // Phase 29（AC29-02。F13 の 17）：アプリのフォルダの libraries/rust の中の .rs も、読み取り専用で開ける（定義へのジャンプ）
+    #[test]
+    fn reads_rust_libraries_in_the_app_folder() {
+        let dir = TempDir::new("rustlib");
+        let lib = dir.file(
+            "app/libraries/rust/acd_fake_lib/src/lib.rs",
+            b"pub fn f() {}\n",
+        );
+        let toml = dir.file("app/libraries/rust/acd_fake_lib/Cargo.toml", b"");
+        let other = dir.file("app/other.rs", b"");
+        let libraries = vec![dir.0.join("app/libraries/rust")];
+        let found = read_source(&file_uri(&lib), &[], &[], &libraries).unwrap();
+        assert_eq!(found.content, "pub fn f() {}\n");
+        assert_eq!(found.language, Language::Rust);
+        assert!(
+            read_source(&file_uri(&toml), &[], &[], &libraries)
+                .unwrap_err()
+                .contains(".rs")
+        );
+        assert!(read_source(&file_uri(&other), &[], &[], &libraries).is_err());
+        assert!(read_source(&file_uri(&lib), &[], &[], &[]).is_err());
+        assert!(NOT_ALLOWED.contains("libraries/rust"));
     }
 
     #[cfg(unix)]

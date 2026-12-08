@@ -169,6 +169,9 @@ struct MetaDependency {
     source: Option<String>,
     // 通常の依存は null、`dev`・`build`
     kind: Option<String>,
+    // 入れたライブラリの依存なら、そのライブラリの名前（注意の文に出す。Phase 29）。cargo metadata の欄ではない
+    #[serde(skip)]
+    owner: Option<String>,
 }
 
 // Cargo.lock の、クレートの名前ごとの版
@@ -197,18 +200,23 @@ fn crate_warnings(dependencies: &[MetaDependency], lock: Option<&str>) -> Vec<St
     let mut missing_lock = false;
     for dependency in dependencies.iter().filter(|d| d.kind.is_none()) {
         let name = &dependency.name;
+        // 入れたライブラリの依存なら「クレート「x」（ライブラリ mylib の依存）」（Phase 29。AC29-07）
+        let crate_label = match &dependency.owner {
+            Some(owner) => format!("クレート「{name}」（ライブラリ {owner} の依存）"),
+            None => format!("クレート「{name}」"),
+        };
         let from_registry = dependency
             .source
             .as_deref()
             .is_some_and(|source| source.starts_with("registry+"));
         if !from_registry {
             warnings.push(format!(
-                "クレート「{name}」は crates.io ではなく、パスか git から読んでいます。ジャッジでは使えません"
+                "{crate_label}は crates.io ではなく、パスか git から読んでいます。ジャッジでは使えません"
             ));
             continue;
         }
         let Some(judge) = judge_version(name) else {
-            warnings.push(format!("クレート「{name}」は、ジャッジにありません"));
+            warnings.push(format!("{crate_label}は、ジャッジにありません"));
             continue;
         };
         let Some(locked) = &locked else {
@@ -222,7 +230,7 @@ fn crate_warnings(dependencies: &[MetaDependency], lock: Option<&str>) -> Vec<St
             .collect::<Vec<_>>();
         if !versions.is_empty() && !versions.iter().any(|version| version == judge) {
             warnings.push(format!(
-                "クレート「{name}」の版が、ジャッジと違います（手元は {}、ジャッジは {judge}）",
+                "{crate_label}の版が、ジャッジと違います（手元は {}、ジャッジは {judge}）",
                 versions.join("・")
             ));
         }
@@ -278,6 +286,8 @@ pub struct Prepared {
     pub python: Option<Interpreter>,
     // 展開したもの（C++ のヘッダー〔Phase 27。D-248〕・Rust のモジュール〔Phase 28。D-250〕）。Python と、展開しなかったときは空
     pub expanded: Vec<Expanded>,
+    // Rust の送る前のビルドの確かめに使うもの（Phase 29。D-251）。Rust のときだけ
+    pub rust_check: Option<crate::rust_check::Plan>,
 }
 
 // 展開した 1 つのファイル（確認のダイアログの表示と、サンプルテストのあとに変わったかに使う）
@@ -287,6 +297,8 @@ pub struct Expanded {
     pub label: String,
     // 更新時刻（UNIX 時間のミリ秒）。読めなければ None
     pub modified_ms: Option<u64>,
+    // Rust のライブラリのファイルなら、そのライブラリの名前（Phase 29。label はライブラリのフォルダからの相対の名前）。ほかは None
+    pub library: Option<String>,
 }
 
 // 確認のダイアログの、展開したものの行の名前
@@ -298,9 +310,31 @@ pub fn expanded_title(language: Language) -> &'static str {
 }
 
 impl Prepared {
-    // 確認のダイアログに出す、展開したものの表示の名前
+    // 確認のダイアログに出す、展開したもの（ライブラリのファイルを除く）の表示の名前
     pub fn expanded_labels(&self) -> Vec<String> {
-        self.expanded.iter().map(|e| e.label.clone()).collect()
+        self.expanded
+            .iter()
+            .filter(|e| e.library.is_none())
+            .map(|e| e.label.clone())
+            .collect()
+    }
+
+    // 確認のダイアログに出す、展開したライブラリ（Phase 29。F13 の 14）。「mylib（src/lib.rs・src/seg.rs）」の形
+    pub fn library_labels(&self) -> Vec<String> {
+        let mut libraries: Vec<(&str, Vec<&str>)> = Vec::new();
+        for file in &self.expanded {
+            let Some(library) = file.library.as_deref() else {
+                continue;
+            };
+            match libraries.iter_mut().find(|(name, _)| *name == library) {
+                Some((_, files)) => files.push(&file.label),
+                None => libraries.push((library, vec![&file.label])),
+            }
+        }
+        libraries
+            .into_iter()
+            .map(|(name, files)| format!("{name}（{}）", files.join("・")))
+            .collect()
     }
 
     // サンプルテストのあとに変わったかを見る更新時刻（提出するファイルと、展開したヘッダーのいちばん新しいもの。C-10・D-248）
@@ -319,7 +353,9 @@ pub fn prepare(
     metadata: &str,
     bin: &str,
     task: &str,
+    libraries: Option<&Path>,
 ) -> Result<Prepared, String> {
+    let metadata_text = metadata;
     let metadata: Metadata = serde_json::from_str(metadata)
         .map_err(|_| "cargo metadata の出力を読めません".to_string())?;
     let package = metadata
@@ -358,29 +394,170 @@ pub fn prepare(
         .join("/");
     // `mod x;` を展開する（Phase 28。D-250）。両方の形がある・リンクで輪になるときは Err（ネットワークの前に止まる）
     let bundle = bundle_rust(&path, &file, dir)?;
-    // 注意は、展開できないモジュールと、展開したファイルの中の include! などだけ（展開できるものは、ジャッジに 1 ファイルで届く）
-    let mut warnings: Vec<String> = unexpanded_module_warning(&bundle.unexpanded)
-        .into_iter()
-        .chain(include_warning(&bundle.includes))
+    // libraries/rust の中の、main から使っているライブラリを入れる（Phase 29。D-249）
+    let manifest = crate::rust_library::package_in(metadata_text, dir)?;
+    let attached = attach_rust_libraries(&bundle.source, &file, &manifest, libraries)?;
+    // 注意は、展開できないモジュールと、展開したファイルの中の include! などだけ（展開できるものは、ジャッジに 1 ファイルで届く）。
+    // 入れたライブラリの中のものも同じ（Phase 29）
+    let unexpanded: Vec<rust_bundle::Unexpanded> = bundle
+        .unexpanded
+        .iter()
+        .chain(&attached.unexpanded)
+        .cloned()
         .collect();
-    let lock = std::fs::read_to_string(metadata.workspace_root.join("Cargo.lock")).ok();
-    warnings.extend(crate_warnings(&package.dependencies, lock.as_deref()));
+    let includes: Vec<String> = bundle
+        .includes
+        .iter()
+        .chain(&attached.includes)
+        .cloned()
+        .collect();
+    let mut warnings: Vec<String> = unexpanded_module_warning(&unexpanded)
+        .into_iter()
+        .chain(include_warning(&includes))
+        .collect();
+    warnings.extend(excluded_library_warnings(&attached.excluded));
+    let lock_path = metadata.workspace_root.join("Cargo.lock");
+    let lock = std::fs::read_to_string(&lock_path).ok();
+    // libraries/rust の中のパスの依存は、使っていなくても「ジャッジでは使えません」を出さない（入れたものはジャッジに届く。
+    // 入れられないものは excluded_library_warnings で知らせる）。入れたライブラリの依存も、ジャッジにあるかを確かめる（AC29-07）
+    let mut dependencies: Vec<MetaDependency> = package
+        .dependencies
+        .iter()
+        .filter(|d| !attached.inside.contains(&d.name))
+        .map(|d| MetaDependency {
+            name: d.name.clone(),
+            source: d.source.clone(),
+            kind: d.kind.clone(),
+            owner: None,
+        })
+        .collect();
+    for item in &attached.dependencies {
+        let name = &item.dependency.name;
+        let known = package
+            .dependencies
+            .iter()
+            .any(|d| same_crate(&d.name, name))
+            || dependencies.iter().any(|d| same_crate(&d.name, name));
+        if !known {
+            dependencies.push(MetaDependency {
+                name: name.clone(),
+                source: item.dependency.source.clone(),
+                kind: item.dependency.kind.clone(),
+                owner: Some(item.library.clone()),
+            });
+        }
+    }
+    warnings.extend(crate_warnings(&dependencies, lock.as_deref()));
     warnings.extend(bin_task_warning(&bins, bin, task));
+    // 送る前のビルドの確かめに使うもの（Phase 29。D-251）。相対パスの依存は、絶対パスにする（足す条件 d）。
+    // 入れたライブラリは依存から除き、入れたライブラリの依存を足す
+    let manifest_dir = manifest.manifest_path.parent().map(Path::to_path_buf);
+    let included: Vec<&Path> = attached.libraries.iter().map(|l| l.dir.as_path()).collect();
+    let dependencies = manifest
+        .dependencies
+        .iter()
+        .filter_map(|dependency| {
+            let mut dependency = dependency.clone();
+            if let Some(path) = &dependency.path {
+                let path = match &manifest_dir {
+                    Some(base) if path.is_relative() => base.join(path),
+                    _ => path.clone(),
+                };
+                let path = path.canonicalize().unwrap_or(path);
+                if included.contains(&path.as_path()) {
+                    return None;
+                }
+                dependency.path = Some(path);
+            }
+            Some(dependency)
+        })
+        .chain(attached.dependencies.iter().map(|d| d.dependency.clone()))
+        .collect();
+    let rust_check = crate::rust_check::Plan {
+        package_dir: dir.to_path_buf(),
+        edition: manifest.edition.clone(),
+        dependencies,
+        lock: lock.is_some().then_some(lock_path),
+        libraries: libraries.and_then(|dir| dir.canonicalize().ok()),
+    };
+    let mut expanded: Vec<Expanded> = bundle
+        .modules
+        .iter()
+        .map(|module| Expanded {
+            label: module.name.clone(),
+            modified_ms: module.modified_ms,
+            library: None,
+        })
+        .collect();
+    // 入れたライブラリのファイル（確認のダイアログの「展開したライブラリ」と、C-10 の更新時刻）
+    for library in &attached.libraries {
+        expanded.extend(library.files.iter().map(|module| Expanded {
+            label: module.name.clone(),
+            modified_ms: module.modified_ms,
+            library: Some(library.name.clone()),
+        }));
+    }
     Ok(Prepared {
         language: Language::Rust,
-        source: bundle.source,
+        source: attached.source,
         file,
         warnings,
         python: None,
-        expanded: bundle
-            .modules
-            .iter()
-            .map(|module| Expanded {
-                label: module.name.clone(),
-                modified_ms: module.modified_ms,
-            })
-            .collect(),
+        expanded,
+        rust_check: Some(rust_check),
     })
+}
+
+// main（Phase 28 で `mod x;` を展開したもの）の後ろに、libraries/rust の中の、使っているライブラリを入れる（Phase 29。D-249）。
+// manifest は問題のパッケージ。libraries は libraries/rust（なければ None）。入れたあとが 512 KiB を超えるなら Err
+fn attach_rust_libraries(
+    main: &str,
+    file: &str,
+    manifest: &crate::rust_library::Package,
+    libraries: Option<&Path>,
+) -> Result<crate::rust_library::Attached, String> {
+    // ライブラリのフォルダの `cargo metadata --no-deps --offline`。エラーの文の libraries/rust の絶対パスは隠す
+    let read_package = |dir: &Path| -> Result<crate::rust_library::Package, String> {
+        let cargo =
+            crate::toolchain::find_cargo().ok_or_else(|| "cargo が見つかりません".to_string())?;
+        crate::toolchain::metadata_json(&cargo, dir)
+            .and_then(|metadata| crate::rust_library::package_in(&metadata, dir))
+            .map_err(|error| match libraries {
+                Some(libraries) => crate::rust_check::mask_paths(
+                    &error,
+                    &[(libraries, "<アプリのフォルダ>/libraries/rust")],
+                ),
+                None => error,
+            })
+    };
+    let attached =
+        crate::rust_library::attach(main, &manifest.dependencies, libraries, read_package)?;
+    if attached.source.len() > SOURCE_LIMIT {
+        return Err(format!(
+            "モジュールとライブラリを展開したあとの「{file}」は {} KiB あり、AtCoder の上限（512 KiB）を超えています",
+            attached.source.len().div_ceil(1024)
+        ));
+    }
+    Ok(attached)
+}
+
+// 使っているが入れなかったライブラリの注意（Phase 29。AC29-11）。場所は libraries/rust からの相対の形
+fn excluded_library_warnings(items: &[crate::rust_library::ExcludedLibrary]) -> Vec<String> {
+    use crate::rust_library::LibraryProblem;
+    items
+        .iter()
+        .map(|item| {
+            let reason = match item.problem {
+                LibraryProblem::ProcMacro => "proc-macro のクレートなので",
+                LibraryProblem::BuildScript => "build.rs があるので",
+                LibraryProblem::NoLibraryTarget => "lib の対象がないので",
+            };
+            format!(
+                "ライブラリ「{}」（{}）は、{reason}展開しませんでした。ジャッジでは使えません",
+                item.name, item.place
+            )
+        })
+        .collect()
 }
 
 // bin のソース（path。作業領域の中と確かめたもの）を読み、`mod x;` を展開する（Phase 28。D-250）。
@@ -430,8 +607,8 @@ fn include_warning(files: &[String]) -> Option<String> {
     })
 }
 
-// path（canonicalize 済み）が Rust のパッケージの bin のソースなら、そのパッケージのフォルダ（cargo metadata で確かめる。Phase 28）
-fn rust_bin_package(root: &Path, path: &Path) -> Result<Option<PathBuf>, String> {
+// path（canonicalize 済み）が Rust のパッケージの bin のソースなら、そのパッケージのフォルダと `cargo metadata --no-deps` の出力（Phase 28。Phase 29 で出力も返す）
+fn rust_bin_package(root: &Path, path: &Path) -> Result<Option<(PathBuf, String)>, String> {
     if path.extension() != Some(std::ffi::OsStr::new("rs")) {
         return Ok(None);
     }
@@ -440,8 +617,9 @@ fn rust_bin_package(root: &Path, path: &Path) -> Result<Option<PathBuf>, String>
     };
     let cargo =
         crate::toolchain::find_cargo().ok_or_else(|| "cargo が見つかりません".to_string())?;
-    let metadata: Metadata = serde_json::from_str(&crate::toolchain::metadata_json(&cargo, &dir)?)
-        .map_err(|_| "cargo metadata の出力を読めません".to_string())?;
+    let text = crate::toolchain::metadata_json(&cargo, &dir)?;
+    let metadata: Metadata =
+        serde_json::from_str(&text).map_err(|_| "cargo metadata の出力を読めません".to_string())?;
     let is_bin = metadata
         .packages
         .iter()
@@ -455,7 +633,7 @@ fn rust_bin_package(root: &Path, path: &Path) -> Result<Option<PathBuf>, String>
         .flat_map(|package| &package.targets)
         .filter(|target| target.kind.iter().any(|kind| kind == "bin"))
         .any(|target| target.src_path.canonicalize().is_ok_and(|src| src == path));
-    Ok(is_bin.then_some(dir))
+    Ok(is_bin.then_some((dir, text)))
 }
 
 // C++ の main.cpp を読み、提出の前の検査をする（Phase 16 作業 4。D-209）。dir はパッケージのディレクトリ。
@@ -508,8 +686,10 @@ pub fn prepare_cpp(
             .map(|header| Expanded {
                 label: header.label(),
                 modified_ms: header.modified_ms,
+                library: None,
             })
             .collect(),
+        rust_check: None,
     })
 }
 
@@ -556,8 +736,14 @@ fn unexpanded_warning(items: &[cpp_bundle::Unexpanded]) -> Option<String> {
 
 // 「コードをコピー」で写すもの（Phase 27。計画書の F10 の 10）。file は作業領域からのパス（`/` 区切り）。
 // C++ のパッケージの main.cpp なら、提出と同じく展開したもの（文法の確かめはしない）。Rust のパッケージの bin のソースなら、
-// `mod x;` を展開したもの（Phase 28。F12 の 1：コンパイルの確かめはしない）。ほかはファイルのまま
-pub fn copy_source(root: &Path, file: &str, settings: &cpp::CppSettings) -> Result<String, String> {
+// `mod x;` と libraries/rust の中の使っているライブラリを展開したもの（Phase 28・29。コンパイルの確かめはしない）。ほかはファイルのまま。
+// rust_libraries は libraries/rust（なければ None）
+pub fn copy_source(
+    root: &Path,
+    file: &str,
+    settings: &cpp::CppSettings,
+    rust_libraries: Option<&Path>,
+) -> Result<String, String> {
     let path = root
         .join(file)
         .canonicalize()
@@ -574,8 +760,11 @@ pub fn copy_source(root: &Path, file: &str, settings: &cpp::CppSettings) -> Resu
         return Ok(bundle_cpp(root, &path, file, settings)?.source);
     }
     // Rust のパッケージの bin のソースなら、提出と同じく `mod x;` を展開したもの（Phase 28。AC28-02。コンパイルの確かめはしない）
-    if let Some(package) = rust_bin_package(root, &path)? {
-        return Ok(bundle_rust(&path, file, &package)?.source);
+    // Phase 29：libraries/rust の中の、使っているライブラリも入れる（ビルドの確かめはしない。F13 の 18）
+    if let Some((package, metadata)) = rust_bin_package(root, &path)? {
+        let bundle = bundle_rust(&path, file, &package)?;
+        let manifest = crate::rust_library::package_in(&metadata, &package)?;
+        return Ok(attach_rust_libraries(&bundle.source, file, &manifest, rust_libraries)?.source);
     }
     read_source(&path, file)
 }
@@ -625,6 +814,7 @@ pub fn prepare_python(
         warnings,
         python: Some(interpreter),
         expanded: Vec::new(),
+        rust_check: None,
     })
 }
 
@@ -1058,6 +1248,8 @@ pub struct Confirmation {
     pub expanded: Vec<String>,
     // その行の名前（expanded_title）
     pub expanded_title: &'static str,
+    // 展開した Rust のライブラリ（Phase 29。「mylib（src/lib.rs・src/seg.rs）」の形）。なければ空
+    pub libraries: Vec<String>,
 }
 
 impl Confirmation {
@@ -1069,13 +1261,25 @@ impl Confirmation {
         };
         // 展開したときは、大きさが展開したあとのものであることと、展開したもの（C++ のヘッダー・Rust のモジュール）を出す
         // （Phase 27。D-248。Phase 28。D-250）
-        let (size, headers) = if self.expanded.is_empty() {
-            (size, String::new())
+        // Rust のライブラリは、別の行に出す（Phase 29。F13 の 14）
+        let mut headers = String::new();
+        if !self.expanded.is_empty() {
+            headers.push_str(&format!(
+                "\n{}：{}",
+                self.expanded_title,
+                self.expanded.join("、")
+            ));
+        }
+        if !self.libraries.is_empty() {
+            headers.push_str(&format!(
+                "\n展開したライブラリ：{}",
+                self.libraries.join("、")
+            ));
+        }
+        let size = if headers.is_empty() {
+            size
         } else {
-            (
-                format!("展開したあと {size}"),
-                format!("\n{}：{}", self.expanded_title, self.expanded.join("、")),
-            )
+            format!("展開したあと {size}")
         };
         let mut text = format!(
             "次の内容で AtCoder に提出します。提出は取り消せません。\n\n問題：{}「{}」\nコンテスト：{}（終了 {}）\nファイル：{}（{size}）{headers}\n言語：{}\nユーザー：{}\n最後のサンプルテスト：{}",
@@ -1290,6 +1494,7 @@ pub fn submit_flow(
         },
         expanded: prepared.expanded_labels(),
         expanded_title: expanded_title(prepared.language),
+        libraries: prepared.library_labels(),
     };
     if !confirm(&confirmation) {
         return SubmitOutcome::Cancelled;
@@ -1822,17 +2027,18 @@ fn dialog_skip(gate: &SampleGate, settings: &SubmitSettings, warnings: &[String]
     }
 }
 
-// 送る前の文法の確かめ（Phase 27。D-248）。展開したものを受け取り、通らなければ送らなかった理由を返す
-pub type SyntaxCheck = Box<dyn FnOnce(&str) -> Result<(), String> + Send>;
+// 展開したものの送る前の確かめ（C++ は文法の確かめ〔Phase 27。D-248〕、Rust はビルドの確かめ〔Phase 29。D-251〕）。
+// 展開したものを受け取り、通らなければ送らなかった理由を返す
+pub type ExpandedCheck = Box<dyn FnOnce(&str) -> Result<(), String> + Send>;
 
 // ネットワークに出る前に止めるか。止めるなら、送らなかった理由。
 // 1. サンプルテストが通っていない（submit.testBeforeSubmit のとき。D-162）
-// 2. ヘッダーを展開したのに、文法の確かめが通らない・できない（Phase 27。F10 の 9。展開しなければ確かめない）
+// 2. 展開したのに、確かめが通らない・できない（C++ は Phase 27・F10 の 9、Rust は Phase 29・F13。展開しなければ確かめない）
 pub fn refusal_before_network(
     gate: &SampleGate,
     settings: &SubmitSettings,
     prepared: &Prepared,
-    syntax_check: Option<SyntaxCheck>,
+    expanded_check: Option<ExpandedCheck>,
 ) -> Option<String> {
     if let SampleGate::Failed { reason } = gate
         && settings.test_before_submit
@@ -1841,14 +2047,20 @@ pub fn refusal_before_network(
             "サンプルテストが通っていないので、提出しません（{reason}）"
         ));
     }
-    // 文法の確かめを求めるのは、C++ でヘッダーを展開したときだけ（Rust の mod の展開は、Phase 29 まで確かめずに送る。
-    // F12 の 1・足す条件 a）
-    if prepared.language != Language::Cpp || prepared.expanded.is_empty() {
+    // 確かめを求めるのは、C++ と Rust で展開したとき（Phase 28 の「Rust は確かめずに送る」〔F12 の 1〕を、Phase 29 で変えた）
+    if prepared.expanded.is_empty() {
         return None;
     }
-    match syntax_check {
+    let missing = match prepared.language {
+        Language::Cpp => "ヘッダーを展開したものの文法を確かめられないので、提出しません",
+        Language::Rust => {
+            "モジュール・ライブラリを展開したもののビルドを確かめられないので、提出しません"
+        }
+        Language::Python => return None,
+    };
+    match expanded_check {
         Some(check) => check(&prepared.source).err(),
-        None => Some("ヘッダーを展開したものの文法を確かめられないので、提出しません".to_string()),
+        None => Some(missing.to_string()),
     }
 }
 
@@ -1856,8 +2068,8 @@ pub fn refusal_before_network(
 pub struct SubmitChecks {
     pub settings: SubmitSettings,
     pub has_cases: bool,
-    // C++ でヘッダーを展開したときの文法の確かめ（Phase 27）。ほかの言語は None
-    pub syntax_check: Option<SyntaxCheck>,
+    // 展開したときの確かめ（C++ は文法〔Phase 27〕、Rust はビルド〔Phase 29〕）。Python は None
+    pub expanded_check: Option<ExpandedCheck>,
 }
 
 // 「提出」を押したとき（commands.rs から、メインスレッドの外で呼ぶ）
@@ -1891,7 +2103,7 @@ pub fn submit<R: Runtime>(
     let source_modified_ms = prepared.newest_modified_ms(source_modified_ms);
     let gate = sample_gate(&entries, target, source_modified_ms, checks.has_cases);
     if let Some(reason) =
-        refusal_before_network(&gate, &checks.settings, &prepared, checks.syntax_check)
+        refusal_before_network(&gate, &checks.settings, &prepared, checks.expanded_check)
     {
         return Ok(SubmitOutcome::Refused {
             reason,
@@ -2658,6 +2870,7 @@ mod tests {
             warnings: vec!["注意の例".to_string()],
             python: None,
             expanded: Vec::new(),
+            rust_check: None,
         }
     }
 
@@ -2753,6 +2966,7 @@ mod tests {
             name: name.to_string(),
             source: source.map(str::to_string),
             kind: kind.map(str::to_string),
+            owner: None,
         }
     }
 
@@ -3082,6 +3296,7 @@ mod tests {
             judge_note: cpp::JUDGE_SUBMIT_NOTE,
             expanded: prepared.expanded_labels(),
             expanded_title: expanded_title(Language::Cpp),
+            libraries: Vec::new(),
         };
         let message = confirmation.message();
         assert!(
@@ -3111,6 +3326,7 @@ mod tests {
         let header = |modified_ms| Expanded {
             label: "seg.hpp（libraries/cpp）".into(),
             modified_ms,
+            library: None,
         };
         let mut prepared = prepared();
         assert_eq!(prepared.newest_modified_ms(Some(500)), Some(500));
@@ -3170,6 +3386,7 @@ mod tests {
         let header = Expanded {
             label: "seg.hpp（libraries/cpp）".into(),
             modified_ms: None,
+            library: None,
         };
         let plain = prepared();
         let expanded = Prepared {
@@ -3179,7 +3396,7 @@ mod tests {
             ..prepared()
         };
         let calls = Arc::new(AtomicUsize::new(0));
-        let check = |result: Result<(), String>| -> Option<SyntaxCheck> {
+        let check = |result: Result<(), String>| -> Option<ExpandedCheck> {
             let calls = calls.clone();
             Some(Box::new(move |source: &str| {
                 assert!(source.contains("展開：seg.hpp"));
@@ -3243,8 +3460,13 @@ mod tests {
             "#include \"seg.hpp\"\nint main() { return 0; }\n",
         )
         .unwrap();
-        let copied =
-            copy_source(&place.root, "abc480/abc480_a/main.cpp", &place.settings()).unwrap();
+        let copied = copy_source(
+            &place.root,
+            "abc480/abc480_a/main.cpp",
+            &place.settings(),
+            None,
+        )
+        .unwrap();
         assert_eq!(
             copied,
             "// ---- 展開：seg.hpp ----\nint seg();\n// ---- ここまで：seg.hpp ----\nint main() { return 0; }\n"
@@ -3252,13 +3474,19 @@ mod tests {
         // C++ のパッケージの main.cpp でないもの（ヘッダーなど）は、そのまま
         std::fs::write(place.dir.join("note.hpp"), "#include \"seg.hpp\"\n").unwrap();
         assert_eq!(
-            copy_source(&place.root, "abc480/abc480_a/note.hpp", &place.settings()).unwrap(),
+            copy_source(
+                &place.root,
+                "abc480/abc480_a/note.hpp",
+                &place.settings(),
+                None
+            )
+            .unwrap(),
             "#include \"seg.hpp\"\n"
         );
         // ないファイル・作業領域の外
-        assert!(copy_source(&place.root, "abc480/none.cpp", &place.settings()).is_err());
+        assert!(copy_source(&place.root, "abc480/none.cpp", &place.settings(), None).is_err());
         std::fs::write(place.base.join("outside.cpp"), "int x;\n").unwrap();
-        assert!(copy_source(&place.root, "../outside.cpp", &place.settings()).is_err());
+        assert!(copy_source(&place.root, "../outside.cpp", &place.settings(), None).is_err());
     }
 
     // Phase 28：Rust のパッケージ（作業領域の abc480/abc480_a。src/main.rs の bin が 1 つ）。値は偽のもの、中身は std だけの小さなもの
@@ -3266,6 +3494,7 @@ mod tests {
         base: PathBuf,
         root: PathBuf,
         dir: PathBuf,
+        libraries: PathBuf,
     }
 
     impl RustPlace {
@@ -3283,7 +3512,16 @@ mod tests {
                 "[package]\nname = \"abc480_a\"\nversion = \"0.1.0\"\nedition = \"2024\"\n\n[dependencies]\n",
             )
             .unwrap();
-            RustPlace { base, root, dir }
+            // Phase 29：アプリのフォルダの libraries/rust の代わり（作業領域の外）
+            let libraries = base.join("app/libraries/rust");
+            std::fs::create_dir_all(&libraries).unwrap();
+            let libraries = libraries.canonicalize().unwrap();
+            RustPlace {
+                base,
+                root,
+                dir,
+                libraries,
+            }
         }
 
         fn write(&self, relative: &str, text: &str) {
@@ -3292,10 +3530,45 @@ mod tests {
             std::fs::write(path, text).unwrap();
         }
 
+        // Phase 29：place の下（libraries/rust か、base からの相対の場所）に偽のクレートを作る（std だけ）。files は（相対の名前、中身）
+        fn crate_at(&self, place: &Path, name: &str, extra: &str, files: &[(&str, &str)]) {
+            std::fs::create_dir_all(place.join("src")).unwrap();
+            std::fs::write(
+                place.join("Cargo.toml"),
+                format!(
+                    "[package]\nname = \"{name}\"\nversion = \"0.1.0\"\nedition = \"2024\"\n{extra}"
+                ),
+            )
+            .unwrap();
+            for (relative, text) in files {
+                let path = place.join(relative);
+                std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+                std::fs::write(path, text).unwrap();
+            }
+        }
+
+        // 問題の Cargo.toml の [dependencies] に、パスの依存を足す（`/` 区切りの絶対パス）
+        fn depend_on(&self, key: &str, place: &Path) {
+            let manifest = self.dir.join("Cargo.toml");
+            let mut text = std::fs::read_to_string(&manifest).unwrap();
+            text.push_str(&format!(
+                "{key} = {{ path = \"{}\" }}\n",
+                crate::rust_check::plain_path(place)
+            ));
+            std::fs::write(manifest, text).unwrap();
+        }
+
         fn prepare(&self) -> Result<Prepared, String> {
             let cargo = crate::toolchain::find_cargo().unwrap();
             let metadata = crate::toolchain::metadata_json(&cargo, &self.dir).unwrap();
-            prepare(&self.root, &self.dir, &metadata, "abc480_a", "abc480_a")
+            prepare(
+                &self.root,
+                &self.dir,
+                &metadata,
+                "abc480_a",
+                "abc480_a",
+                Some(&self.libraries),
+            )
         }
 
         fn copy(&self, relative: &str) -> Result<String, String> {
@@ -3303,6 +3576,7 @@ mod tests {
                 &self.root,
                 &format!("abc480/abc480_a/{relative}"),
                 &cpp::CppSettings::default(),
+                Some(&self.libraries),
             )
         }
 
@@ -3321,6 +3595,7 @@ mod tests {
                 judge_note: JUDGE_CRATES_NOTE,
                 expanded: prepared.expanded_labels(),
                 expanded_title: expanded_title(prepared.language),
+                libraries: prepared.library_labels(),
             }
         }
 
@@ -3351,6 +3626,257 @@ mod tests {
         let file = std::fs::File::options().write(true).open(path).unwrap();
         file.set_modified(UNIX_EPOCH + Duration::from_secs(secs))
             .unwrap();
+    }
+
+    // Phase 29（AC29-03〜06・09）：libraries/rust の中の、main から使っているライブラリ（ライブラリ同士も）を入れる。
+    // パスの依存の注意は出ず、確認のダイアログを省ける。ダイアログには「展開したライブラリ」。絶対パスは入らない。
+    // 送る前のビルドの確かめが通る（入れたライブラリは作業用のパッケージの依存から除く）。「コードをコピー」も同じもの。
+    // ライブラリのファイルの更新時刻も、サンプルテストのあとに変わったかに使う
+    #[test]
+    fn prepares_a_submission_with_rust_libraries() {
+        let place = RustPlace::new("libraries");
+        let geo = place.libraries.join("acd_fake_geo");
+        let base = place.libraries.join("acd_fake_base");
+        let unused = place.libraries.join("acd_fake_unused");
+        place.crate_at(
+            &geo,
+            "acd_fake_geo",
+            "\n[dependencies]\nacd_fake_base = { path = \"../acd_fake_base\" }\n",
+            &[
+                (
+                    "src/lib.rs",
+                    "pub mod seg;\n#[macro_export]\nmacro_rules! acd_twice {\n    ($x:expr) => {\n        $crate::seg::double($x)\n    };\n}\npub fn three() -> i64 {\n    acd_fake_base::one() + crate::seg::double(1)\n}\n",
+                ),
+                ("src/seg.rs", "pub fn double(x: i64) -> i64 {\n    x * 2\n}\n"),
+            ],
+        );
+        place.crate_at(
+            &base,
+            "acd_fake_base",
+            "",
+            &[("src/lib.rs", "pub fn one() -> i64 {\n    1\n}\n")],
+        );
+        place.crate_at(
+            &unused,
+            "acd_fake_unused",
+            "",
+            &[("src/lib.rs", "pub fn four() -> i64 {\n    4\n}\n")],
+        );
+        place.depend_on("acd_fake_geo", &geo);
+        place.depend_on("acd_fake_unused", &unused);
+        place.write("src/geo.rs", "pub fn one() -> i64 {\n    1\n}\n");
+        place.write(
+            "src/main.rs",
+            "mod geo;\nuse acd_fake_geo::three;\nfn main() {\n    println!(\"{} {}\", three() + geo::one(), acd_fake_geo::acd_twice!(5));\n}\n",
+        );
+        let prepared = place.prepare().unwrap();
+        assert!(prepared.warnings.is_empty(), "{:?}", prepared.warnings);
+        assert_eq!(prepared.expanded_labels(), ["src/geo.rs"]);
+        assert_eq!(
+            prepared.library_labels(),
+            [
+                "acd_fake_geo（src/lib.rs・src/seg.rs）",
+                "acd_fake_base（src/lib.rs）"
+            ]
+        );
+        let source = &prepared.source;
+        assert!(
+            source.contains("use crate::acd_fake_geo::three;"),
+            "{source}"
+        );
+        assert!(
+            source.contains(
+                "// ---- 展開：ライブラリ acd_fake_geo（libraries/rust/acd_fake_geo/src/lib.rs）----\nmod acd_fake_geo {\n"
+            ),
+            "{source}"
+        );
+        assert!(source.contains("\nmod acd_fake_base {\n"), "{source}");
+        assert!(!source.contains("acd_fake_unused"), "{source}");
+        let skip = SubmitSettings {
+            test_before_submit: true,
+            confirm_dialog: false,
+        };
+        assert_eq!(
+            dialog_skip(&SampleGate::Passed { total: 1 }, &skip, &prepared.warnings),
+            Some(1)
+        );
+        let message = place.confirmation(&prepared).message();
+        assert!(
+            message.contains(
+                "\n展開したモジュール：src/geo.rs\n展開したライブラリ：acd_fake_geo（src/lib.rs・src/seg.rs）、acd_fake_base（src/lib.rs）\n"
+            ),
+            "{message}"
+        );
+        assert!(message.contains("main.rs（展開したあと "), "{message}");
+        place.assert_no_absolute_path(&message);
+        place.assert_no_absolute_path(source);
+        // 送る前のビルドの確かめ：入れたライブラリは依存から除く（入れなかった acd_fake_unused は残す）
+        let plan = prepared.rust_check.clone().unwrap();
+        let names: Vec<&str> = plan.dependencies.iter().map(|d| d.name.as_str()).collect();
+        assert_eq!(names, ["acd_fake_unused"]);
+        assert_eq!(plan.libraries.as_deref(), Some(place.libraries.as_path()));
+        let cargo = crate::toolchain::find_cargo().unwrap();
+        crate::rust_check::check_build(&cargo, &plan, source).unwrap();
+        // 「コードをコピー」は、提出と同じもの（AC29-04）
+        assert_eq!(&place.copy("src/main.rs").unwrap(), source);
+        // ライブラリのファイルが新しければ、その更新時刻（C-10。AC29-09）
+        set_modified_secs(&geo.join("src/seg.rs"), 4_000_000_000);
+        let prepared = place.prepare().unwrap();
+        assert_eq!(
+            prepared.newest_modified_ms(Some(1_000_000_000)),
+            Some(4_000_000_000_000)
+        );
+        // ライブラリだけを展開したときも「展開したあと」と、ライブラリの行だけ
+        let only = Confirmation {
+            expanded: Vec::new(),
+            libraries: vec!["acd_fake_base（src/lib.rs）".into()],
+            ..place.confirmation(&prepared)
+        };
+        let message = only.message();
+        assert!(
+            message.contains("（展開したあと ")
+                && message.contains("\n展開したライブラリ：acd_fake_base（src/lib.rs）\n")
+                && !message.contains("展開したモジュール"),
+            "{message}"
+        );
+    }
+
+    // Phase 29（AC29-07・11）：入れられないライブラリ（build.rs のあるもの）は入れずに注意。入れたライブラリが使う、
+    // ジャッジにないクレートにも注意（ダイアログは省かない）。libraries/rust の外のパスの依存は今までどおり注意。
+    // libraries/rust の中のものは、使っていなくても「ジャッジでは使えません」を出さない
+    #[test]
+    fn warns_about_rust_libraries_that_cannot_be_attached() {
+        let place = RustPlace::new("library-warnings");
+        let build = place.libraries.join("acd_fake_build");
+        let crates = place.libraries.join("acd_fake_crates");
+        let quiet = place.libraries.join("acd_fake_quiet");
+        let outside = place.base.join("outside/acd_fake_outside");
+        place.crate_at(
+            &build,
+            "acd_fake_build",
+            "",
+            &[
+                ("src/lib.rs", "pub fn f() {}\n"),
+                ("build.rs", "fn main() {}\n"),
+            ],
+        );
+        place.crate_at(
+            &crates,
+            "acd_fake_crates",
+            "\n[dependencies]\nacd_fake_missing = \"1\"\n",
+            &[("src/lib.rs", "pub fn g() {}\n")],
+        );
+        place.crate_at(&quiet, "acd_fake_quiet", "", &[("src/lib.rs", "")]);
+        place.crate_at(
+            &outside,
+            "acd_fake_outside",
+            "",
+            &[("src/lib.rs", "pub fn h() {}\n")],
+        );
+        for (key, dir) in [
+            ("acd_fake_build", &build),
+            ("acd_fake_crates", &crates),
+            ("acd_fake_quiet", &quiet),
+            ("acd_fake_outside", &outside),
+        ] {
+            place.depend_on(key, dir);
+        }
+        place.write(
+            "src/main.rs",
+            "fn main() {\n    acd_fake_build::f();\n    acd_fake_crates::g();\n    acd_fake_outside::h();\n}\n",
+        );
+        let prepared = place.prepare().unwrap();
+        let warnings = prepared.warnings.join("\n");
+        assert!(
+            warnings.contains(
+                "ライブラリ「acd_fake_build」（libraries/rust/acd_fake_build）は、build.rs があるので展開しませんでした。ジャッジでは使えません"
+            ),
+            "{warnings}"
+        );
+        assert!(
+            warnings.contains(
+                "クレート「acd_fake_missing」（ライブラリ acd_fake_crates の依存）は、ジャッジにありません"
+            ),
+            "{warnings}"
+        );
+        assert!(
+            warnings.contains("クレート「acd_fake_outside」は crates.io ではなく"),
+            "{warnings}"
+        );
+        for name in ["acd_fake_build", "acd_fake_crates", "acd_fake_quiet"] {
+            assert!(
+                !warnings.contains(&format!("クレート「{name}」は crates.io ではなく")),
+                "{warnings}"
+            );
+        }
+        assert!(!warnings.contains("acd_fake_quiet"), "{warnings}");
+        assert_eq!(prepared.warnings.len(), 3, "{warnings}");
+        let skip = SubmitSettings {
+            test_before_submit: true,
+            confirm_dialog: false,
+        };
+        assert_eq!(
+            dialog_skip(&SampleGate::Passed { total: 1 }, &skip, &prepared.warnings),
+            None
+        );
+        assert_eq!(prepared.library_labels(), ["acd_fake_crates（src/lib.rs）"]);
+        assert!(prepared.source.contains("    acd_fake_build::f();\n"));
+        assert!(
+            prepared
+                .source
+                .contains("    crate::acd_fake_crates::g();\n")
+        );
+        let plan = prepared.rust_check.clone().unwrap();
+        let mut names: Vec<&str> = plan.dependencies.iter().map(|d| d.name.as_str()).collect();
+        names.sort();
+        assert_eq!(
+            names,
+            [
+                "acd_fake_build",
+                "acd_fake_missing",
+                "acd_fake_outside",
+                "acd_fake_quiet"
+            ]
+        );
+        place.assert_no_absolute_path(&warnings);
+        place.assert_no_absolute_path(&place.confirmation(&prepared).message());
+    }
+
+    // Phase 29（AC29-10）：Rust の提出には、送る前のビルドの確かめに使うもの（パッケージのフォルダ・edition・依存・Cargo.lock）が付く。
+    // mod だけを展開したものが、作業用のパッケージでビルドでき、問題のパッケージのファイルは変わらない（足す条件 a）
+    #[test]
+    fn prepares_the_rust_check_plan() {
+        let place = RustPlace::new("plan");
+        place.write("src/geo.rs", "pub fn one() -> i32 {\n    1\n}\n");
+        place.write(
+            "src/main.rs",
+            "mod geo;\nfn main() {\n    println!(\"{}\", geo::one());\n}\n",
+        );
+        let plan = place.prepare().unwrap().rust_check.unwrap();
+        assert_eq!(plan.package_dir, place.dir);
+        assert_eq!(plan.edition, "2024");
+        assert!(plan.dependencies.is_empty() && plan.lock.is_none());
+        place.write("Cargo.lock", "version = 4\n");
+        let prepared = place.prepare().unwrap();
+        let plan = prepared.rust_check.clone().unwrap();
+        assert_eq!(
+            plan.lock
+                .as_deref()
+                .and_then(|lock| lock.canonicalize().ok()),
+            place.dir.join("Cargo.lock").canonicalize().ok()
+        );
+        let files = ["Cargo.toml", "Cargo.lock", "src/main.rs", "src/geo.rs"];
+        let before: Vec<Vec<u8>> = files
+            .iter()
+            .map(|f| std::fs::read(place.dir.join(f)).unwrap())
+            .collect();
+        let cargo = crate::toolchain::find_cargo().unwrap();
+        crate::rust_check::check_build(&cargo, &plan, &prepared.source).unwrap();
+        let after: Vec<Vec<u8>> = files
+            .iter()
+            .map(|f| std::fs::read(place.dir.join(f)).unwrap())
+            .collect();
+        assert_eq!(before, after);
     }
 
     // Phase 28（AC28-01・02・08）：提出するのは展開したもの。展開できるものだけなら注意は出ず、確認のダイアログを省ける。
@@ -3518,14 +4044,16 @@ mod tests {
         );
     }
 
-    // Phase 28（足す条件 a）：文法の確かめを求めるのは、C++ で展開したときだけ。サンプルテストで止めるのは、言語に依らず今までどおり
+    // Phase 29（AC29-08・10。F12 の 1 を変える）：展開したものの確かめを求めるのは、C++ と Rust で展開したとき。
+    // サンプルテストで止めるのは、言語に依らず今までどおり（Phase 28 の足す条件 a の (2)・(3)）
     #[test]
-    fn requires_the_syntax_check_only_for_expanded_cpp() {
+    fn requires_the_check_for_expanded_cpp_and_rust() {
         let rust = Prepared {
             language: Language::Rust,
             expanded: vec![Expanded {
                 label: "src/geo.rs".into(),
                 modified_ms: None,
+                library: None,
             }],
             ..prepared()
         };
@@ -3534,6 +4062,7 @@ mod tests {
             expanded: vec![Expanded {
                 label: "seg.hpp（libraries/cpp）".into(),
                 modified_ms: None,
+                library: None,
             }],
             ..prepared()
         };
@@ -3545,8 +4074,34 @@ mod tests {
         let failed = SampleGate::Failed {
             reason: "全 2 件中 AC 1 件".into(),
         };
-        // (1) Rust で展開したものは、文法の確かめがなくても止めない
-        assert_eq!(refusal_before_network(&passed, &on, &rust, None), None);
+        // (1) Rust で展開したものは、ビルドの確かめがなければ止める（Phase 28 では止めなかった）
+        assert_eq!(
+            refusal_before_network(&passed, &on, &rust, None),
+            Some(
+                "モジュール・ライブラリを展開したもののビルドを確かめられないので、提出しません"
+                    .into()
+            )
+        );
+        // ビルドの確かめが通れば送る（AC29-10）。通らなければ、その理由で止める（AC29-08）
+        let built = |result: Result<(), String>| -> Option<ExpandedCheck> {
+            Some(Box::new(move |source: &str| {
+                assert_eq!(source, prepared().source);
+                result
+            }))
+        };
+        assert_eq!(
+            refusal_before_network(&passed, &on, &rust, built(Ok(()))),
+            None
+        );
+        assert_eq!(
+            refusal_before_network(&passed, &on, &rust, built(Err("ビルドのエラー".into()))),
+            Some("ビルドのエラー".into())
+        );
+        // 展開していない Rust は確かめない（今までどおり）
+        assert_eq!(
+            refusal_before_network(&passed, &on, &prepared(), built(Err("x".into()))),
+            None
+        );
         // (2) C++ で展開したものは、今までどおり止める
         assert!(
             refusal_before_network(&passed, &on, &cpp, None)
@@ -3622,6 +4177,7 @@ mod tests {
             judge_note: cpp::JUDGE_SUBMIT_NOTE,
             expanded: Vec::new(),
             expanded_title: expanded_title(Language::Cpp),
+            libraries: Vec::new(),
         };
         let message = confirmation.message();
         assert!(message.contains("言語：C++23 (GCC 15.2.0)"));
@@ -3951,6 +4507,7 @@ mod tests {
             judge_note: JUDGE_CRATES_NOTE,
             expanded: Vec::new(),
             expanded_title: expanded_title(Language::Rust),
+            libraries: Vec::new(),
         };
         let message = confirmation.message();
         for part in [
@@ -4308,7 +4865,7 @@ mod tests {
         let dir = root.join("pkg");
         let cargo = crate::toolchain::find_cargo().unwrap();
         let metadata = crate::toolchain::metadata_json(&cargo, &dir).unwrap();
-        let prepared = prepare(&root, &dir, &metadata, "a", "abc480_b").unwrap();
+        let prepared = prepare(&root, &dir, &metadata, "a", "abc480_b", None).unwrap();
         assert_eq!(prepared.file, "pkg/src/bin/a.rs");
         assert_eq!(prepared.source, "mod helper;\nfn main() {}\n");
         let warnings = prepared.warnings.join("\n");
@@ -4317,17 +4874,30 @@ mod tests {
         assert!(warnings.contains("proconio") && warnings.contains("0.4.5"));
         assert!(warnings.contains("mylib"));
         assert!(warnings.contains("bin「a」"));
+        // Phase 29：送る前のビルドの確かめに使う依存。`../mylib` の相対パスは、絶対パスになる（足す条件 d）
+        let plan = prepared.rust_check.clone().unwrap();
+        let names: Vec<&str> = plan.dependencies.iter().map(|d| d.name.as_str()).collect();
+        // cargo metadata は、依存を名前の順に並べる
+        assert_eq!(names, ["mylib", "proconio"]);
+        let mylib = plan.dependencies[0].path.clone().unwrap();
+        assert!(mylib.is_absolute() && mylib.ends_with("mylib"), "{mylib:?}");
+        assert_eq!(
+            plan.lock
+                .as_deref()
+                .and_then(|lock| lock.canonicalize().ok()),
+            dir.join("Cargo.lock").canonicalize().ok()
+        );
         // 上限を超えるコードは送らない
         std::fs::write(dir.join("src/bin/b.rs"), "/".repeat(SOURCE_LIMIT + 1)).unwrap();
         assert!(
-            prepare(&root, &dir, &metadata, "b", "abc480_b")
+            prepare(&root, &dir, &metadata, "b", "abc480_b", None)
                 .unwrap_err()
                 .contains("512 KiB")
         );
-        assert!(prepare(&root, &dir, &metadata, "c", "abc480_c").is_err());
+        assert!(prepare(&root, &dir, &metadata, "c", "abc480_c", None).is_err());
         // ソースが作業領域の外にある（作業領域を mylib にしたとき）
         assert!(
-            prepare(&root.join("mylib"), &dir, &metadata, "a", "abc480_a")
+            prepare(&root.join("mylib"), &dir, &metadata, "a", "abc480_a", None)
                 .unwrap_err()
                 .contains("作業領域の外")
         );

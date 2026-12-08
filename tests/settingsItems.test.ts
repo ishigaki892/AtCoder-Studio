@@ -116,6 +116,14 @@ test("「ライブラリ」「libraries」：C++ の自作のライブラリの�
   }
 });
 
+test("「libraries/rust」「Rust の自作のライブラリ」：Rust の自作のライブラリのフォルダ（テンプレートの分類）で合う（Phase 29）", () => {
+  for (const query of ["libraries/rust", "LIBRARIES/RUST", "Rust の自作のライブラリ", "Cargo.toml"]) {
+    const filter = filterSettings(query, WINDOWS_KEYS, COLORS);
+    assert.deepEqual(filter.sections, ["templates"], query);
+    assert.deepEqual([...filter.items], ["templates"], query);
+  }
+});
+
 test("合うものがなければ、分類は空", () => {
   const filter = filterSettings("合わない言葉 xyz", WINDOWS_KEYS, COLORS);
   assert.deepEqual(filter.sections, []);

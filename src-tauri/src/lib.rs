@@ -21,6 +21,8 @@ mod python;
 mod random;
 mod run;
 mod rust_bundle;
+mod rust_check;
+mod rust_library;
 mod sanitize;
 mod scaffold;
 mod search;
@@ -182,6 +184,8 @@ pub fn run() {
             commands::template_files,
             commands::open_templates_folder,
             commands::open_library_folder,
+            commands::open_rust_library_folder,
+            commands::rust_library_dependency,
             commands::make_input,
             commands::fill_cpp_input,
             commands::fill_python_input,

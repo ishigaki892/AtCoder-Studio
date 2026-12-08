@@ -26,6 +26,7 @@ use crate::lsp::{self, LspControl, LspEvent, Started};
 use crate::problem::{self, ProblemId};
 use crate::python::{Interpreter, PythonSettings};
 use crate::run::{self, LogKind, RunControl, RunEvent};
+use crate::rust_library;
 use crate::sanitize::sanitize_statement;
 use crate::scaffold::{self, ContestCreated, ProblemCreated, ScaffoldControl, ScaffoldEvent};
 use crate::search;
@@ -1112,6 +1113,12 @@ pub async fn read_source(uri: String, app: AppHandle) -> Result<ReadOnlySource, 
     let lsp_paths = app_dir(&app)
         .map(|dir| storage::lsp_paths(&dir))
         .unwrap_or_default();
+    // Rust の自作のライブラリ（アプリのフォルダの libraries/rust。Phase 29。F13 の 17）
+    let rust_roots: Vec<PathBuf> = app_dir(&app)
+        .ok()
+        .and_then(|dir| rust_library::library_dir(&dir))
+        .into_iter()
+        .collect();
     tauri::async_runtime::spawn_blocking(move || {
         let cpp_roots = cpp::find_compiler(&cpp)
             .map(|compiler| {
@@ -1127,7 +1134,7 @@ pub async fn read_source(uri: String, app: AppHandle) -> Result<ReadOnlySource, 
         if let Ok(interpreter) = crate::python::find_interpreter(&python) {
             python_roots.extend(crate::python::library_dirs(&interpreter));
         }
-        sources::read_source(&uri, &cpp_roots, &python_roots)
+        sources::read_source(&uri, &cpp_roots, &python_roots, &rust_roots)
     })
     .await
     .map_err(|_| "ファイルを読めません".to_string())?
@@ -1337,6 +1344,8 @@ pub async fn atcoder_submit(
     let settings = storage::submit_settings(&app_dir(&app)?);
     // パッケージのフォルダから決まる問題（D-155）。画面で紐付けを外して別の問題を選んだときに知らせる（D-178）
     let folder_problem = problem::package_problem(&app_dir(&app)?, &target.package);
+    // Rust の自作のライブラリの場所（アプリのフォルダの libraries/rust。なければ None。Phase 29）
+    let rust_libraries = rust_library::library_dir(&app_dir(&app)?);
     tauri::async_runtime::spawn_blocking(move || {
         // 提出するソースと、言語ごとの検査（Rust は D-148、C++ は D-209、Python は D-224）
         let (mut prepared, bins) = match target.language {
@@ -1345,7 +1354,14 @@ pub async fn atcoder_submit(
                     toolchain::find_cargo().ok_or_else(|| "cargo が見つかりません".to_string())?;
                 let metadata = toolchain::metadata_json(&cargo, &dir)?;
                 (
-                    submit::prepare(&root, &dir, &metadata, &target.bin, &id.task)?,
+                    submit::prepare(
+                        &root,
+                        &dir,
+                        &metadata,
+                        &target.bin,
+                        &id.task,
+                        rust_libraries.as_deref(),
+                    )?,
                     toolchain::bin_names(&metadata, &dir)?,
                 )
             }
@@ -1372,19 +1388,30 @@ pub async fn atcoder_submit(
         let has_cases = toolchain::test_dir(&dir, &bins, &target.bin)
             .dir
             .is_some_and(|tests| run::has_test_cases(&tests));
-        // C++ でヘッダーを展開したときの、送る前の文法の確かめ（Phase 27。F10 の 9。g++ がなければ送らない）
-        let syntax_check: Option<submit::SyntaxCheck> = (target.language == Language::Cpp)
-            .then(|| {
+        // 展開したときの送る前の確かめ。C++ は文法（Phase 27。F10 の 9。g++ がなければ送らない）、
+        // Rust は作業用のパッケージでのビルド（Phase 29。F13。cargo がなければ送らない）
+        let expanded_check: Option<submit::ExpandedCheck> = match target.language {
+            Language::Cpp => {
                 let dir = dir.clone();
-                Box::new(move |source: &str| {
+                Some(Box::new(move |source: &str| {
                     let compiler = cpp::find_compiler(&cpp_settings).map_err(|reason| {
                         format!(
                             "ヘッダーを展開したものの文法を確かめる g++ がないので、提出しません（{reason}）"
                         )
                     })?;
                     cpp::check_syntax(&compiler, &dir, source, &cpp_settings)
-                }) as submit::SyntaxCheck
-            });
+                }))
+            }
+            Language::Rust => prepared.rust_check.clone().map(|plan| {
+                Box::new(move |source: &str| {
+                    let cargo = toolchain::find_cargo().ok_or_else(|| {
+                        "展開したもののビルドを確かめる cargo がないので、提出しません".to_string()
+                    })?;
+                    crate::rust_check::check_build(&cargo, &plan, source)
+                }) as submit::ExpandedCheck
+            }),
+            Language::Python => None,
+        };
         submit::submit(
             &app,
             prepared,
@@ -1396,7 +1423,7 @@ pub async fn atcoder_submit(
             submit::SubmitChecks {
                 settings,
                 has_cases,
-                syntax_check,
+                expanded_check,
             },
         )
     })
@@ -1428,9 +1455,14 @@ pub async fn submit_source(
 ) -> Result<String, String> {
     let root = workspace.trusted_root()?;
     let settings = cpp_settings_of(&app);
-    tauri::async_runtime::spawn_blocking(move || submit::copy_source(&root, &file, &settings))
-        .await
-        .map_err(|_| "コピーする中身を読めません".to_string())?
+    let rust_libraries = app_dir(&app)
+        .ok()
+        .and_then(|dir| rust_library::library_dir(&dir));
+    tauri::async_runtime::spawn_blocking(move || {
+        submit::copy_source(&root, &file, &settings, rust_libraries.as_deref())
+    })
+    .await
+    .map_err(|_| "コピーする中身を読めません".to_string())?
 }
 
 // 公式の提出のページを既定のブラウザで開く（期間の外・送れなかったときの「コードをコピーして公式の提出ページを開く」。
@@ -1951,6 +1983,19 @@ pub fn open_library_folder(app: AppHandle) -> Result<(), String> {
     crate::open::folder(&dir, crate::open::LIBRARY_FAILURE)
 }
 
+// 自作の Rust のライブラリのフォルダ（アプリのフォルダの libraries/rust/）を開く。なければ空のフォルダを作る（Phase 29。AC29-01）
+#[tauri::command]
+pub fn open_rust_library_folder(app: AppHandle) -> Result<(), String> {
+    let dir = rust_library::ensure_library_dir(&app_dir(&app)?)?;
+    crate::open::folder(&dir, crate::open::LIBRARY_FAILURE)
+}
+
+// 問題の Cargo.toml に写して使う、ライブラリの依存の行（Phase 29。AC29-01。F13 の 15・16）
+#[tauri::command]
+pub fn rust_library_dependency(app: AppHandle) -> Result<String, String> {
+    Ok(rust_library::dependency_template(&app_dir(&app)?))
+}
+
 // 言語のスニペットのファイルを既定のテキストエディタで開く（Phase 13 作業 2。D-187）。なければ空のもの（{ }）を作る。
 // 書き換えて IDE の窓に戻ると読み直す
 #[tauri::command]
@@ -2295,6 +2340,9 @@ mod tests {
         // Phase 27 で足したもの
         assert!(registered.contains("submit_source"));
         assert!(registered.contains("open_library_folder"));
+        // Phase 29 で足したもの
+        assert!(registered.contains("open_rust_library_folder"));
+        assert!(registered.contains("rust_library_dependency"));
     }
 
     // Phase 23（AC23-08。F7）：画像を取得するのは load_problem_images だけ。問題を作る処理（scaffold.rs と、
