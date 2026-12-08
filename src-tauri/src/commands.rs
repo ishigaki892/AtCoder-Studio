@@ -25,6 +25,7 @@ use crate::language::{LangSettings, Language};
 use crate::lsp::{self, LspControl, LspEvent, Started};
 use crate::problem::{self, ProblemId};
 use crate::python::{Interpreter, PythonSettings};
+use crate::python_bundle;
 use crate::run::{self, LogKind, RunControl, RunEvent};
 use crate::rust_library;
 use crate::sanitize::sanitize_statement;
@@ -981,7 +982,10 @@ fn lang_settings_of(app: &AppHandle) -> LangSettings {
     LangSettings {
         cpp: cpp_settings_of(app),
         python: app_dir(app)
-            .map(|dir| storage::python_settings(&dir))
+            .map(|dir| PythonSettings {
+                library: python_bundle::library_dir(&dir),
+                ..storage::python_settings(&dir)
+            })
             .unwrap_or_default(),
     }
 }
@@ -1061,7 +1065,8 @@ pub async fn lsp_start(
                 interpreter.as_deref(),
                 &lsp_paths.basedpyright,
             )?;
-            launch
+            // 自作のモジュール（libraries/python）の補完・定義へのジャンプ（Phase 30）
+            launch.with_python_library(python.library.as_deref())
         } else {
             return Ok(None);
         };
@@ -1134,6 +1139,8 @@ pub async fn read_source(uri: String, app: AppHandle) -> Result<ReadOnlySource, 
         if let Ok(interpreter) = crate::python::find_interpreter(&python) {
             python_roots.extend(crate::python::library_dirs(&interpreter));
         }
+        // 自作のモジュール（アプリのフォルダの libraries/python。Phase 30）
+        python_roots.extend(python.library.clone());
         sources::read_source(&uri, &cpp_roots, &python_roots, &rust_roots)
     })
     .await
@@ -1990,6 +1997,13 @@ pub fn open_rust_library_folder(app: AppHandle) -> Result<(), String> {
     crate::open::folder(&dir, crate::open::LIBRARY_FAILURE)
 }
 
+// 自作の Python のモジュールのフォルダ（アプリのフォルダの libraries/python/）を開く。なければ空のフォルダを作る（Phase 30。AC30-01）
+#[tauri::command]
+pub fn open_python_library_folder(app: AppHandle) -> Result<(), String> {
+    let dir = python_bundle::ensure_library_dir(&app_dir(&app)?)?;
+    crate::open::folder(&dir, crate::open::LIBRARY_FAILURE)
+}
+
 // 問題の Cargo.toml に写して使う、ライブラリの依存の行（Phase 29。AC29-01。F13 の 15・16）
 #[tauri::command]
 pub fn rust_library_dependency(app: AppHandle) -> Result<String, String> {
@@ -2343,6 +2357,8 @@ mod tests {
         // Phase 29 で足したもの
         assert!(registered.contains("open_rust_library_folder"));
         assert!(registered.contains("rust_library_dependency"));
+        // Phase 30 で足したもの
+        assert!(registered.contains("open_python_library_folder"));
     }
 
     // Phase 23（AC23-08。F7）：画像を取得するのは load_problem_images だけ。問題を作る処理（scaffold.rs と、

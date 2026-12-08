@@ -1075,6 +1075,17 @@ fn prepare_python<T>(
         Ok(None) => {}
         Err(message) => return Err(Finish::Failed { message }),
     }
+    // 自作のモジュール（libraries/python。Phase 30）。実行・サンプルテスト・ランダムテスト・対話テスト・デバッグの全部が、
+    // ここで作る命令を使う。渡せない場所なら、知らせて、渡さずに動かす（F15 の 4）
+    let library = settings
+        .library
+        .as_deref()
+        .map(|library| python::usable_library(kind, library));
+    info(
+        channel,
+        format!("{}\n", python::library_note(library.as_ref())),
+    );
+    let library = library.as_ref().and_then(|found| found.as_deref().ok());
 
     let bins = vec![python::BIN.to_string()];
     let examples = python::example_names(dir);
@@ -1102,11 +1113,11 @@ fn prepare_python<T>(
             cancel,
             channel,
         )?;
-        built_examples.push((name, python::program(&interpreter, &source)));
+        built_examples.push((name, python::program(&interpreter, &source, library)));
     }
     Ok((
         Prepared {
-            executable: python::program(&interpreter, python::SOURCE),
+            executable: python::program(&interpreter, python::SOURCE, library),
             bins,
             examples: built_examples,
         },
@@ -1269,6 +1280,9 @@ pub(crate) struct Program {
     // 使う DLL〔libstdc++-6.dll など〕のある、コンパイラの bin）。足さないと、PATH にない機械では 0xC0000135 で落ちる
     #[cfg(windows)]
     pub dll_dir: Option<PathBuf>,
+    // Python で、PYTHONPATH に渡す自作のモジュールの場所（libraries/python。Phase 30。F15 の 2）。渡すときは、親から受け継ぐ
+    // PYTHON… の変数を外す。ほかの言語と、libraries/python がないときは None（環境を変えない）
+    pub python_path: Option<PathBuf>,
 }
 
 impl Program {
@@ -1279,6 +1293,7 @@ impl Program {
             args: Vec::new(),
             #[cfg(windows)]
             dll_dir: None,
+            python_path: None,
         }
     }
 
@@ -1307,6 +1322,13 @@ impl Program {
             if let Ok(joined) = std::env::join_paths(paths) {
                 command.env("PATH", joined);
             }
+        }
+        if let Some(library) = &self.python_path {
+            python::set_library(
+                &mut command,
+                library,
+                std::env::vars_os().map(|(name, _)| name),
+            );
         }
         command
     }
@@ -2495,10 +2517,67 @@ mod tests {
         assert_eq!(
             path_of(&crate::python::program(
                 Path::new(r"C:\py\python.exe"),
-                "main.py"
+                "main.py",
+                None
             )),
             None
         );
+    }
+
+    // Phase 30（AC30-02）：実行の準備で作る main と example の命令は、どちらも自作のモジュール（libraries/python）を読める。
+    // なければ、その命令は読めない。実行ログに場所を出す。処理系がなければ飛ばす
+    #[test]
+    fn prepares_python_programs_with_the_library() {
+        let temp =
+            std::env::temp_dir().join(format!("atcoder-studio-run-pylib-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&temp);
+        let library = temp.join("app/libraries/python");
+        std::fs::create_dir_all(temp.join("pkg/examples")).unwrap();
+        std::fs::create_dir_all(&library).unwrap();
+        let dir = temp.join("pkg").canonicalize().unwrap();
+        let source = "import acd_fake\nprint(acd_fake.x)\n";
+        std::fs::write(dir.join("main.py"), source).unwrap();
+        std::fs::write(dir.join("examples/gen.py"), source).unwrap();
+        std::fs::write(library.join("acd_fake.py"), "x = 'fake'\n").unwrap();
+        let cancel = Arc::new(AtomicBool::new(false));
+        for (kind, interpreter) in python::interpreters_for_test() {
+            for with in [true, false] {
+                let path = interpreter.to_string_lossy().into_owned();
+                let settings = python::PythonSettings {
+                    interpreter: kind,
+                    cpython: path.clone(),
+                    pypy: path,
+                    library: with.then(|| library.clone()),
+                };
+                let log = Arc::new(Mutex::new(String::new()));
+                let sink = log.clone();
+                let channel = Channel::new(move |body| {
+                    if let tauri::ipc::InvokeResponseBody::Json(text) = body {
+                        sink.lock().unwrap().push_str(&text);
+                    }
+                    Ok(())
+                });
+                let Ok((prepared, ())) =
+                    prepare_python(&dir, &settings, &cancel, &channel, |_, _| {
+                        Ok(((), vec!["gen".to_string()]))
+                    })
+                else {
+                    panic!("{} で準備できない", kind.label());
+                };
+                for program in [&prepared.executable, &prepared.examples[0].1] {
+                    let output = program.command().current_dir(&dir).output().unwrap();
+                    assert_eq!(output.status.success(), with, "{}", kind.label());
+                    assert_eq!(
+                        String::from_utf8_lossy(&output.stdout).trim_end(),
+                        if with { "fake" } else { "" }
+                    );
+                }
+                let log = log.lock().unwrap();
+                assert!(log.contains("自作のモジュール："), "{}", kind.label());
+                assert_eq!(log.contains("自作のモジュール：なし"), !with);
+            }
+        }
+        let _ = std::fs::remove_dir_all(&temp);
     }
 
     // 段階 2 S8：パッケージのフォルダが \\?\ の形（Windows の canonicalize の結果。作業領域はこの形）でも、同じパッケージの

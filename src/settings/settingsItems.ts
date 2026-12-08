@@ -165,7 +165,7 @@ export const SETTINGS_ITEMS: SettingsItem[] = [
     section: "templates",
     label: "雛形とライブラリのフォルダ",
     description:
-      "「コンテストを作る」「この問題を作る」で作る問題の中身（templates/）と、C++ の自作のライブラリ（libraries/cpp/。提出のときに展開します）と、Rust の自作のライブラリ（libraries/rust/。問題の Cargo.toml の依存に書き、提出のときに展開します）。保存とは関係ありません。",
+      "「コンテストを作る」「この問題を作る」で作る問題の中身（templates/）と、C++ の自作のライブラリ（libraries/cpp/。提出のときに展開します）と、Rust の自作のライブラリ（libraries/rust/。問題の Cargo.toml の依存に書き、提出のときに展開します）と、Python の自作のモジュール（libraries/python/。提出のときに展開します）。保存とは関係ありません。",
     json: null,
   },
 ];

@@ -116,6 +116,11 @@ export function openRustLibraryFolder(): Promise<void> {
   return invoke("open_rust_library_folder");
 }
 
+// Python の自作のモジュールのフォルダ（アプリのフォルダの libraries/python/）を開く（なければ空のフォルダを作る。Phase 30。AC30-01）
+export function openPythonLibraryFolder(): Promise<void> {
+  return invoke("open_python_library_folder");
+}
+
 // 問題の Cargo.toml の [dependencies] に写して使う行（`mylib = { path = "…/libraries/rust/mylib" }`。`/` 区切り。Phase 29）
 export function rustLibraryDependency(): Promise<string> {
   return invoke<string>("rust_library_dependency");

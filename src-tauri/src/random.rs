@@ -1381,6 +1381,24 @@ fn main() {
         assert!(!pkg.join("__pycache__").exists());
         assert!(!pkg.join("examples/__pycache__").exists());
 
+        // Phase 30：愚直解が自作のモジュール（libraries/python）を読める。同じ seed で同じ WA になる
+        let library = ws.0.join("app/libraries/python");
+        write(
+            &library.join("acd_fake.py"),
+            "def twice(n):\n    return n * 2\n",
+        );
+        write(
+            &pkg.join("examples/naive.py"),
+            "import acd_fake\nprint(acd_fake.twice(int(input())))\n",
+        );
+        let mut with_library = langs.clone();
+        with_library.python.library = Some(library);
+        let (finish, _) = run(&with_library);
+        assert!(
+            matches!(&finish, Finish::RandomTested { done: 2, failure: Some(failure), .. } if failure.verdict == "WA"),
+            "{finish:?}"
+        );
+
         // 愚直解がない：Python の名前で案内する
         fs::rename(pkg.join("examples/naive.py"), pkg.join("naive.bak")).unwrap();
         let (finish, _) = run(&langs);

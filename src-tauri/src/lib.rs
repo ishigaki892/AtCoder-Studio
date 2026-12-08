@@ -188,6 +188,7 @@ pub fn run() {
             commands::open_templates_folder,
             commands::open_library_folder,
             commands::open_rust_library_folder,
+            commands::open_python_library_folder,
             commands::rust_library_dependency,
             commands::make_input,
             commands::fill_cpp_input,

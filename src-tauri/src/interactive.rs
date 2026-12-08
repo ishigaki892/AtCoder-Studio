@@ -1305,6 +1305,29 @@ while True:
             assert!(log.contains("ジャッジ examples/judge.py"), "{log}");
             assert!(!pkg.join("__pycache__").exists());
 
+            // Phase 30：解答もジャッジも、自作のモジュール（libraries/python）を読める
+            let library = ws.0.join("app/libraries/python");
+            write(&library.join("acd_fake.py"), "x = 1\n");
+            let with = |source: &str| format!("import acd_fake\nacd_fake.x\n{source}");
+            write(&pkg.join("main.py"), &with(PYTHON_SOLUTION));
+            write(&pkg.join("examples/judge.py"), &with(PYTHON_JUDGE));
+            let mut with_library = langs.clone();
+            with_library.python.library = Some(library);
+            let (channel, _) = collecting_channel(|_| {});
+            let finish = interactive_target(&pkg, &target, &with_library, None, &cancel, &channel);
+            assert!(
+                matches!(
+                    finish,
+                    Finish::InteractiveTested {
+                        total: 2,
+                        accepted: 1,
+                        failed: 1,
+                        ..
+                    }
+                ),
+                "{finish:?}"
+            );
+
             // ジャッジがない：Python の名前で案内する
             fs::remove_file(pkg.join("examples/judge.py")).unwrap();
             let (channel, _) = collecting_channel(|_| {});

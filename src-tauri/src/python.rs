@@ -4,7 +4,9 @@
 // - 処理系は settings.json の python.interpreter（cpython〔既定〕・pypy）で選ぶ。設定の絶対パス、Homebrew、PATH の順に探す。
 //   ジャッジと同じ版（CPython 3.13・PyPy 3.11）でなければ、入れ方を案内して動かさない（ほかの版は使わない）
 // - ビルドはない。動かす前に構文を確かめ（compile だけ。__pycache__ は作らない）、誤りなら CE にする
-// - 実行はジャッジと同じ `-X int_max_str_digits=0`。手元の PYTHON… の環境変数は読ませず（-E）、__pycache__ を作らない（-B）
+// - 実行はジャッジと同じ `-X int_max_str_digits=0`。手元の PYTHON… の環境変数は読ませず（-E）、__pycache__ を作らない（-B）。
+//   自作のモジュール（アプリのフォルダの libraries/python。Phase 30）があるときだけ、-E の代わりに PYTHON… の変数を全部外し、
+//   PYTHONPATH でその場所を渡す（program・set_library）。構文の確かめ（check_command）は -E のまま
 
 use std::ffi::{OsStr, OsString};
 use std::path::{Path, PathBuf};
@@ -144,6 +146,9 @@ pub struct PythonSettings {
     pub interpreter: Interpreter,
     pub cpython: String,
     pub pypy: String,
+    // 自作のモジュールの置き場所（アプリのフォルダの libraries/python。なければ None。Phase 30）。settings.json には書かない
+    #[serde(skip)]
+    pub library: Option<PathBuf>,
 }
 
 impl PythonSettings {
@@ -600,9 +605,11 @@ pub fn version_warning(interpreter: Interpreter, version: &Version) -> Option<St
 }
 
 // 動かす命令（パッケージのディレクトリで、script は相対パス）。-E で PYTHON… の環境変数を読ませず、
-// -B で __pycache__ を作らない。-X int_max_str_digits=0 はジャッジと同じ
-pub fn program(interpreter: &Path, script: &str) -> Program {
-    Program {
+// -B で __pycache__ を作らない。-X int_max_str_digits=0 はジャッジと同じ。
+// library（usable_library で渡せると分かった libraries/python）があるときだけ、-E を外して PYTHONPATH で渡す（Phase 30。F15 の 2）。
+// 探す順は、script のフォルダ → library → 標準ライブラリ。-E の代わりに、ほかの PYTHON… の変数は set_library が外す
+pub fn program(interpreter: &Path, script: &str, library: Option<&Path>) -> Program {
+    let mut program = Program {
         path: interpreter.to_path_buf(),
         #[cfg(not(windows))]
         args: ["-E", "-B", "-X", "int_max_str_digits=0", script]
@@ -626,7 +633,75 @@ pub fn program(interpreter: &Path, script: &str) -> Program {
         // Python の処理系は DLL の場所を足さない（段階 2 S8 の dll_dir は C++ だけ）
         #[cfg(windows)]
         dll_dir: None,
+        python_path: None,
+    };
+    if let Some(library) = library {
+        program.args.retain(|arg| arg != "-E");
+        program.python_path = Some(library.to_path_buf());
     }
+    program
+}
+
+// PYTHONPATH の中の区切り（この文字が入った場所は、1 つの場所として渡せない）
+const PATH_SEPARATOR: u8 = if cfg!(windows) { b';' } else { b':' };
+
+// libraries/python を PYTHONPATH に渡せるか。渡せるなら渡す形（Windows は `\\?\` を外す）、渡せなければ理由（Phase 30。F15 の 4）。
+// Windows の PyPy は、PYTHONPATH に ASCII でない文字があると起動できない（試して分かったこと）
+pub fn usable_library(kind: Interpreter, library: &Path) -> Result<PathBuf, String> {
+    #[cfg(windows)]
+    let library = &crate::trust::without_verbatim(library);
+    let bytes = library.as_os_str().as_encoded_bytes();
+    if bytes.contains(&PATH_SEPARATOR) {
+        return Err(format!(
+            "場所の名前に「{}」があります",
+            PATH_SEPARATOR as char
+        ));
+    }
+    if cfg!(windows) && kind == Interpreter::Pypy && !bytes.is_ascii() {
+        return Err("Windows の PyPy は、英数字と記号だけの場所しか読めません".to_string());
+    }
+    Ok(library.to_path_buf())
+}
+
+// 実行ログの最初に出す、自作のモジュールの場所の行（Phase 30）。library は usable_library の結果（libraries/python がなければ None）
+pub fn library_note(library: Option<&Result<PathBuf, String>>) -> String {
+    let dir = crate::python_bundle::LIBRARY_DIR;
+    match library {
+        Some(Ok(library)) => format!(
+            "自作のモジュール：{}（提出と「コードをコピー」のときに展開します）",
+            library.display()
+        ),
+        Some(Err(reason)) => format!(
+            "自作のモジュール：アプリのフォルダの {dir}/ は、手元の実行では使えません（{reason}）"
+        ),
+        None => format!(
+            "自作のモジュール：なし（使うときは、アプリのフォルダの {dir}/ に .py を置いてください）"
+        ),
+    }
+}
+
+// PYTHON で始まる環境変数か。Windows の名前は大文字と小文字を区別しない（小文字の pythonpath も Python が読む）
+fn is_python_variable(name: &OsStr) -> bool {
+    name.as_encoded_bytes().get(..6).is_some_and(|head| {
+        if cfg!(windows) {
+            head.eq_ignore_ascii_case(b"PYTHON")
+        } else {
+            head == b"PYTHON"
+        }
+    })
+}
+
+// 親から受け継ぐ PYTHON… の変数（inherited は親の変数の名前）を全部外してから、PYTHONPATH に library を付ける（Phase 30。F15 の 2）。
+// この順でないと、付けた PYTHONPATH も外れる。toolchain::clear_ide_env には足さない（gdb の PYTHONHOME・PYTHONUTF8 を外さないため）
+pub(crate) fn set_library(
+    command: &mut Command,
+    library: &Path,
+    inherited: impl Iterator<Item = OsString>,
+) {
+    for name in inherited.filter(|name| is_python_variable(name)) {
+        command.env_remove(name);
+    }
+    command.env("PYTHONPATH", library);
 }
 
 // Windows（段階 2 S7。4.4）：Python に付ける -X utf8。付けないと、CPython は標準入出力（パイプ）を cp932 で読み書きし、
@@ -885,6 +960,7 @@ mod tests {
                 interpreter,
                 cpython: r"C:\nonexistent\cpython".to_string(),
                 pypy: r"C:\nonexistent\pypy".to_string(),
+                library: None,
             };
             let error = find_interpreter(&settings).unwrap_err();
             assert!(
@@ -915,7 +991,7 @@ mod tests {
         // 段階 2 S7：Windows では -X utf8 を付ける（付けないと、CPython はパイプへ cp932 で出す。4.4）
         let interpreter = Path::new(r"C:\Python313\python.exe");
         assert_eq!(
-            program(interpreter, "main.py").args,
+            program(interpreter, "main.py", None).args,
             [
                 "-E",
                 "-B",
@@ -1018,7 +1094,7 @@ mod tests {
         };
         let dir = temp_dir("utf8-print");
         std::fs::write(dir.join("main.py"), "print('あ')\n").unwrap();
-        let program = program(&interpreter, "main.py");
+        let program = program(&interpreter, "main.py", None);
         let output = Command::new(&program.path)
             .args(&program.args)
             .current_dir(&dir)
@@ -1106,7 +1182,7 @@ mod tests {
 
     #[test]
     fn builds_the_run_command() {
-        let program = program(Path::new("/opt/homebrew/bin/python3.13"), "main.py");
+        let program = program(Path::new("/opt/homebrew/bin/python3.13"), "main.py", None);
         assert_eq!(program.path, PathBuf::from("/opt/homebrew/bin/python3.13"));
         // Windows の引数は passes_utf8_mode_on_windows
         #[cfg(not(windows))]
@@ -1116,6 +1192,137 @@ mod tests {
                 .map(OsString::from)
                 .to_vec()
         );
+        // libraries/python がなければ、環境も変えない（Phase 30。F15 の 2）
+        assert_eq!(program.python_path, None);
+        assert_eq!(program.command().get_envs().count(), 0);
+    }
+
+    // Phase 30（F15 の 2）：libraries/python があるときだけ、-E を外して PYTHONPATH を渡す。ほかの引数は変えない
+    #[test]
+    fn passes_the_library_to_the_run_command() {
+        let interpreter = Path::new("/py/python");
+        let library = Path::new("/app/libraries/python");
+        let without = program(interpreter, "main.py", None);
+        let with = program(interpreter, "main.py", Some(library));
+        assert_eq!(without.args[0], "-E");
+        assert_eq!(with.args, without.args[1..]);
+        assert_eq!(with.python_path.as_deref(), Some(library));
+        let command = with.command();
+        let value = |name: &str| {
+            command
+                .get_envs()
+                .find(|(key, _)| *key == name)
+                .and_then(|(_, value)| value)
+        };
+        assert_eq!(value("PYTHONPATH"), Some(library.as_os_str()));
+        // 構文の確かめは -E のまま（libraries/python を読まない）
+        let check = check_command(interpreter, Path::new("."), "main.py");
+        assert!(check.get_args().any(|arg| arg == "-E"));
+    }
+
+    // Phase 30：PYTHON… を全部外してから PYTHONPATH を付ける。親に同じ名前があっても、あとで clear_ide_env を呼んでも残る。
+    // 親の環境は変えず、名前の一覧を渡して見る
+    #[test]
+    fn removes_python_variables_before_setting_the_library() {
+        let library = Path::new("/app/libraries/python");
+        let inherited = [
+            "PATH",
+            "PYTHONPATH",
+            "PYTHONHOME",
+            "PYTHONIOENCODING",
+            "PYTHO",
+            "MY_PYTHON",
+            "pythonsafepath",
+        ];
+        let mut command = Command::new("python");
+        set_library(&mut command, library, inherited.iter().map(OsString::from));
+        crate::toolchain::clear_ide_env(&mut command);
+        let envs: std::collections::BTreeMap<String, Option<PathBuf>> = command
+            .get_envs()
+            .map(|(key, value)| (key.to_string_lossy().into_owned(), value.map(PathBuf::from)))
+            .filter(|(key, _)| inherited.contains(&key.as_str()))
+            .collect();
+        let mut expected = std::collections::BTreeMap::from([
+            ("PYTHONHOME".to_string(), None),
+            ("PYTHONIOENCODING".to_string(), None),
+            ("PYTHONPATH".to_string(), Some(library.to_path_buf())),
+        ]);
+        // Windows の変数の名前は、大文字と小文字を区別しない。Unix では別の名前（Python も読まない）
+        if cfg!(windows) {
+            expected.insert("pythonsafepath".to_string(), None);
+        }
+        assert_eq!(envs, expected);
+        // 小文字の pythonpath だけが親にあるときも、最後は IDE の PYTHONPATH になる
+        let mut command = Command::new("python");
+        set_library(&mut command, library, std::iter::once("pythonpath".into()));
+        let last: Vec<_> = command.get_envs().filter_map(|(_, value)| value).collect();
+        assert_eq!(last, [library.as_os_str()]);
+    }
+
+    // Phase 30（F15 の 4）：渡せない場所（区切りの文字がある・Windows の PyPy で ASCII でない文字がある）は、理由を返す
+    #[test]
+    fn tells_why_the_library_cannot_be_used() {
+        let separator = if cfg!(windows) { ";" } else { ":" };
+        let plain = PathBuf::from("/app/libraries/python");
+        let split = PathBuf::from(format!("/a{separator}pp/libraries/python"));
+        let japanese = PathBuf::from("/アプリ/libraries/python");
+        for kind in [Interpreter::Cpython, Interpreter::Pypy] {
+            assert_eq!(usable_library(kind, &plain), Ok(plain.clone()));
+            assert!(usable_library(kind, &split).is_err());
+        }
+        assert_eq!(
+            usable_library(Interpreter::Cpython, &japanese),
+            Ok(japanese.clone())
+        );
+        assert_eq!(
+            usable_library(Interpreter::Pypy, &japanese).is_err(),
+            cfg!(windows)
+        );
+        assert!(library_note(None).contains("libraries/python"));
+        assert!(library_note(Some(&Ok(plain))).contains("自作のモジュール：/app/libraries/python"));
+        let note = library_note(Some(&usable_library(Interpreter::Cpython, &split)));
+        assert!(note.contains("使えません"), "{note}");
+    }
+
+    // Phase 30（AC30-02・06）：本物の処理系で、隣 → libraries/python → 標準ライブラリの順に読む
+    #[test]
+    fn runs_with_the_library_in_order() {
+        let dir = temp_dir("library");
+        let (main, library) = (dir.join("main"), dir.join("library"));
+        for folder in [&main, &library] {
+            std::fs::create_dir_all(folder).unwrap();
+        }
+        std::fs::write(main.join("acd_both.py"), "x = 'beside'\n").unwrap();
+        std::fs::write(library.join("acd_both.py"), "x = 'library'\n").unwrap();
+        std::fs::write(library.join("acd_one.py"), "x = 'one'\n").unwrap();
+        std::fs::write(library.join("colorsys.py"), "x = 'own'\n").unwrap();
+        std::fs::write(
+            main.join("main.py"),
+            "import acd_both, acd_one, colorsys\nprint(acd_both.x, acd_one.x, colorsys.x)\n",
+        )
+        .unwrap();
+        for (kind, interpreter) in interpreters_for_test() {
+            let library = match usable_library(kind, &library) {
+                Ok(library) => library,
+                Err(reason) => {
+                    eprintln!("{} は飛ばします：{reason}", kind.label());
+                    continue;
+                }
+            };
+            let output = program(&interpreter, "main.py", Some(&library))
+                .command()
+                .current_dir(&main)
+                .output()
+                .unwrap();
+            assert_eq!(
+                String::from_utf8_lossy(&output.stdout).trim_end(),
+                "beside one own",
+                "{}",
+                kind.label()
+            );
+            assert!(!library.join("__pycache__").exists());
+        }
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

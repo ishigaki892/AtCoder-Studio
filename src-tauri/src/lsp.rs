@@ -785,6 +785,18 @@ impl Launch {
         &self.dir
     }
 
+    // basedpyright に、自作のモジュールの場所（libraries/python）を教える（Phase 30。なければ何も変えない）。
+    // basedpyright は extraPaths を main.py の隣より先に見る（実行とは順が違う。F15 の 13）
+    pub fn with_python_library(mut self, library: Option<&Path>) -> Launch {
+        if let Some(library) = library {
+            #[cfg(windows)]
+            let library = &crate::trust::without_verbatim(library);
+            self.configuration["basedpyright"]["analysis"]["extraPaths"] =
+                json!([library.to_string_lossy()]);
+        }
+        self
+    }
+
     fn rust_analyzer_with(command: Command, dir: PathBuf, projects: Vec<PathBuf>) -> Launch {
         let options = settings(&projects);
         Launch {
@@ -1521,6 +1533,31 @@ mod tests {
         assert_eq!(answer["result"][3], Value::Null);
         // 処理系が見つからなければ渡さない
         assert_eq!(basedpyright_configuration(None)["python"], json!({}));
+    }
+
+    // Phase 30（AC30-02）：libraries/python があれば extraPaths で渡す。なければ設定は今までと同じ
+    #[test]
+    fn tells_basedpyright_the_python_library() {
+        let launch = || Launch {
+            name: "basedpyright",
+            command: crate::process::command("basedpyright-langserver"),
+            dir: PathBuf::from("/ws/a"),
+            projects: Vec::new(),
+            options: Value::Null,
+            configuration: basedpyright_configuration(None),
+        };
+        assert_eq!(
+            launch().with_python_library(None).configuration,
+            basedpyright_configuration(None)
+        );
+        let mut expected = basedpyright_configuration(None);
+        expected["basedpyright"]["analysis"]["extraPaths"] = json!(["/app/libraries/python"]);
+        assert_eq!(
+            launch()
+                .with_python_library(Some(Path::new("/app/libraries/python")))
+                .configuration,
+            expected
+        );
     }
 
     #[test]
@@ -3994,6 +4031,92 @@ mod tests {
             .collect();
         assert!(left.is_empty(), "止めたあとも残っている子孫：{left:?}");
         eprintln!("かかった時間：{:.1} 秒", started.elapsed().as_secs_f64());
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    // Phase 30（AC30-02）：本物の basedpyright が、libraries/python のモジュールを見つける（import の診断が出ない・定義がその中・
+    // 読み取り専用で開ける）。重いので、いつもは動かさず、手で 1 件だけ動かす：
+    // cargo test --lib -- --ignored --exact lsp::tests::finds_the_python_library_with_local_basedpyright_on_windows --nocapture
+    #[cfg(windows)]
+    #[test]
+    #[ignore = "本物の basedpyright（node）と CPython を使う。手で 1 件だけ動かす（Phase 30）"]
+    fn finds_the_python_library_with_local_basedpyright_on_windows() {
+        let interpreter =
+            crate::python::find_interpreter(&crate::python::PythonSettings::default())
+                .expect("CPython 3.13 が見つからない");
+        let root = temp_dir("basedpyright-library-win");
+        let package = root.join("ws").join("abc480_a");
+        let library = root.join("app/libraries/python");
+        std::fs::create_dir_all(&package).unwrap();
+        std::fs::create_dir_all(&library).unwrap();
+        // 2 行目の型の誤りは、調べ終わったことを見るため
+        let source = "from acd_fake import twice\nx: str = twice(1)\nprint(x)\n";
+        std::fs::write(package.join("main.py"), source).unwrap();
+        std::fs::write(
+            library.join("acd_fake.py"),
+            "def twice(n: int) -> int:\n    return n * 2\n",
+        )
+        .unwrap();
+        let (dir, projects) = basedpyright_place(&root, &package);
+        let launch = basedpyright(dir, projects, Some(&interpreter), "")
+            .unwrap()
+            .with_python_library(Some(&library));
+        let control = LspControl::default();
+        let (sink, events) = collector();
+        control
+            .start(root.clone(), launch, "a".to_string(), sink)
+            .unwrap();
+        let uri = file_uri(&package.join("main.py"));
+        let message = |value: Value| control.send(&value.to_string()).unwrap();
+        message(
+            json!({ "jsonrpc": "2.0", "id": 1, "method": "initialize", "params": { "capabilities": {} } }),
+        );
+        message(json!({ "jsonrpc": "2.0", "method": "initialized", "params": {} }));
+        message(
+            json!({ "jsonrpc": "2.0", "method": "textDocument/didOpen", "params": { "textDocument": { "uri": uri, "languageId": "python", "version": 1, "text": source } } }),
+        );
+        // 60 秒まで待つ
+        let wait = |pick: &dyn Fn(&Value) -> bool| -> Option<Value> {
+            (0..600).find_map(|_| {
+                let found = events.lock().unwrap().iter().find_map(|event| match event {
+                    LspEvent::Message { text } => {
+                        serde_json::from_str::<Value>(text).ok().filter(|m| pick(m))
+                    }
+                    _ => None,
+                });
+                if found.is_none() {
+                    thread::sleep(Duration::from_millis(100));
+                }
+                found
+            })
+        };
+        let diagnostics = wait(&|m| {
+            m["method"] == "textDocument/publishDiagnostics"
+                && m["params"]["diagnostics"]
+                    .as_array()
+                    .is_some_and(|list| !list.is_empty())
+        });
+        message(
+            json!({ "jsonrpc": "2.0", "id": 2, "method": "textDocument/definition", "params": { "textDocument": { "uri": uri }, "position": { "line": 1, "character": 10 } } }),
+        );
+        let definition = wait(&|m| m["id"] == 2);
+        control.stop();
+        let diagnostics = diagnostics.expect("診断が届かない");
+        let lines: Vec<u64> = diagnostics["params"]["diagnostics"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|d| d["range"]["start"]["line"].as_u64().unwrap())
+            .collect();
+        assert_eq!(lines, [1], "import の行に診断があるか、型が分かっていない");
+        let target = definition.expect("定義の答えが届かない")["result"][0]["uri"]
+            .as_str()
+            .expect("定義の答えに場所がない")
+            .to_string();
+        let found = crate::sources::read_source(&target, &[], std::slice::from_ref(&library), &[])
+            .expect("読み取り専用で読めない");
+        assert!(found.content.contains("def twice"));
+        eprintln!("定義は libraries/python の中");
         let _ = std::fs::remove_dir_all(&root);
     }
 

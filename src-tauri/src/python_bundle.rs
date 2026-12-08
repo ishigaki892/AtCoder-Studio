@@ -431,19 +431,11 @@ mod tests {
         fs::write(path, bytes).unwrap();
     }
 
-    // 標準出力（改行は LF にする）。失敗したら、標準エラーの最後の行
+    // IDE の実行と同じ命令で動かす。標準出力（改行は LF にする）。失敗したら、標準エラーの最後の行
     fn run(interpreter: &Path, dir: &Path, script: &str, library: Option<&Path>) -> String {
-        let mut command = crate::process::command(interpreter);
-        for (name, _) in std::env::vars_os() {
-            if name.to_string_lossy().to_uppercase().starts_with("PYTHON") {
-                command.env_remove(name);
-            }
-        }
-        if let Some(library) = library {
-            command.env("PYTHONPATH", text_path(library).unwrap());
-        }
-        let output = command
-            .args(["-X", "utf8", "-B", script])
+        let library = library.map(|library| PathBuf::from(text_path(library).unwrap()));
+        let output = crate::python::program(interpreter, script, library.as_deref())
+            .command()
             .current_dir(dir)
             .output()
             .unwrap();

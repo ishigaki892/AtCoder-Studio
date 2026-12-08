@@ -27,6 +27,7 @@ fn main() {
             "open_templates_folder",
             "open_library_folder",
             "open_rust_library_folder",
+            "open_python_library_folder",
             "rust_library_dependency",
             "make_input",
             "fill_cpp_input",
