@@ -1337,8 +1337,8 @@ pub async fn atcoder_submit(
     // C++ のコンパイラの設定（版の注意に使う。D-209）と、AC Library・libraries/cpp の場所（展開と文法の確かめに使う。
     // Phase 27。D-248）
     let cpp_settings = cpp_settings_of(&app);
-    // Python の処理系の設定（提出の言語と、import・版の注意に使う。D-224）
-    let python_settings = storage::python_settings(&app_dir(&app)?);
+    // Python の処理系の設定（提出の言語と、import・版の注意に使う。D-224）と、libraries/python の場所（展開と構文の確かめに使う。Phase 30）
+    let python_settings = lang_settings_of(&app).python;
     // 実行履歴に残す先。UTF-8 で表せないパスの作業領域は、記録しない（record_history と同じ）
     let place = root.to_str().and_then(|workspace| {
         ensure_primary(&app).ok()?;
@@ -1396,7 +1396,8 @@ pub async fn atcoder_submit(
             .dir
             .is_some_and(|tests| run::has_test_cases(&tests));
         // 展開したときの送る前の確かめ。C++ は文法（Phase 27。F10 の 9。g++ がなければ送らない）、
-        // Rust は作業用のパッケージでのビルド（Phase 29。F13。cargo がなければ送らない）
+        // Rust は作業用のパッケージでのビルド（Phase 29。F13。cargo がなければ送らない）、
+        // Python は処理系の compile()（動かさない。Phase 30。D-252）
         let expanded_check: Option<submit::ExpandedCheck> = match target.language {
             Language::Cpp => {
                 let dir = dir.clone();
@@ -1417,7 +1418,24 @@ pub async fn atcoder_submit(
                     crate::rust_check::check_build(&cargo, &plan, source)
                 }) as submit::ExpandedCheck
             }),
-            Language::Python => None,
+            Language::Python => {
+                let dir = dir.clone();
+                Some(Box::new(move |source: &str| {
+                    let interpreter =
+                        crate::python::find_interpreter(&python_settings).map_err(|reason| {
+                            format!(
+                                "モジュールを展開したものの構文を確かめる処理系がないので、提出しません（{reason}）"
+                            )
+                        })?;
+                    let places = python_bundle::Places {
+                        interpreter: &interpreter,
+                        kind: python_settings.interpreter,
+                        dir: &dir,
+                        library: python_settings.library.as_deref(),
+                    };
+                    python_bundle::check(places, source)
+                }))
+            }
         };
         submit::submit(
             &app,
@@ -1452,21 +1470,25 @@ pub fn atcoder_refresh_submission(key: u64, app: AppHandle) -> Result<Submission
 
 // 「コードをコピーして公式の提出ページを開く」でコピーする中身（Phase 27。F10 の 10）。file は作業領域からのパス。
 // C++ の main.cpp なら、提出と同じく展開したもの（文法の確かめはしない）。Rust の bin のソースなら、`mod x;` を展開したもの
-// （Phase 28。コンパイルの確かめはしない）。ほかはファイルのまま。
+// （Phase 28。コンパイルの確かめはしない）。Python の main.py なら、自作のモジュールを埋め込んだもの（Phase 30。構文の確かめはしない。
+// 展開しなかったときは、その理由を note で返す）。ほかはファイルのまま。
 // コピーは画面が行う。保存は画面が先に済ませる
 #[tauri::command]
 pub async fn submit_source(
     file: String,
     app: AppHandle,
     workspace: State<'_, Workspace>,
-) -> Result<String, String> {
+) -> Result<submit::CopySource, String> {
     let root = workspace.trusted_root()?;
-    let settings = cpp_settings_of(&app);
+    let LangSettings {
+        cpp: settings,
+        python,
+    } = lang_settings_of(&app);
     let rust_libraries = app_dir(&app)
         .ok()
         .and_then(|dir| rust_library::library_dir(&dir));
     tauri::async_runtime::spawn_blocking(move || {
-        submit::copy_source(&root, &file, &settings, rust_libraries.as_deref())
+        submit::copy_source(&root, &file, &settings, rust_libraries.as_deref(), &python)
     })
     .await
     .map_err(|_| "コピーする中身を読めません".to_string())?

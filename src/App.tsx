@@ -812,7 +812,7 @@ function App() {
 
   // 「コードをコピーして公式の提出ページを開く」（期間の外・送らなかったとき。D-148 §2.5）。
   // 保存してから、ディスクのファイルの中身をコピーする。C++ の main.cpp は、提出と同じくヘッダーを展開したもの（Phase 27）。
-  // Rust の bin のソースは、提出と同じく `mod x;` を展開したもの（Phase 28）
+  // Rust の bin のソースは、提出と同じく `mod x;` を展開したもの（Phase 28）。Python の main.py は、自作のモジュールを埋め込んだもの（Phase 30）
   async function handleCopyAndOpen(file: string, problem: { contest: string; task: string }) {
     setCopyNote(null);
     try {
@@ -820,13 +820,15 @@ function App() {
         setCopyNote("保存できなかったファイルがあるので、コピーしませんでした");
         return;
       }
-      const content = await submitSource(file);
-      if (!(await copyText(content))) {
+      const { source, note } = await submitSource(file);
+      if (!(await copyText(source))) {
         setCopyNote("コピーできませんでした");
         return;
       }
       await openSubmitPage(problem);
-      setCopyNote("コードをコピーし、提出のページをブラウザで開きました");
+      // 展開しないままコピーしたときは、その理由も知らせる（Phase 30）
+      const done = "コードをコピーし、提出のページをブラウザで開きました";
+      setCopyNote(note === null ? done : `${done}（${note}）`);
     } catch (e) {
       setCopyNote(String(e));
     }

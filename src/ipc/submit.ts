@@ -99,9 +99,12 @@ export function openSubmitPage(problem: ProblemId): Promise<void> {
 }
 
 // 「コードをコピーして公式の提出ページを開く」でコピーする中身（Phase 27）。file は作業領域からのパス。
-// C++ の main.cpp なら、提出と同じく `#include "…"` のヘッダーを展開したもの。ほかはファイルのまま
-export function submitSource(file: string): Promise<string> {
-  return invoke("submit_source", { file });
+// C++ の main.cpp なら、提出と同じく `#include "…"` のヘッダーを展開したもの。Rust の bin のソースと Python の main.py も、提出と同じく展開したもの
+// （Phase 28〜30）。ほかはファイルのまま。note は、展開しなかったときの理由（Python で、処理系がない・main.py に構文の誤りがある。Phase 30）
+export type CopySource = { source: string; note: string | null };
+
+export function submitSource(file: string): Promise<CopySource> {
+  return invoke<CopySource>("submit_source", { file });
 }
 
 // 提出の詳細（submissionId があるとき）か、自分の提出の一覧を、既定のブラウザで開く

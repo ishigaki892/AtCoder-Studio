@@ -18,8 +18,6 @@ mod open;
 mod problem;
 mod process;
 mod python;
-// T4 で提出と「コードをコピー」につなぐまでは、テストからだけ使う
-#[allow(dead_code)]
 mod python_bundle;
 mod random;
 mod run;

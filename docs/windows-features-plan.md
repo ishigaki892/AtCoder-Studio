@@ -2000,6 +2000,7 @@ Windows での違い
 macOS への影響
 - 共通のコードに足すので、macOS にも同じ機能が入る（元の版と同じ機能）。libraries/python がなければ、実行とデバッグの命令は今と同じ
 - libraries/python があるときは、実行から -E がなくなり、IDE が PYTHON… を外して PYTHONPATH を渡す（F15 の 2。macOS / Unix の動きを変える例外）
+- libraries/python がないときも、Python の実行ログに「自作のモジュール：なし…」の行が出る（実行の命令は今と同じ。増えるのは表示の行だけ）。macOS も同じ。macOS の画面は未確認
 - 「自分のモジュール」の注意が減り、確認のダイアログを省ける場合が増える。標準ライブラリ・ジャッジのパッケージと同じ名前の注意は増える
 - macOS の画面は未確認。ビルド・clippy・テストは、push のあと CI の macos-latest で確かめる
 
@@ -2069,6 +2070,15 @@ CI で確かめていないこと
   interactive::tests::connects_python_programs と random::tests::finds_differences_with_python_programs_on_windows の足した所（CPython 3.13 か PyPy 3.11 がなければ飛ぶ）、
   debug::tests::debugs_python_with_the_library_in_order（アプリのフォルダの debugpy も要る）。
   lsp::tests::finds_the_python_library_with_local_basedpyright_on_windows は #[ignore] で、手で 1 件だけ動かす。PyPy 用の debugpy は手元にもないので、PyPy のデバッグは未確認
+- T4 で、CI では飛ばされる見込みのテスト：submit::tests::expands_python_modules、submit::tests::prepares_a_python_submission の展開の所、
+  python::tests::reads_imports_with_local_python と reads_non_ascii_imports_on_windows。
+  道具が動かないとき（足す条件 b）の submit::tests::refuses_when_the_python_tool_fails は、Python でない実行ファイルを処理系の代わりに使うので、CI でも動く
+
+T4 で決めた細かいこと
+- 「コードをコピー」の知らせ（足す条件 f）は作った。submit_source が中身と知らせ（note）を返し、コピーしたあとの「コードをコピーし、提出のページをブラウザで開きました」の後ろに出す
+- main.py の import を読む前からの道具（python::imports）は、python_bundle の結果に置き換えて消した。前からの 2 つのテストは、同じことを新しい道具で見る形に直した
+- 注意の文：展開できなかったものは「展開できない自分のモジュールを読む import（…）があります」に変え、理由と、どのファイルの中かを添える。
+  標準ライブラリと同じ名前・ジャッジのパッケージと同じ名前は、別の注意にする
 
 デスクトップの exe の入れ替え（2026-12-08。CP2 の返事の許可で、CP1 の報告の前）
 - 前の exe db6d38fc…（3a9379f から作ったもの。10,579,968 バイト）を、main f7b64d8 から作った release の exe aa875e7b…（10,715,648 バイト。`npm run tauri build -- --no-bundle`、約 231 秒）に入れ替えた
