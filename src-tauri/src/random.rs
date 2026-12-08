@@ -67,8 +67,8 @@ pub(crate) fn pick_programs(
 }
 
 // 標準入力に渡す入力。パイプに書く別のスレッドを立てる（一時ファイルを作らない）。
-// 読まずに終わるプログラムでは、書き込みが途中で失敗するが、無視してよい
-fn pipe_input(bytes: &[u8]) -> Result<File, String> {
+// 読まずに終わるプログラムでは、書き込みが途中で失敗するが、無視してよい（Phase 30：python_bundle.rs でも使う）
+pub(crate) fn pipe_input(bytes: &[u8]) -> Result<File, String> {
     let (reader, mut writer) =
         std::io::pipe().map_err(|error| format!("入力を渡せません：{error}"))?;
     let data = bytes.to_vec();

@@ -97,7 +97,7 @@ impl Interpreter {
     // ジャッジにあるパッケージの import の名前（言語の一覧のパッケージ名から。scikit-learn は sklearn、
     // protobuf は google、python-dateutil は dateutil、z3-solver は z3、ac-library-python は atcoder、
     // acl-cpp-python は acl_cpp。D-224）
-    fn judge_packages(self) -> &'static [&'static str] {
+    pub(crate) fn judge_packages(self) -> &'static [&'static str] {
         match self {
             Interpreter::Cpython => CPYTHON_PACKAGES,
             Interpreter::Pypy => PYPY_PACKAGES,
@@ -693,6 +693,44 @@ pub fn example_names(dir: &Path) -> Vec<String> {
         .unwrap_or_default();
     names.sort();
     names
+}
+
+// テスト用（Phase 30。F15 の 12）：手元にある処理系の全部。CPython と PyPy のそれぞれを、アプリと同じ探し方で見つける。
+// Windows の PyPy は、PATH になければ %LOCALAPPDATA%\Programs の下の pypy3.11… のフォルダも見る（アプリの探し方は変えない）。
+// ないもの・版が違うものは、飛ばしたと分かるように標準エラーに出す
+#[cfg(test)]
+pub(crate) fn interpreters_for_test() -> Vec<(Interpreter, PathBuf)> {
+    #[cfg(windows)]
+    let in_programs = || -> Option<PathBuf> {
+        let programs = PathBuf::from(std::env::var_os("LOCALAPPDATA")?).join("Programs");
+        std::fs::read_dir(programs)
+            .ok()?
+            .flatten()
+            .filter(|entry| entry.file_name().to_string_lossy().starts_with("pypy3.11"))
+            .map(|entry| entry.path().join("pypy3.11.exe"))
+            .find(|path| path.is_file())
+    };
+    #[cfg(not(windows))]
+    let in_programs = || -> Option<PathBuf> { None };
+    [Interpreter::Cpython, Interpreter::Pypy]
+        .into_iter()
+        .filter_map(|kind| {
+            let settings = PythonSettings {
+                interpreter: kind,
+                ..PythonSettings::default()
+            };
+            let found = find_interpreter(&settings)
+                .ok()
+                .or_else(|| (kind == Interpreter::Pypy).then(in_programs).flatten())
+                .filter(|path| version(path).is_ok_and(|v| check_version(kind, &v).is_ok()));
+            if found.is_some() {
+                eprintln!("{} で試します", kind.label());
+            } else {
+                eprintln!("手元に {} がないので、その分を飛ばします", kind.label());
+            }
+            found.map(|path| (kind, path))
+        })
+        .collect()
 }
 
 // テスト用（段階 2 S7）：PEP 514 のレジストリの CPython 3.13 の ExecutablePath を、reg.exe で読む（読むだけ。HKCU → HKLM、
