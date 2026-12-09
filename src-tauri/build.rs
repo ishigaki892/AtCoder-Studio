@@ -65,6 +65,7 @@ fn main() {
             "atcoder_submissions",
             "contest_status",
             "contest_period",
+            "contest_standings",
             "watch_contest_start",
             "atcoder_refresh_submission",
             "submit_source",

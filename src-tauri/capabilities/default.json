@@ -68,6 +68,7 @@
     "allow-atcoder-submissions",
     "allow-contest-status",
     "allow-contest-period",
+    "allow-contest-standings",
     "allow-watch-contest-start",
     "allow-atcoder-refresh-submission",
     "allow-submit-source",

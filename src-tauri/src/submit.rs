@@ -34,7 +34,7 @@ use crate::rust_bundle;
 use crate::session::{
     self, Client, Keychain, LargeLimits, NOT_LOGGED_IN, SessionState, SessionView,
 };
-use crate::standings::{self, ContestInfo, StandingsSummary};
+use crate::standings::{self, ContestInfo, FollowTable, StandingsSummary};
 use crate::storage::SubmitSettings;
 use crate::toolchain::Target;
 
@@ -2460,8 +2460,10 @@ pub struct ContestStatus {
 )]
 pub enum StandingsOutcome {
     // 読んで計算した。read_at_ms は順位表を読んだ時刻（UNIX 時間のミリ秒）
+    // follow は、同じ順位表から作った「追跡」の表（Phase 31。AC31-03。自分の行には自分の ID が入る。13 章の決めたこと 3）
     Read {
         summary: StandingsSummary,
+        follow: FollowTable,
         read_at_ms: u64,
     },
     // コンテストが始まる前なので、読まなかった
@@ -2470,6 +2472,23 @@ pub enum StandingsOutcome {
     Failed {
         message: String,
     },
+}
+
+// 右下の「追跡」の「更新」の結果（Phase 31。元の版の D-253）
+#[derive(Debug, Clone, PartialEq, Serialize)]
+#[serde(
+    rename_all = "camelCase",
+    rename_all_fields = "camelCase",
+    tag = "kind"
+)]
+pub enum FollowOutcome {
+    // 読んで取り出した。read_at_ms は順位表を読んだ時刻（UNIX 時間のミリ秒）
+    Read { table: FollowTable, read_at_ms: u64 },
+    // コンテストが始まる前なので、読まなかった（AC31-06）
+    NotStarted,
+    // ログインしていない（AC31-05）
+    NotLoggedIn,
+    Failed { message: String },
 }
 
 // コンテストのトップから読んだもの（開始の時刻・Rated の範囲・名前）。アプリを起動している間、
@@ -2736,19 +2755,22 @@ pub fn contest_status(remote: &Remote, app_dir: &Path, contest: &str) -> StatusO
 
 // サイドバーの「コンテスト」（Phase 21。D-230・D-233）：「自分の提出」を読んだあと、続けて順位表を 1 回読み、
 // 自分の順位・予想 perf・予想 diff を計算する。コンテストのトップは tops に覚える（ログインなしで読む）。
-// 順位表の中身はメモリの中だけで使い、ディスクに書かない。自分の ID（userScreenName）は返さない
+// 順位表の中身はメモリの中だけで使い、ディスクに書かない。自分の ID（userScreenName）は、順位・予想 perf の所には返さない。
+// Phase 31（AC31-03）：同じ順位表から「追跡」の表も作る（follow は設定の追跡するユーザー。読む回数は増えない）。
+// 追跡の表の自分の行には、自分の ID が入る（13 章の決めたこと 3。画面に出すため）
 pub fn contest_overview(
     remote: &Remote,
     app_dir: &Path,
     contest: &str,
     tops: &TopCache,
+    follow: &[String],
 ) -> StatusOutcome {
     let (mut status, user) = match read_status(remote, app_dir, contest) {
         Ok(read) => read,
         Err(not_read) => return not_read.into(),
     };
     status.standings = Some(
-        match read_standings(remote, contest, user.as_deref(), tops) {
+        match read_standings(remote, contest, user.as_deref(), tops, follow) {
             Ok(outcome) => outcome,
             // 順位表でログインのページへ移された（Keychain の値も消えている）
             Err(message) if message == NOT_LOGGED_IN => return StatusOutcome::NotLoggedIn,
@@ -2758,37 +2780,104 @@ pub fn contest_overview(
     StatusOutcome::Read { status }
 }
 
-// コンテストのトップ（覚えていればそれ）を見て、始まっていれば順位表を 1 回読み、計算する
-fn read_standings(
+// コンテストのトップ（覚えていればそれ）を見て、始まっていれば、その中身を返す。始まる前なら None（順位表は読まない）
+fn started_top(
     remote: &Remote,
     contest: &str,
-    user: Option<&str>,
     tops: &TopCache,
-) -> Result<StandingsOutcome, String> {
+) -> Result<Option<ContestInfo>, String> {
     let mut top = match tops.get(contest) {
         Some(top) => top,
         None => read_and_remember(remote, contest, tops)?,
     };
     if now_secs() < top.info.start {
-        return Ok(StandingsOutcome::NotStarted);
+        return Ok(None);
     }
     // 始まる前に読んだものは、始まったあと 1 回だけ読み直す（5 章の決めたこと 3）
     if top.read_at < top.info.start {
         top = read_and_remember(remote, contest, tops)?;
         if now_secs() < top.info.start {
-            return Ok(StandingsOutcome::NotStarted);
+            return Ok(None);
         }
     }
-    let info = top.info;
+    Ok(Some(top.info))
+}
+
+// 順位表を 1 回読む（セッション付き。大きさの上限は D-233）
+fn standings_body(remote: &Remote, contest: &str) -> Result<String, String> {
     let reply = remote.get_large(&format!("/contests/{contest}/standings/json"))?;
     if reply.status != 200 {
         return Err(format!("順位表を読めません（HTTP {}）", reply.status));
     }
-    let summary = standings::summarize(&reply.body, user, contest, &info)?;
+    Ok(reply.body)
+}
+
+// 始まっていれば順位表を 1 回読み、計算する（Phase 31：追跡の表も作る）
+fn read_standings(
+    remote: &Remote,
+    contest: &str,
+    user: Option<&str>,
+    tops: &TopCache,
+    follow: &[String],
+) -> Result<StandingsOutcome, String> {
+    let Some(info) = started_top(remote, contest, tops)? else {
+        return Ok(StandingsOutcome::NotStarted);
+    };
+    let body = standings_body(remote, contest)?;
+    let (summary, follow) = standings::summarize_with_follow(&body, user, contest, &info, follow)?;
     Ok(StandingsOutcome::Read {
         summary,
+        follow,
         read_at_ms: now_ms(),
     })
+}
+
+// 右下の「追跡」の「更新」（Phase 31。元の版の D-253。AC31-02・05・06）：順位表だけを 1 回読み、
+// 自分と追跡するユーザー（follow）の行を取り出す。ログインしていなければ読まない。始まる前なら順位表を読まない。
+// me は自分の ID を返す（アプリでは session::login_user。メモリの中の ID か、なければ /home を 1 回読む）。
+// 追跡する ID は AtCoder に送らない（順位表全体から手元で取り出す）。順位表の中身はディスクに書かない
+pub fn contest_standings(
+    remote: &Remote,
+    contest: &str,
+    tops: &TopCache,
+    follow: &[String],
+    me: impl FnOnce() -> Result<Option<String>, String>,
+) -> FollowOutcome {
+    let failed = |message: String| {
+        if message == NOT_LOGGED_IN {
+            FollowOutcome::NotLoggedIn
+        } else {
+            FollowOutcome::Failed { message }
+        }
+    };
+    if let Err(message) = crate::problem::ProblemId::new(contest, "x") {
+        return failed(message);
+    }
+    match remote.logged_in() {
+        Ok(true) => {}
+        Ok(false) => return FollowOutcome::NotLoggedIn,
+        Err(message) => return failed(message),
+    }
+    match started_top(remote, contest, tops) {
+        Ok(Some(_)) => {}
+        Ok(None) => return FollowOutcome::NotStarted,
+        Err(message) => return failed(message),
+    }
+    let me = match me() {
+        Ok(me) => me,
+        Err(message) => return failed(message),
+    };
+    let body = match standings_body(remote, contest) {
+        Ok(body) => body,
+        Err(message) => return failed(message),
+    };
+    match standings::follow_table(&body, me.as_deref(), follow) {
+        Ok(table) => FollowOutcome::Read {
+            table,
+            read_at_ms: now_ms(),
+        },
+        Err(message) => failed(message),
+    }
 }
 
 #[cfg(test)]
@@ -5693,12 +5782,16 @@ mod tests {
         }));
         let tops = TopCache::default();
         let remote = remote(&keychain, &base);
-        let StatusOutcome::Read { status } = contest_overview(&remote, &dir, "x", &tops) else {
+        // Phase 31（AC31-03）：設定の追跡するユーザー（偽の ID）も渡す
+        let follow = vec!["user03".to_string(), "fake_none".to_string()];
+        let StatusOutcome::Read { status } = contest_overview(&remote, &dir, "x", &tops, &follow)
+        else {
             panic!("読めるはず");
         };
         assert_eq!(status.tasks.len(), 3);
         let Some(StandingsOutcome::Read {
             summary,
+            follow: table,
             read_at_ms,
         }) = status.standings.clone()
         else {
@@ -5708,11 +5801,23 @@ mod tests {
         assert!(summary.performance.is_some());
         assert_eq!(summary.note, None);
         assert!(read_at_ms > 0);
-        // 自分の ID は、画面に渡すものに入れない
+        // 同じ順位表から作った追跡の表（D-254 の並び：user03〔3 位〕・自分〔10 位〕・順位表にいない ID）
+        let users: Vec<&str> = table.rows.iter().map(|row| row.user.as_str()).collect();
+        assert_eq!(users, ["user03", STANDINGS_ME, "fake_none"]);
+        assert!(table.rows[1].me && table.me_known);
+        // 自分の ID は、順位・予想 perf の所には入れない。画面に渡すものの中では、追跡の表の自分の行の 1 か所だけ
+        // （Phase 21 では入れなかった。13 章の決めたこと 3 で、自分の行に出すことにした）
         assert!(
-            !serde_json::to_string(&status)
+            !serde_json::to_string(&summary)
                 .unwrap()
                 .contains(STANDINGS_ME)
+        );
+        assert_eq!(
+            serde_json::to_string(&status)
+                .unwrap()
+                .matches(STANDINGS_ME)
+                .count(),
+            1
         );
         // 自分の提出 → トップ → 順位表の順に 1 回ずつ。トップはセッションなしで読む
         assert_eq!(
@@ -5730,7 +5835,8 @@ mod tests {
             assert!(seen[2].head.contains("Cookie: REVEL_SESSION=session"));
         }
         // 2 回目は、トップを覚えているので読まない
-        let StatusOutcome::Read { status } = contest_overview(&remote, &dir, "x", &tops) else {
+        let StatusOutcome::Read { status } = contest_overview(&remote, &dir, "x", &tops, &[])
+        else {
             panic!("読めるはず");
         };
         assert!(matches!(
@@ -5765,7 +5871,8 @@ mod tests {
         let tops = TopCache::default();
         let remote = remote(&keychain, &base);
         for _ in 0..2 {
-            let StatusOutcome::Read { status } = contest_overview(&remote, &dir, "x", &tops) else {
+            let StatusOutcome::Read { status } = contest_overview(&remote, &dir, "x", &tops, &[])
+            else {
                 panic!("読めるはず");
             };
             assert_eq!(status.standings, Some(StandingsOutcome::NotStarted));
@@ -5809,7 +5916,8 @@ mod tests {
         tops.put("x", early, now - 4200);
         let remote = remote(&keychain, &base);
         for _ in 0..2 {
-            let StatusOutcome::Read { status } = contest_overview(&remote, &dir, "x", &tops) else {
+            let StatusOutcome::Read { status } = contest_overview(&remote, &dir, "x", &tops, &[])
+            else {
                 panic!("読めるはず");
             };
             assert!(matches!(
@@ -5953,9 +6061,13 @@ mod tests {
                 _ => not_found(),
             }
         }));
-        let StatusOutcome::Read { status } =
-            contest_overview(&remote(&keychain, &base), &dir, "x", &TopCache::default())
-        else {
+        let StatusOutcome::Read { status } = contest_overview(
+            &remote(&keychain, &base),
+            &dir,
+            "x",
+            &TopCache::default(),
+            &[],
+        ) else {
             panic!("提出状況は読めるはず");
         };
         assert_eq!(status.tasks.len(), 3);
@@ -5970,9 +6082,13 @@ mod tests {
                 _ => not_found(),
             }
         }));
-        let StatusOutcome::Read { status } =
-            contest_overview(&remote(&keychain, &base), &dir, "x", &TopCache::default())
-        else {
+        let StatusOutcome::Read { status } = contest_overview(
+            &remote(&keychain, &base),
+            &dir,
+            "x",
+            &TopCache::default(),
+            &[],
+        ) else {
             panic!("提出状況は読めるはず");
         };
         let Some(StandingsOutcome::Failed { message }) = status.standings else {
@@ -6008,7 +6124,7 @@ mod tests {
             ..remote(&keychain, &base)
         };
         let StatusOutcome::Read { status } =
-            contest_overview(&small, &dir, "x", &TopCache::default())
+            contest_overview(&small, &dir, "x", &TopCache::default(), &[])
         else {
             panic!("提出状況は読めるはず");
         };
@@ -6037,9 +6153,162 @@ mod tests {
             }
         }));
         assert_eq!(
-            contest_overview(&remote(&keychain, &base), &dir, "x", &TopCache::default()),
+            contest_overview(
+                &remote(&keychain, &base),
+                &dir,
+                "x",
+                &TopCache::default(),
+                &[]
+            ),
             StatusOutcome::NotLoggedIn
         );
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    // ---- 「追跡」の「更新」（Phase 31。D-253）。ID はどれも偽のもの ----
+
+    fn follow_names(outcome: &FollowOutcome) -> Vec<String> {
+        match outcome {
+            FollowOutcome::Read { table, .. } => {
+                table.rows.iter().map(|row| row.user.clone()).collect()
+            }
+            other => panic!("読めるはず：{other:?}"),
+        }
+    }
+
+    // AC31-02：順位表だけを 1 回読む（「自分の提出」は読まない）。追跡する ID は AtCoder に送らない
+    #[test]
+    fn reads_only_the_standings_for_the_follow_tab() {
+        let keychain = TestKeychain::new("follow-read");
+        keychain.0.save("session").unwrap();
+        let now = now_secs();
+        let json = standings_json();
+        let (base, seen) = fake(Arc::new(move |request: &Request, _| {
+            match request.target.as_str() {
+                "/contests/x?lang=ja" => ok(&rated_top(now - 7200, now - 600, " ~ 1999")),
+                "/contests/x/standings/json" => ok(&json),
+                _ => not_found(),
+            }
+        }));
+        let tops = TopCache::default();
+        let remote = remote(&keychain, &base);
+        let follow = vec!["user03".to_string(), "fake_none".to_string()];
+        let asked = std::cell::Cell::new(0);
+        let me = || {
+            asked.set(asked.get() + 1);
+            Ok(Some(STANDINGS_ME.to_string()))
+        };
+        let outcome = contest_standings(&remote, "x", &tops, &follow, me);
+        assert_eq!(
+            follow_names(&outcome),
+            ["user03", STANDINGS_ME, "fake_none"]
+        );
+        let FollowOutcome::Read { table, read_at_ms } = &outcome else {
+            unreachable!();
+        };
+        assert!(*read_at_ms > 0 && table.me_known);
+        assert_eq!(table.rows[0].rank, Some(3));
+        assert_eq!(asked.get(), 1);
+        // トップ（セッションなし）→ 順位表（セッション付き）。2 回目は、トップを覚えているので順位表だけ
+        let outcome = contest_standings(&remote, "x", &tops, &follow, || Ok(None));
+        assert_eq!(follow_names(&outcome), ["user03", "fake_none"]);
+        assert_eq!(
+            targets(&seen),
+            [
+                "/contests/x?lang=ja",
+                "/contests/x/standings/json",
+                "/contests/x/standings/json"
+            ]
+        );
+        let seen = seen.lock().unwrap();
+        assert!(!seen[0].head.contains("Cookie:"), "{}", seen[0].head);
+        assert!(seen[1].head.contains("Cookie: REVEL_SESSION=session"));
+        // 追跡する ID と自分の ID は、送ったものに入らない
+        for request in seen.iter() {
+            for name in ["user03", "fake_none", STANDINGS_ME] {
+                assert!(!request.head.contains(name), "{}", request.head);
+            }
+        }
+    }
+
+    // AC31-06：始まる前は順位表を読まず、自分の ID も確かめない（トップは 1 回だけ読む）
+    #[test]
+    fn follow_tab_waits_for_the_start() {
+        let keychain = TestKeychain::new("follow-early");
+        keychain.0.save("session").unwrap();
+        let now = now_secs();
+        let (base, seen) = fake(Arc::new(move |request: &Request, _| {
+            match request.target.as_str() {
+                "/contests/x?lang=ja" => ok(&rated_top(now + 3600, now + 9600, " ~ 1999")),
+                _ => not_found(),
+            }
+        }));
+        let tops = TopCache::default();
+        let remote = remote(&keychain, &base);
+        for _ in 0..2 {
+            let outcome = contest_standings(&remote, "x", &tops, &[], || {
+                panic!("始まる前は、自分の ID を確かめない")
+            });
+            assert_eq!(outcome, FollowOutcome::NotStarted);
+        }
+        assert_eq!(targets(&seen), ["/contests/x?lang=ja"]);
+    }
+
+    // AC31-05：ログインしていなければ、何も読まない。順位表でログインのページへ移されたときも同じ。
+    // 自分の ID を確かめられないとき・形の違うコンテスト ID は、理由を出す（順位表は読まない）
+    #[test]
+    fn follow_tab_needs_login() {
+        let now = now_secs();
+        let (base, seen) = fake(Arc::new(move |request: &Request, _| {
+            match request.target.as_str() {
+                "/contests/x?lang=ja" => ok(&rated_top(now - 7200, now - 600, " ~ 1999")),
+                _ => redirect("/login?continue=x", None),
+            }
+        }));
+        let empty = TestKeychain::new("follow-nologin");
+        let outcome = contest_standings(
+            &remote(&empty, &base),
+            "x",
+            &TopCache::default(),
+            &[],
+            || panic!("ログインしていなければ、自分の ID を確かめない"),
+        );
+        assert_eq!(outcome, FollowOutcome::NotLoggedIn);
+        assert!(targets(&seen).is_empty());
+        let keychain = TestKeychain::new("follow-redirect");
+        keychain.0.save("session").unwrap();
+        let outcome = contest_standings(
+            &remote(&keychain, &base),
+            "x",
+            &TopCache::default(),
+            &[],
+            || Ok(Some(STANDINGS_ME.to_string())),
+        );
+        assert_eq!(outcome, FollowOutcome::NotLoggedIn);
+        assert_eq!(
+            targets(&seen),
+            ["/contests/x?lang=ja", "/contests/x/standings/json"]
+        );
+        // 自分の ID を確かめられない
+        let keychain = TestKeychain::new("follow-me-failed");
+        keychain.0.save("session").unwrap();
+        let tops = TopCache::default();
+        let outcome = contest_standings(&remote(&keychain, &base), "x", &tops, &[], || {
+            Err("ログインしているアカウントの ID を読めません".to_string())
+        });
+        assert_eq!(
+            outcome,
+            FollowOutcome::Failed {
+                message: "ログインしているアカウントの ID を読めません".to_string()
+            }
+        );
+        assert_eq!(targets(&seen).len(), 3);
+        // 形の違うコンテスト ID は、読む前に断る
+        let outcome = contest_standings(&remote(&keychain, &base), "../x", &tops, &[], || Ok(None));
+        assert!(
+            matches!(outcome, FollowOutcome::Failed { .. }),
+            "{outcome:?}"
+        );
+        assert_eq!(targets(&seen).len(), 3);
     }
 }

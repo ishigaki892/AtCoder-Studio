@@ -1515,8 +1515,8 @@ pub(crate) mod tests {
     #[test]
     fn reads_user_screen_name() {
         assert_eq!(
-            user_screen_name("var userScreenName = \"ishigaki122\";").as_deref(),
-            Some("ishigaki122")
+            user_screen_name("var userScreenName = \"fake_user_9\";").as_deref(),
+            Some("fake_user_9")
         );
         assert_eq!(user_screen_name("var userScreenName = \"\";"), None);
         assert_eq!(user_screen_name("<html></html>"), None);

@@ -224,6 +224,7 @@ pub fn run() {
             commands::atcoder_submissions,
             commands::contest_status,
             commands::contest_period,
+            commands::contest_standings,
             commands::watch_contest_start,
             commands::atcoder_refresh_submission,
             commands::submit_source,
