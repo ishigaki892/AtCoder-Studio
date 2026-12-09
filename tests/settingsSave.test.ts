@@ -68,6 +68,7 @@ function draft(overrides: Partial<SettingsDraft> = {}): SettingsDraft {
     problem: { buttons: [], mainLoop: false, fillInput: false, language: "rust" },
     interpreter: "cpython",
     past: { user: "" },
+    follow: { follow: [] },
     ...overrides,
   };
 }
@@ -241,6 +242,31 @@ test("保存できた：App に覚えさせる値。形の違う ID は、ファ
   const typing = draft({ past: { user: "fake-new" } });
   const kept = afterSave({ ok: true, value: "saved" }, typing, typing, saved);
   assert.ok(kept.kind === "saved" && kept.applied.past.user === "fake_old");
+});
+
+// Phase 31（決めたこと 11）：追跡するユーザーも、形の違う ID・31 人以上の打ちかけは送らない（standings を省く）
+test("追跡するユーザー：形の正しいものだけ送り、大文字と小文字だけが違うものは 1 つにする（偽の ID）", () => {
+  assert.deepEqual(savePayload(draft({ follow: { follow: ["fake_a", "fake_b", "FAKE_a"] } })).standings, {
+    follow: ["fake_a", "fake_b"],
+  });
+  assert.deepEqual(savePayload(draft()).standings, { follow: [] });
+  const many = Array.from({ length: 31 }, (_, i) => `fake_${i}`);
+  for (const bad of [["fake_a", "fake-b"], ["fake user"], many]) {
+    const payload = savePayload(draft({ follow: { follow: bad } }));
+    assert.equal(payload.standings, undefined, bad.join(","));
+    // ほかの値はそのまま送る
+    assert.equal(payload.interpreter, "cpython");
+  }
+  // 保存できた：形の正しいものは 1 つにしたものを覚え、形の違うものはファイルの値のまま
+  const saved = draft({ follow: { follow: ["fake_old"] } });
+  const sent = draft({ follow: { follow: ["fake_a", "FAKE_A", "fake_b"] } });
+  const result = afterSave({ ok: true, value: "saved" }, sent, sent, saved);
+  assert.ok(result.kind === "saved");
+  assert.deepEqual(result.applied.follow, { follow: ["fake_a", "fake_b"] });
+  const typing = draft({ follow: { follow: ["fake-a"] } });
+  const kept = afterSave({ ok: true, value: "saved" }, typing, typing, saved);
+  assert.ok(kept.kind === "saved");
+  assert.deepEqual(kept.applied.follow, { follow: ["fake_old"] });
 });
 
 test("OS の確認でキャンセル：チェックを戻し、ほかの変更があればもう一度保存する（決めたこと 5）", () => {

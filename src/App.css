@@ -2262,6 +2262,130 @@ button.breadcrumb:focus-visible {
   display: none;
 }
 
+/* 右下の「追跡」のタブ（Phase 31。元の版の D-253・D-254）。AC は緑で経過時間、誤答だけは黄で −n */
+.follow-body {
+  flex: 1 1 0;
+  min-height: 0;
+  overflow: auto;
+  padding: 6px 0 8px;
+  font-size: 12px;
+}
+
+.follow-body .contest-note,
+.follow-body .contest-error {
+  margin: 4px 12px;
+}
+
+.follow-head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 0 12px 4px;
+}
+
+.follow-title {
+  overflow: hidden;
+  color: var(--fg-strong);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.follow-meta {
+  flex: 1 1 auto;
+  color: var(--fg-muted);
+  font-size: 11px;
+  white-space: nowrap;
+}
+
+.follow-settings {
+  padding: 0;
+  border: none;
+  background: none;
+  color: var(--accent-focus);
+  font: inherit;
+  text-decoration: underline;
+  cursor: pointer;
+}
+
+.follow-scroll {
+  padding: 0 12px;
+  overflow-x: auto;
+}
+
+.follow-table {
+  border-collapse: collapse;
+  white-space: nowrap;
+}
+
+.follow-table th,
+.follow-table td {
+  padding: 2px 6px;
+  border-bottom: 1px solid var(--border);
+}
+
+.follow-table th {
+  color: var(--fg-muted);
+  font-weight: normal;
+}
+
+.follow-num,
+.follow-cell {
+  text-align: right;
+  font-variant-numeric: tabular-nums;
+}
+
+.follow-cell {
+  min-width: 44px;
+  text-align: center;
+}
+
+.follow-user {
+  max-width: 180px;
+  overflow: hidden;
+  text-align: left;
+  text-overflow: ellipsis;
+}
+
+.follow-me {
+  background: var(--bg-tab-active);
+}
+
+.follow-note {
+  color: var(--fg-muted);
+}
+
+.follow-accepted {
+  color: var(--verdict-ac);
+}
+
+.follow-tried {
+  color: var(--lens-warning);
+}
+
+.follow-pending {
+  color: var(--fg-muted);
+}
+
+.follow-sub {
+  margin-left: 2px;
+  color: var(--verdict-ng);
+  font-size: 10px;
+}
+
+/* 設定の「追跡」の欄（1 行に 1 人） */
+.settings-text.settings-follow {
+  width: 240px;
+  height: auto;
+  padding: 4px 6px;
+  resize: vertical;
+  font-family: monospace;
+}
+
+.settings-check.settings-column {
+  flex-direction: column;
+  align-items: flex-start;
+}
+
 /* 「提出」ボタン（D-148 §2.2）。「デバッグ」の右に、少し間をあけて青で置く */
 .submit-gap {
   margin-left: 12px;

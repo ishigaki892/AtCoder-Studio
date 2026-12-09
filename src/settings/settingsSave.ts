@@ -2,6 +2,7 @@
 // 保存の結果のあとの動き。tests/settingsSave.test.ts で確かめるために、ここに置く（足す条件 a・b・c・d・e）
 import type {
   Appearance,
+  FollowSettings,
   Interpreter,
   LoadedKeyBinding,
   NotifySettings,
@@ -13,6 +14,7 @@ import type {
 } from "../ipc/state";
 // node のテストからも読めるように、拡張子を付ける（tsconfig の allowImportingTsExtensions）
 import { validAtcoderUser } from "../past/pastUser.ts";
+import { distinctUsers, followProblem } from "../follow/followUsers.ts";
 
 // 設定の画面で変える値の全部（save_settings に送るもの）
 export type SettingsDraft = {
@@ -23,6 +25,8 @@ export type SettingsDraft = {
   problem: ProblemSettings;
   interpreter: Interpreter;
   past: PastSettings;
+  // 追跡するユーザー（Phase 31）。画面の欄の打ちかけ（形の違う ID・31 人以上も入る）
+  follow: FollowSettings;
 };
 
 // 変えるのが止まってから書くまでの時間（元の版の usage.md の「0.5 秒ほど」）
@@ -145,10 +149,23 @@ export function createAutoSaver<T, R>(options: {
   };
 }
 
-// save_settings に渡すもの。形の違う AtCoder の ID の打ちかけは送らない（atcoderProblems を省き、ファイルの値のままにする。足す条件 b）
-export function savePayload(draft: SettingsDraft): Omit<SettingsDraft, "past"> & { atcoderProblems?: PastSettings } {
-  const { past, ...rest } = draft;
-  return validAtcoderUser(past.user) ? { ...rest, atcoderProblems: past } : rest;
+// 追跡するユーザーの、保存するときの形（保存できなければ null。大文字と小文字だけが違うものは 1 つに。Phase 31 の決めたこと 11）
+export function followToSave(follow: FollowSettings): FollowSettings | null {
+  return followProblem(follow.follow) === null ? { follow: distinctUsers(follow.follow) } : null;
+}
+
+// save_settings に渡すもの。形の違う AtCoder の ID の打ちかけは送らない（atcoderProblems を省き、ファイルの値のままにする。足す条件 b）。
+// 追跡するユーザーも同じ（standings を省く。Phase 31）
+export function savePayload(
+  draft: SettingsDraft,
+): Omit<SettingsDraft, "past" | "follow"> & { atcoderProblems?: PastSettings; standings?: FollowSettings } {
+  const { past, follow, ...rest } = draft;
+  const standings = followToSave(follow);
+  return {
+    ...rest,
+    ...(validAtcoderUser(past.user) ? { atcoderProblems: past } : {}),
+    ...(standings === null ? {} : { standings }),
+  };
 }
 
 export type AfterSave =
@@ -194,7 +211,14 @@ export function afterSave(
   }
   switch (result.value) {
     case "saved":
-      return { kind: "saved", applied: validAtcoderUser(sent.past.user) ? sent : { ...sent, past: saved.past } };
+      return {
+        kind: "saved",
+        applied: {
+          ...sent,
+          past: validAtcoderUser(sent.past.user) ? sent.past : saved.past,
+          follow: followToSave(sent.follow) ?? saved.follow,
+        },
+      };
     case "cancelled": {
       const draft = { ...latest, submit: { ...latest.submit, confirmDialog: saved.submit.confirmDialog } };
       return {

@@ -164,10 +164,71 @@ export type StandingsSummary = {
   fixed: boolean;
 };
 
+// 追跡の表（Phase 31。D-253・D-254）。Rust 側の standings.rs の FollowTable と同じ形
+export type FollowTask = {
+  task: string;
+  // 問題の記号（A など）
+  label: string;
+};
+
+// accepted：得点がある・pending：判定待ち（欄の名前は推測）・tried：出したが得点がない・empty：出していない
+export type CellState = "accepted" | "pending" | "tried" | "empty";
+
+export type FollowCell = {
+  state: CellState;
+  score: number;
+  // AC までの経過時間（秒）。得点がなければ null
+  elapsedSecs: number | null;
+  // 誤答の数
+  penalty: number;
+  // 提出の回数
+  count: number;
+};
+
+export type FollowRow = {
+  user: string;
+  me: boolean;
+  // 順位表にいる
+  found: boolean;
+  // 提出がある
+  submitted: boolean;
+  // 公式の順位（提出があるときだけ）
+  rank: number | null;
+  // 追跡の表の中の順位（D-254。提出のある行だけ）
+  groupRank: number | null;
+  rating: number | null;
+  score: number;
+  penalty: number;
+  elapsedSecs: number | null;
+  cells: FollowCell[];
+};
+
+export type FollowTable = {
+  tasks: FollowTask[];
+  rows: FollowRow[];
+  // 自分の ID が分かった
+  meKnown: boolean;
+  // 設定の追跡するユーザーの数
+  followCount: number;
+};
+
 export type StandingsOutcome =
-  | { kind: "read"; summary: StandingsSummary; readAtMs: number }
+  | { kind: "read"; summary: StandingsSummary; follow: FollowTable; readAtMs: number }
   | { kind: "notStarted" }
   | { kind: "failed"; message: string };
+
+// 「追跡」の「更新」の結果（Phase 31）
+export type FollowOutcome =
+  | { kind: "read"; table: FollowTable; readAtMs: number }
+  | { kind: "notStarted" }
+  | { kind: "notLoggedIn" }
+  | { kind: "failed"; message: string };
+
+// 順位表だけを 1 回読み、追跡の表を作る（Phase 31。「追跡」の「更新」）。ログインしていなければ読まない。
+// 始まる前なら順位表を読まない。追跡するユーザーは、Rust 側が settings.json から読む
+export function contestStandings(contest: string): Promise<FollowOutcome> {
+  return invoke<FollowOutcome>("contest_standings", { contest });
+}
 
 export type StatusOutcome =
   | { kind: "read"; status: ContestStatus }

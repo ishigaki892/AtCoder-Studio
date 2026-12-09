@@ -4028,6 +4028,49 @@ mod tests {
         place.assert_no_absolute_path(&place.confirmation(&prepared).message());
     }
 
+    // Phase 31 の決めたこと 9：アプリのフォルダに libraries/rust がない（作っていない・消した）ときも、
+    // パスの依存には今までどおり「ジャッジでは使えません」を出す（元の版の Phase 29 で見つかった不具合が、こちらにないことの見張り）
+    #[test]
+    fn warns_about_path_dependencies_without_the_library_folder() {
+        let place = RustPlace::new("no-library-folder");
+        let outside = place.base.join("outside/acd_fake_outside");
+        place.crate_at(
+            &outside,
+            "acd_fake_outside",
+            "",
+            &[("src/lib.rs", "pub fn h() {}\n")],
+        );
+        place.depend_on("acd_fake_outside", &outside);
+        place.write(
+            "src/main.rs",
+            "fn main() {\n    acd_fake_outside::h();\n}\n",
+        );
+        let cargo = crate::toolchain::find_cargo().unwrap();
+        let metadata = crate::toolchain::metadata_json(&cargo, &place.dir).unwrap();
+        let missing = place.base.join("app/libraries/not_made");
+        for (label, libraries) in [("なし", None), ("ないフォルダ", Some(missing.as_path()))]
+        {
+            let prepared = prepare(
+                &place.root,
+                &place.dir,
+                &metadata,
+                "abc480_a",
+                "abc480_a",
+                libraries,
+            )
+            .unwrap();
+            let warnings = prepared.warnings.join("\n");
+            assert!(
+                warnings.contains(
+                    "クレート「acd_fake_outside」は crates.io ではなく、パスか git から読んでいます。ジャッジでは使えません"
+                ),
+                "{label} {warnings}"
+            );
+            assert!(prepared.library_labels().is_empty(), "{label}");
+            place.assert_no_absolute_path(&warnings);
+        }
+    }
+
     // Phase 29（AC29-10）：Rust の提出には、送る前のビルドの確かめに使うもの（パッケージのフォルダ・edition・依存・Cargo.lock）が付く。
     // mod だけを展開したものが、作業用のパッケージでビルドでき、問題のパッケージのファイルは変わらない（足す条件 a）
     #[test]
