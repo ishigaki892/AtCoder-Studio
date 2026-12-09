@@ -15,6 +15,7 @@ import { snippetsFile, type LoadedSnippets } from "../ipc/snippets";
 import type { Language } from "../ipc/workspace";
 import {
   openLibraryFolder,
+  openPythonLibraryFolder,
   openRustLibraryFolder,
   openTemplatesFolder,
   rustLibraryDependency,
@@ -484,6 +485,21 @@ export function TemplatesSection({ onError }: { onError: (message: string) => vo
           </button>
         </div>
       )}
+      <div className="settings-actions-row">
+        <span className="settings-name">libraries/python/</span>
+        <button
+          type="button"
+          className="settings-link"
+          onClick={() => openPythonLibraryFolder().catch((e) => onError(String(e)))}
+        >
+          ライブラリのフォルダを開く（Python）
+        </button>
+      </div>
+      <p className="settings-note">
+        Python の自作のモジュールを置きます（例：<code>mylib.py</code>、<code>mylib/__init__.py</code>）。main.py で <code>import mylib</code>{" "}
+        のように読めば、手元の実行・デバッグと言語機能はここを探し（main.py の隣の次）、提出と「コードをコピー」では、使っているモジュールを main.py
+        の中に入れた 1 つのファイルにします（フォルダがなければ、開くときに作ります）。
+      </p>
     </div>
   );
 }

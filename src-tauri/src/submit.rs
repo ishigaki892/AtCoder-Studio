@@ -28,6 +28,7 @@ use crate::cpp_bundle;
 use crate::history;
 use crate::language::Language;
 use crate::python::{self, Interpreter, PythonSettings};
+use crate::python_bundle;
 use crate::run::{Finish, SubmittedRecord};
 use crate::rust_bundle;
 use crate::session::{
@@ -284,7 +285,8 @@ pub struct Prepared {
     pub warnings: Vec<String>,
     // Python の処理系（提出の言語の選択肢を決める。Phase 19 作業 4。D-224）。ほかの言語は None
     pub python: Option<Interpreter>,
-    // 展開したもの（C++ のヘッダー〔Phase 27。D-248〕・Rust のモジュール〔Phase 28。D-250〕）。Python と、展開しなかったときは空
+    // 展開したもの（C++ のヘッダー〔Phase 27。D-248〕・Rust のモジュール〔Phase 28。D-250〕・Python のモジュール〔Phase 30。D-252〕）。
+    // 展開しなかったときは空
     pub expanded: Vec<Expanded>,
     // Rust の送る前のビルドの確かめに使うもの（Phase 29。D-251）。Rust のときだけ
     pub rust_check: Option<crate::rust_check::Plan>,
@@ -293,7 +295,7 @@ pub struct Prepared {
 // 展開した 1 つのファイル（確認のダイアログの表示と、サンプルテストのあとに変わったかに使う）
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Expanded {
-    // 表示の名前（C++ は「segtree.hpp（libraries/cpp）」、Rust は「src/geo.rs」の形。フルパスは入れない）
+    // 表示の名前（C++ は「segtree.hpp（libraries/cpp）」、Rust は「src/geo.rs」、Python は「util（util.py）」の形。フルパスは入れない）
     pub label: String,
     // 更新時刻（UNIX 時間のミリ秒）。読めなければ None
     pub modified_ms: Option<u64>,
@@ -304,8 +306,8 @@ pub struct Expanded {
 // 確認のダイアログの、展開したものの行の名前
 pub fn expanded_title(language: Language) -> &'static str {
     match language {
-        Language::Rust => "展開したモジュール",
-        Language::Cpp | Language::Python => "展開したヘッダー",
+        Language::Rust | Language::Python => "展開したモジュール",
+        Language::Cpp => "展開したヘッダー",
     }
 }
 
@@ -734,16 +736,27 @@ fn unexpanded_warning(items: &[cpp_bundle::Unexpanded]) -> Option<String> {
     ))
 }
 
+// 「コードをコピー」の中身と、画面で知らせること（展開しなかった理由。Phase 30 の足す条件 f。なければ None）
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CopySource {
+    pub source: String,
+    pub note: Option<String>,
+}
+
 // 「コードをコピー」で写すもの（Phase 27。計画書の F10 の 10）。file は作業領域からのパス（`/` 区切り）。
 // C++ のパッケージの main.cpp なら、提出と同じく展開したもの（文法の確かめはしない）。Rust のパッケージの bin のソースなら、
 // `mod x;` と libraries/rust の中の使っているライブラリを展開したもの（Phase 28・29。コンパイルの確かめはしない）。ほかはファイルのまま。
 // rust_libraries は libraries/rust（なければ None）
+// Python のパッケージの main.py なら、自作のモジュールを埋め込んだもの（Phase 30。構文の確かめはしない。python は処理系の設定と libraries/python）
 pub fn copy_source(
     root: &Path,
     file: &str,
     settings: &cpp::CppSettings,
     rust_libraries: Option<&Path>,
-) -> Result<String, String> {
+    python: &PythonSettings,
+) -> Result<CopySource, String> {
+    let plain = |source: String| CopySource { source, note: None };
     let path = root
         .join(file)
         .canonicalize()
@@ -751,26 +764,102 @@ pub fn copy_source(
     if !path.starts_with(root) {
         return Err("コピーするファイルが作業領域の外にあります".to_string());
     }
-    let is_cpp_main = path.file_name() == Some(std::ffi::OsStr::new(cpp::SOURCE))
-        && path
-            .parent()
-            .and_then(crate::toolchain::package_language)
-            .is_some_and(|language| language == Language::Cpp);
-    if is_cpp_main {
-        return Ok(bundle_cpp(root, &path, file, settings)?.source);
+    let is_main = |source: &str, wanted: Language| {
+        path.file_name() == Some(std::ffi::OsStr::new(source))
+            && path
+                .parent()
+                .and_then(crate::toolchain::package_language)
+                .is_some_and(|language| language == wanted)
+    };
+    if is_main(cpp::SOURCE, Language::Cpp) {
+        return Ok(plain(bundle_cpp(root, &path, file, settings)?.source));
+    }
+    if is_main(python::SOURCE, Language::Python) {
+        let found = bundle_python(&path, file, python)?;
+        let note = match (&found.interpreter, &found.bundle) {
+            (None, _) => Some(format!(
+                "手元に {} が見つからないので、自作のモジュールを展開していません",
+                python.interpreter.label()
+            )),
+            (Some(_), None) => Some(format!(
+                "{} に構文の誤りがあるので、自作のモジュールを展開していません",
+                python::SOURCE
+            )),
+            (Some(_), Some(_)) => None,
+        };
+        return Ok(CopySource {
+            source: found.source,
+            note,
+        });
     }
     // Rust のパッケージの bin のソースなら、提出と同じく `mod x;` を展開したもの（Phase 28。AC28-02。コンパイルの確かめはしない）
     // Phase 29：libraries/rust の中の、使っているライブラリも入れる（ビルドの確かめはしない。F13 の 18）
     if let Some((package, metadata)) = rust_bin_package(root, &path)? {
         let bundle = bundle_rust(&path, file, &package)?;
         let manifest = crate::rust_library::package_in(&metadata, &package)?;
-        return Ok(attach_rust_libraries(&bundle.source, file, &manifest, rust_libraries)?.source);
+        let attached = attach_rust_libraries(&bundle.source, file, &manifest, rust_libraries)?;
+        return Ok(plain(attached.source));
     }
-    read_source(&path, file)
+    read_source(&path, file).map(plain)
 }
 
-// Python の main.py を読み、提出の前の検査をする（Phase 19 作業 4。D-224）。dir はパッケージのディレクトリ。
-// 処理系が見つからなくても送れる（import と版の注意は出せないので、その旨を注意に出す）
+// 読んだ main.py と、自作のモジュールを埋め込んだ結果（Phase 30。D-252）
+struct PythonSource {
+    // 埋め込んだもの。埋め込むものがない・展開しなかったときは、ファイルのまま
+    source: String,
+    // 手元の処理系。見つからなければ None（展開しない。F15 の 9）
+    interpreter: Option<PathBuf>,
+    // 埋め込んだもの・埋め込まなかったもの。処理系がないときと、main.py そのものに構文の誤りがあるとき（F15 の 8）は None
+    bundle: Option<python_bundle::Bundle>,
+}
+
+// main.py（path。作業領域の中と確かめたもの）を読み、自作のモジュールを埋め込む（Phase 30。D-252）。
+// モジュールの誤り・道具の失敗（落ちた・終わらない・答えが読めない）・埋め込んだあとが 512 KiB を超えるときは Err
+// （提出もコピーもしない。F15 の 8・足す条件 b）
+fn bundle_python(
+    path: &Path,
+    file: &str,
+    settings: &PythonSettings,
+) -> Result<PythonSource, String> {
+    let source = read_source(path, file)?;
+    let Ok(interpreter) = python::find_interpreter(settings) else {
+        return Ok(PythonSource {
+            source,
+            interpreter: None,
+            bundle: None,
+        });
+    };
+    let places = python_bundle::Places {
+        interpreter: &interpreter,
+        kind: settings.interpreter,
+        dir: path
+            .parent()
+            .ok_or_else(|| format!("「{file}」のフォルダが分かりません"))?,
+        library: settings.library.as_deref(),
+    };
+    let bundle = match python_bundle::bundle(places, &source)? {
+        python_bundle::Found::Bundle(bundle) => Some(bundle),
+        python_bundle::Found::MainError => None,
+    };
+    let source = bundle
+        .as_ref()
+        .and_then(|bundle| bundle.source.clone())
+        .unwrap_or(source);
+    if source.len() > SOURCE_LIMIT {
+        return Err(format!(
+            "モジュールを展開したあとの「{file}」は {} KiB あり、AtCoder の上限（512 KiB）を超えています",
+            source.len().div_ceil(1024)
+        ));
+    }
+    Ok(PythonSource {
+        source,
+        interpreter: Some(interpreter),
+        bundle,
+    })
+}
+
+// Python の main.py を読み、自作のモジュールを埋め込み（Phase 30）、提出の前の検査をする（Phase 19 作業 4。D-224）。
+// dir はパッケージのディレクトリ。処理系が見つからなくても送れる（展開も、import と版の確かめもできないので、その旨を注意に出す）
 pub fn prepare_python(
     root: &Path,
     dir: &Path,
@@ -788,32 +877,43 @@ pub fn prepare_python(
         .map(|c| c.as_os_str().to_string_lossy().into_owned())
         .collect::<Vec<_>>()
         .join("/");
-    let source = read_source(&path, &file)?;
+    let found = bundle_python(&path, &file, settings)?;
     let interpreter = settings.interpreter;
     let mut warnings = Vec::new();
-    match python::find_interpreter(settings) {
-        Ok(found) => {
-            match python::imports(&found, &path) {
-                Ok(imports) => warnings.extend(python::submit_warnings(interpreter, &imports, dir)),
-                Err(reason) => warnings.push(reason),
+    match &found.interpreter {
+        Some(local) => {
+            match &found.bundle {
+                Some(bundle) => warnings.extend(python::submit_warnings(interpreter, bundle)),
+                None => warnings
+                    .push("import を読めません（構文の誤りがあるかもしれません）".to_string()),
             }
-            match python::version(&found) {
+            match python::version(local) {
                 Ok(version) => warnings.extend(python::version_warning(interpreter, &version)),
                 Err(reason) => warnings.push(reason),
             }
         }
-        Err(_) => warnings.push(format!(
-            "手元に {} が見つからないので、import と版を確かめていません",
+        None => warnings.push(format!(
+            "手元に {} が見つからないので、import と版を確かめていません。自作のモジュールも展開していません",
             interpreter.label()
         )),
     }
     Ok(Prepared {
         language: Language::Python,
-        source,
+        source: found.source,
         file,
         warnings,
         python: Some(interpreter),
-        expanded: Vec::new(),
+        expanded: found
+            .bundle
+            .unwrap_or_default()
+            .modules
+            .iter()
+            .map(|module| Expanded {
+                label: module.label(),
+                modified_ms: module.modified_ms,
+                library: None,
+            })
+            .collect(),
         rust_check: None,
     })
 }
@@ -2027,13 +2127,15 @@ fn dialog_skip(gate: &SampleGate, settings: &SubmitSettings, warnings: &[String]
     }
 }
 
-// 展開したものの送る前の確かめ（C++ は文法の確かめ〔Phase 27。D-248〕、Rust はビルドの確かめ〔Phase 29。D-251〕）。
+// 展開したものの送る前の確かめ（C++ は文法の確かめ〔Phase 27。D-248〕、Rust はビルドの確かめ〔Phase 29。D-251〕、
+// Python は構文の確かめ〔Phase 30。D-252〕）。
 // 展開したものを受け取り、通らなければ送らなかった理由を返す
 pub type ExpandedCheck = Box<dyn FnOnce(&str) -> Result<(), String> + Send>;
 
 // ネットワークに出る前に止めるか。止めるなら、送らなかった理由。
 // 1. サンプルテストが通っていない（submit.testBeforeSubmit のとき。D-162）
-// 2. 展開したのに、確かめが通らない・できない（C++ は Phase 27・F10 の 9、Rust は Phase 29・F13。展開しなければ確かめない）
+// 2. 展開したのに、確かめが通らない・できない（C++ は Phase 27・F10 の 9、Rust は Phase 29・F13、Python は Phase 30・D-252。
+//    展開しなければ確かめない）
 pub fn refusal_before_network(
     gate: &SampleGate,
     settings: &SubmitSettings,
@@ -2047,7 +2149,7 @@ pub fn refusal_before_network(
             "サンプルテストが通っていないので、提出しません（{reason}）"
         ));
     }
-    // 確かめを求めるのは、C++ と Rust で展開したとき（Phase 28 の「Rust は確かめずに送る」〔F12 の 1〕を、Phase 29 で変えた）
+    // 確かめを求めるのは、展開したとき（Phase 28 の「Rust は確かめずに送る」〔F12 の 1〕を、Phase 29 で変えた。Phase 30 で Python も）
     if prepared.expanded.is_empty() {
         return None;
     }
@@ -2056,7 +2158,7 @@ pub fn refusal_before_network(
         Language::Rust => {
             "モジュール・ライブラリを展開したもののビルドを確かめられないので、提出しません"
         }
-        Language::Python => return None,
+        Language::Python => "モジュールを展開したものの構文を確かめられないので、提出しません",
     };
     match expanded_check {
         Some(check) => check(&prepared.source).err(),
@@ -2068,7 +2170,7 @@ pub fn refusal_before_network(
 pub struct SubmitChecks {
     pub settings: SubmitSettings,
     pub has_cases: bool,
-    // 展開したときの確かめ（C++ は文法〔Phase 27〕、Rust はビルド〔Phase 29〕）。Python は None
+    // 展開したときの確かめ（C++ は文法〔Phase 27〕、Rust はビルド〔Phase 29〕、Python は構文〔Phase 30〕）
     pub expanded_check: Option<ExpandedCheck>,
 }
 
@@ -3460,33 +3562,26 @@ mod tests {
             "#include \"seg.hpp\"\nint main() { return 0; }\n",
         )
         .unwrap();
-        let copied = copy_source(
-            &place.root,
-            "abc480/abc480_a/main.cpp",
-            &place.settings(),
-            None,
-        )
-        .unwrap();
+        let copy = |file: &str| {
+            let python = PythonSettings::default();
+            copy_source(&place.root, file, &place.settings(), None, &python)
+        };
+        let copied = copy("abc480/abc480_a/main.cpp").unwrap();
+        assert_eq!(copied.note, None);
         assert_eq!(
-            copied,
+            copied.source,
             "// ---- 展開：seg.hpp ----\nint seg();\n// ---- ここまで：seg.hpp ----\nint main() { return 0; }\n"
         );
         // C++ のパッケージの main.cpp でないもの（ヘッダーなど）は、そのまま
         std::fs::write(place.dir.join("note.hpp"), "#include \"seg.hpp\"\n").unwrap();
         assert_eq!(
-            copy_source(
-                &place.root,
-                "abc480/abc480_a/note.hpp",
-                &place.settings(),
-                None
-            )
-            .unwrap(),
+            copy("abc480/abc480_a/note.hpp").unwrap().source,
             "#include \"seg.hpp\"\n"
         );
         // ないファイル・作業領域の外
-        assert!(copy_source(&place.root, "abc480/none.cpp", &place.settings(), None).is_err());
+        assert!(copy("abc480/none.cpp").is_err());
         std::fs::write(place.base.join("outside.cpp"), "int x;\n").unwrap();
-        assert!(copy_source(&place.root, "../outside.cpp", &place.settings(), None).is_err());
+        assert!(copy("../outside.cpp").is_err());
     }
 
     // Phase 28：Rust のパッケージ（作業領域の abc480/abc480_a。src/main.rs の bin が 1 つ）。値は偽のもの、中身は std だけの小さなもの
@@ -3577,7 +3672,9 @@ mod tests {
                 &format!("abc480/abc480_a/{relative}"),
                 &cpp::CppSettings::default(),
                 Some(&self.libraries),
+                &PythonSettings::default(),
             )
+            .map(|copied| copied.source)
         }
 
         fn confirmation(&self, prepared: &Prepared) -> Confirmation {
@@ -4246,18 +4343,33 @@ mod tests {
         assert_eq!(prepared.source, source);
         assert_eq!(
             prepared.warnings,
-            ["手元に PyPy が見つからないので、import と版を確かめていません"]
+            [
+                "手元に PyPy が見つからないので、import と版を確かめていません。自作のモジュールも展開していません"
+            ]
         );
-        // 手元の CPython 3.13 があれば、import の注意が出る
+        assert!(prepared.expanded.is_empty());
+        // コピーもファイルのまま。展開していないことを知らせる（Phase 30 の F15 の 9・足す条件 f）
+        let copied = copy_source(
+            &root,
+            "abc480/abc480_a/main.py",
+            &cpp::CppSettings::default(),
+            None,
+            &missing,
+        )
+        .unwrap();
+        assert_eq!(copied.source, source);
+        assert_eq!(
+            copied.note.as_deref(),
+            Some("手元に PyPy が見つからないので、自作のモジュールを展開していません")
+        );
+        // 手元の CPython 3.13 があれば、隣のモジュールを展開し（Phase 30。注意は出ない）、import の注意が出る
         if python::find_interpreter(&PythonSettings::default()).is_ok() {
             let prepared = prepare_python(&root, &dir, &PythonSettings::default()).unwrap();
             assert_eq!(prepared.python, Some(Interpreter::Cpython));
+            assert_eq!(prepared.expanded_labels(), ["lib（lib.py）"]);
             assert_eq!(
-                prepared.warnings[..2],
-                [
-                    "自分のモジュールを読む import（lib）があります。ジャッジには、このファイルだけが置かれます",
-                    "ジャッジの CPython の言語の一覧にないパッケージ（requests）を import しています",
-                ]
+                prepared.warnings[0],
+                "ジャッジの CPython の言語の一覧にないパッケージ（requests）を import しています"
             );
         } else {
             eprintln!("python3.13 がないので、import の検査は飛ばします");
@@ -4269,6 +4381,224 @@ mod tests {
                 .contains("main.py が見つかりません")
         );
         let _ = std::fs::remove_dir_all(&base);
+    }
+
+    // Phase 30：Python のパッケージ（作業領域の abc480/abc480_a）と、アプリのフォルダの libraries/python の代わり。値と中身は偽のもの
+    struct PythonPlace {
+        base: PathBuf,
+        root: PathBuf,
+        dir: PathBuf,
+        library: PathBuf,
+    }
+
+    impl PythonPlace {
+        fn new(name: &str) -> PythonPlace {
+            let base = std::env::temp_dir().join(format!(
+                "atcoder-studio-submit-pylib-{name}-{}",
+                std::process::id()
+            ));
+            let _ = std::fs::remove_dir_all(&base);
+            let library = base.join("app").join(python_bundle::LIBRARY_DIR);
+            std::fs::create_dir_all(base.join("ws/abc480/abc480_a")).unwrap();
+            std::fs::create_dir_all(&library).unwrap();
+            let root = base.join("ws").canonicalize().unwrap();
+            PythonPlace {
+                dir: root.join("abc480/abc480_a"),
+                base,
+                root,
+                library,
+            }
+        }
+
+        fn settings(&self, kind: Interpreter, interpreter: &Path) -> PythonSettings {
+            let path = interpreter.to_string_lossy().into_owned();
+            PythonSettings {
+                interpreter: kind,
+                cpython: path.clone(),
+                pypy: path,
+                library: Some(self.library.clone()),
+            }
+        }
+
+        fn main(&self, text: &str) {
+            std::fs::write(self.dir.join("main.py"), text).unwrap();
+        }
+
+        fn prepare(&self, settings: &PythonSettings) -> Result<Prepared, String> {
+            prepare_python(&self.root, &self.dir, settings)
+        }
+
+        fn copy(&self, file: &str, settings: &PythonSettings) -> Result<CopySource, String> {
+            copy_source(
+                &self.root,
+                &format!("abc480/abc480_a/{file}"),
+                &cpp::CppSettings::default(),
+                None,
+                settings,
+            )
+        }
+    }
+
+    impl Drop for PythonPlace {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.base);
+        }
+    }
+
+    // Phase 30（AC30-03〜06・09・12。F15 の 5・8）：提出とコピーで、自作のモジュールを埋め込む。処理系がなければ飛ばす
+    #[test]
+    fn expands_python_modules() {
+        let place = PythonPlace::new("expand");
+        std::fs::write(place.dir.join("acd_near.py"), "def one():\n    return 1\n").unwrap();
+        let module = place.library.join("acd_far.py");
+        for (kind, interpreter) in python::interpreters_for_test() {
+            let label = kind.label();
+            let settings = place.settings(kind, &interpreter);
+            std::fs::write(&module, "import acd_none\nimport json\n").unwrap();
+            place.main("import acd_near\nimport acd_far\nprint(acd_near.one())\n");
+            let prepared = place.prepare(&settings).unwrap();
+            assert_eq!(
+                prepared.expanded_labels(),
+                [
+                    "acd_near（acd_near.py）",
+                    "acd_far（libraries/python/acd_far.py）"
+                ],
+                "{label}"
+            );
+            assert!(prepared.library_labels().is_empty());
+            // 「自分のモジュール」の注意はなく、入れたモジュールの import の注意は出る
+            assert_eq!(
+                prepared.warnings[0],
+                format!(
+                    "ジャッジの {label} の言語の一覧にないパッケージ（acd_none（libraries/python/acd_far.py の中））を import しています"
+                )
+            );
+            assert!(prepared.warnings.iter().all(|w| !w.contains("自分の")));
+            // 確認のダイアログの行。絶対パスは出さない
+            assert_eq!(expanded_title(prepared.language), "展開したモジュール");
+            let marker = place.base.file_name().unwrap().to_str().unwrap();
+            assert!(!prepared.source.contains(marker), "{label}");
+            // C-10：入れたモジュールの更新時刻も見る
+            let modified = crate::cpp_bundle::modified_ms(&module).unwrap();
+            assert!(prepared.newest_modified_ms(Some(1)).unwrap() >= modified);
+            // コピーは、提出と同じもの
+            let copied = place.copy("main.py", &settings).unwrap();
+            assert_eq!((copied.source, copied.note), (prepared.source, None));
+            // main.py でないものは、そのまま
+            assert_eq!(
+                place.copy("acd_near.py", &settings).unwrap().source,
+                "def one():\n    return 1\n"
+            );
+
+            // 標準ライブラリ・ジャッジのパッケージと同じ名前のものは、展開せずに注意を出す
+            std::fs::write(place.library.join("heapq.py"), "x = 1\n").unwrap();
+            std::fs::write(place.library.join("sortedcontainers.py"), "x = 1\n").unwrap();
+            let source = "import heapq\nimport sortedcontainers\n";
+            place.main(source);
+            let prepared = place.prepare(&settings).unwrap();
+            assert_eq!(prepared.source, source);
+            assert!(prepared.expanded.is_empty());
+            assert!(prepared.warnings[0].contains("標準ライブラリのものが使われます"));
+            assert!(prepared.warnings[1].contains("ジャッジのものが使われます"));
+
+            // main.py そのものの構文の誤り：今までどおり注意を出し、コピーはファイルのまま（知らせを付ける）
+            place.main("import acd_far\nif True\n");
+            let prepared = place.prepare(&settings).unwrap();
+            assert_eq!(prepared.source, "import acd_far\nif True\n");
+            assert_eq!(
+                prepared.warnings[0],
+                "import を読めません（構文の誤りがあるかもしれません）"
+            );
+            let copied = place.copy("main.py", &settings).unwrap();
+            assert_eq!(copied.source, "import acd_far\nif True\n");
+            assert_eq!(
+                copied.note.as_deref(),
+                Some("main.py に構文の誤りがあるので、自作のモジュールを展開していません")
+            );
+
+            // モジュールの構文の誤り：送らない・コピーもしない。場所を出す
+            place.main("import acd_far\n");
+            std::fs::write(&module, "x = 1\nif True\n").unwrap();
+            let refused = place.prepare(&settings).unwrap_err();
+            assert!(
+                refused.contains("libraries/python/acd_far.py:2"),
+                "{refused}"
+            );
+            assert_eq!(place.copy("main.py", &settings).unwrap_err(), refused);
+
+            // 埋め込んだあとが 512 KiB を超える（それぞれは超えない）：送らない・コピーもしない
+            std::fs::write(&module, format!("x = '{}'\n", "a".repeat(300 * 1024))).unwrap();
+            place.main(&format!(
+                "import acd_far\nx = '{}'\n",
+                "b".repeat(300 * 1024)
+            ));
+            let refused = place.prepare(&settings).unwrap_err();
+            assert!(refused.contains("512 KiB"), "{refused}");
+            assert_eq!(place.copy("main.py", &settings).unwrap_err(), refused);
+        }
+    }
+
+    // Phase 30（足す条件 b）：処理系はあるのに道具が動かないときは、main.py の構文の誤りと分けて、提出もコピーもしない。
+    // 処理系の代わりに、Python でない実行ファイルを使うので、Python のない機械（CI）でも動く
+    #[test]
+    fn refuses_when_the_python_tool_fails() {
+        let place = PythonPlace::new("tool");
+        place.main("print(1)\n");
+        #[cfg(windows)]
+        let broken = crate::process::test_child_path();
+        #[cfg(not(windows))]
+        let broken = PathBuf::from("/usr/bin/false");
+        let settings = place.settings(Interpreter::Cpython, &broken);
+        for refused in [
+            place.prepare(&settings).map(|_| ()).unwrap_err(),
+            place.copy("main.py", &settings).map(|_| ()).unwrap_err(),
+        ] {
+            assert!(
+                refused.starts_with("自作のモジュールを展開できませんでした："),
+                "{refused}"
+            );
+        }
+    }
+
+    // Phase 30（D-252）：展開した Python は、構文の確かめが通らなければ、ネットワークの前に止める。展開していなければ確かめない
+    #[test]
+    fn checks_expanded_python_before_network() {
+        let on = SubmitSettings {
+            test_before_submit: true,
+            confirm_dialog: true,
+        };
+        let passed = SampleGate::Passed { total: 2 };
+        let plain = Prepared {
+            language: Language::Python,
+            ..prepared()
+        };
+        let expanded = Prepared {
+            expanded: vec![Expanded {
+                label: "util（util.py）".into(),
+                modified_ms: None,
+                library: None,
+            }],
+            ..plain.clone()
+        };
+        let check = |result: Result<(), String>| -> Option<ExpandedCheck> {
+            Some(Box::new(move |_: &str| result))
+        };
+        assert_eq!(
+            refusal_before_network(&passed, &on, &expanded, None),
+            Some("モジュールを展開したものの構文を確かめられないので、提出しません".into())
+        );
+        assert_eq!(
+            refusal_before_network(&passed, &on, &expanded, check(Err("誤り".into()))),
+            Some("誤り".into())
+        );
+        assert_eq!(
+            refusal_before_network(&passed, &on, &expanded, check(Ok(()))),
+            None
+        );
+        assert_eq!(
+            refusal_before_network(&passed, &on, &plain, check(Err("誤り".into()))),
+            None
+        );
     }
 
     #[test]

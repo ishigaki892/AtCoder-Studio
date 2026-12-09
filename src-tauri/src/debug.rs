@@ -86,6 +86,10 @@ pub const PYTHON_DEBUG_NOTE: &str = "debugpy の中で動かすので、ふつ�
 const CONNECT_WAIT: Duration = Duration::from_secs(15);
 // debugpy を動かす小さな命令。1 つ目の引数（debugpy を入れた場所）を sys.path の先頭に足し、残りの引数で debugpy を動かす
 const DEBUGPY_BOOT: &str = "import sys, runpy; sys.path.insert(0, sys.argv.pop(1)); runpy.run_module('debugpy', run_name='__main__', alter_sys=True)";
+// libraries/python があるとき（Phase 30。F15 の 3）。2 つ目の引数がその場所。debugpy を読んだあとで、debugpy の場所・main.py の隣（''）の
+// 次に足す（隣 → libraries/python → 標準ライブラリの順。実行と同じ）。PYTHONPATH で渡すと、libraries/python に json.py などが
+// あるだけで debugpy が起動できない。debugpy が先に読んだ標準ライブラリは、同じ名前があっても標準のものになる
+const DEBUGPY_BOOT_WITH_LIBRARY: &str = "import sys, runpy; sys.path.insert(0, sys.argv.pop(1)); lib = sys.argv.pop(1); import debugpy.server.cli; sys.path.insert(2, lib); runpy.run_module('debugpy', run_name='__main__', alter_sys=True)";
 pub const CPP_DEBUG_BUILD_NOTE: &str = "デバッグ用のビルド（-g -O0 -D_GLIBCXX_ASSERTIONS：最適化なし、vector の範囲外の読み書きなどで abort）で動かします。ジャッジ（-O2）とは速さや、範囲外の読み書きのときの動きが違います。\n";
 
 // ---- 画面とのやり取りの形 ----
@@ -308,8 +312,19 @@ fn free_port() -> Result<u16, String> {
 }
 
 // デバッグ対象を debugpy の中で動かす命令（パッケージのディレクトリで、script は相対パス）。
-// -E・-B・-X int_max_str_digits=0 は実行と同じ。-X frozen_modules=off は debugpy がブレークポイントを見落とさないように
-fn debugpy_command(interpreter: &Path, debugpy: &Path, port: u16, script: &str) -> Command {
+// -E・-B・-X int_max_str_digits=0 は実行と同じ。-X frozen_modules=off は debugpy がブレークポイントを見落とさないように。
+// library（libraries/python）は、環境変数でなく引数で渡す（-E のまま。DEBUGPY_BOOT_WITH_LIBRARY）。なければ命令は変わらない
+fn debugpy_command(
+    interpreter: &Path,
+    debugpy: &Path,
+    library: Option<&Path>,
+    port: u16,
+    script: &str,
+) -> Command {
+    let boot = match library {
+        Some(_) => DEBUGPY_BOOT_WITH_LIBRARY,
+        None => DEBUGPY_BOOT,
+    };
     let mut command = Command::new(interpreter);
     // Windows は -X utf8 も付ける（段階 6 W2。実行の python::program・check_command と同じ。付けないと、CPython は
     // パイプへ cp932 で出し、デバッグの出力の日本語が化ける）。
@@ -329,9 +344,10 @@ fn debugpy_command(interpreter: &Path, debugpy: &Path, port: u16, script: &str) 
             "-X",
             "frozen_modules=off",
             "-c",
-            DEBUGPY_BOOT,
+            boot,
         ])
         .arg(debugpy)
+        .args(library)
         .args([
             "--listen".to_string(),
             format!("127.0.0.1:{port}"),
@@ -1513,9 +1529,10 @@ impl Client {
     }
 
     // デバッグ対象を debugpy の中で起動し（新しいプロセスグループ。標準入力は input）、TCP でつなぐ（D-226）。
-    // つなげるまで、debugpy が終わる・止める印・時間切れを見る
+    // つなげるまで、debugpy が終わる・止める印・時間切れを見る。
+    // executable は実行の命令（処理系と、渡せるときの libraries/python の場所を使う。Phase 30）
     fn spawn_debugpy(
-        interpreter: &Path,
+        executable: &crate::run::Program,
         debugpy: &Path,
         dir: &Path,
         root: &Path,
@@ -1530,7 +1547,13 @@ impl Client {
                 input.display()
             )
         })?;
-        let mut command = debugpy_command(interpreter, debugpy, port, python::SOURCE);
+        let mut command = debugpy_command(
+            &executable.path,
+            debugpy,
+            executable.python_path.as_deref(),
+            port,
+            python::SOURCE,
+        );
         command
             .current_dir(dir)
             .process_group(0)
@@ -2137,15 +2160,9 @@ pub fn debug_target(
     let spawned = match &adapter {
         Adapter::Lldb(path) => Client::spawn(path, dir, root, environment.home.as_deref(), channel),
         // debugpy では、実行の命令の処理系（executable.path）でデバッグ対象を起動する
-        Adapter::Debugpy(debugpy) => Client::spawn_debugpy(
-            &executable.path,
-            debugpy,
-            dir,
-            root,
-            &input,
-            cancel,
-            channel,
-        ),
+        Adapter::Debugpy(debugpy) => {
+            Client::spawn_debugpy(&executable, debugpy, dir, root, &input, cancel, channel)
+        }
         #[cfg(windows)]
         Adapter::Gdb(launch) => Client::spawn_gdb(launch, dir, root, channel),
         #[cfg(windows)]
@@ -2615,7 +2632,13 @@ mod tests {
     #[cfg(windows)]
     #[test]
     fn passes_utf8_mode_to_debugpy_on_windows() {
-        let command = debugpy_command(Path::new("python.exe"), Path::new("tools"), 5678, "main.py");
+        let command = debugpy_command(
+            Path::new("python.exe"),
+            Path::new("tools"),
+            None,
+            5678,
+            "main.py",
+        );
         let args: Vec<String> = command
             .get_args()
             .map(|arg| arg.to_string_lossy().into_owned())
@@ -2632,7 +2655,13 @@ mod tests {
     #[cfg(windows)]
     #[test]
     fn passes_unbuffered_to_debugpy_on_windows() {
-        let command = debugpy_command(Path::new("python.exe"), Path::new("tools"), 5678, "main.py");
+        let command = debugpy_command(
+            Path::new("python.exe"),
+            Path::new("tools"),
+            None,
+            5678,
+            "main.py",
+        );
         let args: Vec<String> = command
             .get_args()
             .map(|arg| arg.to_string_lossy().into_owned())
@@ -3569,7 +3598,13 @@ main()
         // CPython 用は別の場所
         assert!(find_debugpy(Some(&ws.0), Interpreter::Cpython, Path::new("/x")).is_err());
         // 起動の命令：-X frozen_modules=off、debugpy の場所、127.0.0.1 のポート、つなぎを待つ
-        let command = debugpy_command(Path::new("/py"), &dir, 5678, "main.py");
+        let command = debugpy_command(Path::new("/py"), &dir, None, 5678, "main.py");
+        // PYTHON… の環境は変えない（-E があるので読まれない。Phase 30 でも同じ）
+        assert!(
+            command
+                .get_envs()
+                .all(|(key, _)| !key.to_string_lossy().starts_with("PYTHON"))
+        );
         let args: Vec<String> = command
             .get_args()
             .map(|arg| arg.to_string_lossy().into_owned())
@@ -3592,6 +3627,11 @@ main()
             ]
         );
         assert_eq!(args[6], "-c");
+        // libraries/python がなければ、Phase 30 の前と同じ命令（文をそのまま書いて比べる）
+        assert_eq!(
+            args[7],
+            "import sys, runpy; sys.path.insert(0, sys.argv.pop(1)); runpy.run_module('debugpy', run_name='__main__', alter_sys=True)"
+        );
         assert_eq!(
             args[8..],
             [
@@ -3611,6 +3651,109 @@ main()
         assert!(!is_system_exit(
             &json!({ "reason": "breakpoint", "text": "SystemExit" })
         ));
+    }
+
+    // Phase 30（F15 の 3）：libraries/python は引数で渡す。-E は外さず、環境も変えない。ほかの引数は、ないときと同じ
+    #[test]
+    fn passes_the_library_to_debugpy() {
+        let args = |library: Option<&Path>| -> Vec<String> {
+            let command = debugpy_command(
+                Path::new("/py"),
+                Path::new("/tools"),
+                library,
+                5678,
+                "main.py",
+            );
+            assert!(
+                command
+                    .get_envs()
+                    .all(|(key, _)| !key.to_string_lossy().starts_with("PYTHON"))
+            );
+            command
+                .get_args()
+                .map(|arg| arg.to_string_lossy().into_owned())
+                .collect()
+        };
+        let without = args(None);
+        let mut with = args(Some(Path::new("/app/libraries/python")));
+        assert!(with.contains(&"-E".to_string()), "{with:?}");
+        let boot = with.iter().position(|arg| arg == "-c").unwrap() + 1;
+        assert_ne!(with[boot], without[boot]);
+        // 文の次は、debugpy の場所、libraries/python の場所
+        assert_eq!(with[boot + 1], "/tools");
+        assert_eq!(with.remove(boot + 2), "/app/libraries/python");
+        with[boot] = without[boot].clone();
+        assert_eq!(with, without);
+    }
+
+    // Phase 30（足す条件 a）：本物の debugpy でも、隣 → libraries/python → 標準ライブラリの順に読む。
+    // json は debugpy が自分で使うので、libraries/python に同じ名前があっても debugpy は動く（デバッグ対象が読むのは標準のもの）。
+    // 処理系と debugpy がなければ飛ぶ（CI では飛ぶ）。失敗の文にパスを出さない
+    #[test]
+    fn debugs_python_with_the_library_in_order() {
+        let Some(tools) = installed_python_tools() else {
+            eprintln!("アプリのフォルダに debugpy がないので飛ばします");
+            return;
+        };
+        for interpreter in [Interpreter::Cpython, Interpreter::Pypy] {
+            let label = interpreter.label();
+            let mut langs = LangSettings::default();
+            langs.python.interpreter = interpreter;
+            let Ok(found) = python::find_interpreter(&langs.python) else {
+                eprintln!("{label} がないので飛ばします");
+                continue;
+            };
+            if find_debugpy(Some(&tools), interpreter, &found).is_err() {
+                eprintln!("{label} の debugpy がないので飛ばします");
+                continue;
+            }
+            eprintln!("{label} の debugpy で試します");
+            let ws = workspace(&format!("debugpy-library-{label}"));
+            let pkg = ws.0.join("pkg");
+            let library = ws.0.join("app/libraries/python");
+            write(&pkg.join("acd_both.py"), "x = 'beside'\n");
+            write(&library.join("acd_both.py"), "x = 'library'\n");
+            write(&library.join("acd_one.py"), "x = 'one'\n");
+            write(&library.join("colorsys.py"), "x = 'own'\n");
+            write(&library.join("json.py"), "x = 'own'\n");
+            write(
+                &pkg.join("main.py"),
+                "import acd_both, acd_one, colorsys, json\nprint(acd_both.x, acd_one.x, colorsys.x, hasattr(json, 'x'))\n",
+            );
+            write(&pkg.join("test/input.txt"), "");
+            langs.python.library = Some(library.clone());
+            let target = Target {
+                package: "pkg".to_string(),
+                bin: python::BIN.to_string(),
+                language: Language::Python,
+            };
+            let session = Session::start_with(
+                &pkg,
+                &ws.0,
+                None,
+                vec![SourceBreakpoints {
+                    path: "pkg/main.py".to_string(),
+                    lines: vec![2],
+                }],
+                target,
+                langs,
+                Environment::real(Some(tools.clone())),
+            );
+            let (since, stopped) = session.wait_stopped(0);
+            assert_eq!(stopped["reason"], "breakpoint", "{label}");
+            let client = session.client();
+            client.step(StepAction::Continue).unwrap();
+            let (_, exited) = session.wait(since, |event| event["kind"] == "exited");
+            assert_eq!(exited["code"], 0, "{label}");
+            assert_eq!(
+                session.output().trim_end(),
+                "beside one own False",
+                "{label}"
+            );
+            drop(client);
+            session.finish();
+            assert!(!library.join("__pycache__").exists());
+        }
     }
 
     // 止まる → スタック → 変数 → 式 → ステップ → 続行して終わる。例外で止まる。exit() では止まらない。止める
@@ -4047,7 +4190,9 @@ main()
             path_prefix: vec![PathBuf::from(r"C:\m\bin"), PathBuf::from(r"C:\m\opt\bin")],
             python_home: Some(PathBuf::from(r"C:\m\opt")),
         };
-        let command = gdb_command(&orig);
+        let mut command = gdb_command(&orig);
+        // 起動の前に呼ぶ clear_ide_env は、gdb の PYTHONHOME・PYTHONUTF8 を外さない（Phase 30 で PYTHON… を外すのは Python の実行だけ）
+        toolchain::clear_ide_env(&mut command);
         assert_same(
             command.get_program(),
             std::ffi::OsStr::new(r"C:\m\bin\gdborig.exe"),
@@ -6064,6 +6209,7 @@ fn main() {
                     .to_string_lossy()
                     .into_owned(),
                 pypy: String::new(),
+                library: None,
             },
             ..LangSettings::default()
         };

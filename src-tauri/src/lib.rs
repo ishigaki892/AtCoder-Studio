@@ -18,6 +18,7 @@ mod open;
 mod problem;
 mod process;
 mod python;
+mod python_bundle;
 mod random;
 mod run;
 mod rust_bundle;
@@ -185,6 +186,7 @@ pub fn run() {
             commands::open_templates_folder,
             commands::open_library_folder,
             commands::open_rust_library_folder,
+            commands::open_python_library_folder,
             commands::rust_library_dependency,
             commands::make_input,
             commands::fill_cpp_input,

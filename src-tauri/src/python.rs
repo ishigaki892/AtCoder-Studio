@@ -4,7 +4,9 @@
 // - 処理系は settings.json の python.interpreter（cpython〔既定〕・pypy）で選ぶ。設定の絶対パス、Homebrew、PATH の順に探す。
 //   ジャッジと同じ版（CPython 3.13・PyPy 3.11）でなければ、入れ方を案内して動かさない（ほかの版は使わない）
 // - ビルドはない。動かす前に構文を確かめ（compile だけ。__pycache__ は作らない）、誤りなら CE にする
-// - 実行はジャッジと同じ `-X int_max_str_digits=0`。手元の PYTHON… の環境変数は読ませず（-E）、__pycache__ を作らない（-B）
+// - 実行はジャッジと同じ `-X int_max_str_digits=0`。手元の PYTHON… の環境変数は読ませず（-E）、__pycache__ を作らない（-B）。
+//   自作のモジュール（アプリのフォルダの libraries/python。Phase 30）があるときだけ、-E の代わりに PYTHON… の変数を全部外し、
+//   PYTHONPATH でその場所を渡す（program・set_library）。構文の確かめ（check_command）は -E のまま
 
 use std::ffi::{OsStr, OsString};
 use std::path::{Path, PathBuf};
@@ -13,6 +15,7 @@ use std::process::Command;
 use serde::{Deserialize, Serialize};
 
 use crate::language::Language;
+use crate::python_bundle::{Bundle, Reason};
 use crate::run::{Diagnostic, Program};
 use crate::toolchain::Target;
 
@@ -97,7 +100,7 @@ impl Interpreter {
     // ジャッジにあるパッケージの import の名前（言語の一覧のパッケージ名から。scikit-learn は sklearn、
     // protobuf は google、python-dateutil は dateutil、z3-solver は z3、ac-library-python は atcoder、
     // acl-cpp-python は acl_cpp。D-224）
-    fn judge_packages(self) -> &'static [&'static str] {
+    pub(crate) fn judge_packages(self) -> &'static [&'static str] {
         match self {
             Interpreter::Cpython => CPYTHON_PACKAGES,
             Interpreter::Pypy => PYPY_PACKAGES,
@@ -144,6 +147,9 @@ pub struct PythonSettings {
     pub interpreter: Interpreter,
     pub cpython: String,
     pub pypy: String,
+    // 自作のモジュールの置き場所（アプリのフォルダの libraries/python。なければ None。Phase 30）。settings.json には書かない
+    #[serde(skip)]
+    pub library: Option<PathBuf>,
 }
 
 impl PythonSettings {
@@ -463,51 +469,6 @@ const PYPY_PACKAGES: &[&str] = &[
     "z3",
 ];
 
-// ソースが import するモジュールの一番上の名前を、処理系の ast で読む（文字列・コメントの中は数えない）。
-// 1 行に「名前<TAB>標準ライブラリなら 1」。相対の import（from . import x）は名前を「.」にする
-const IMPORTS: &str = "import ast, sys\ntree = ast.parse(open(sys.argv[1], 'rb').read())\nnames = set()\nfor node in ast.walk(tree):\n    if isinstance(node, ast.Import):\n        names.update(a.name.split('.')[0] for a in node.names)\n    elif isinstance(node, ast.ImportFrom):\n        names.add('.' if node.level else node.module.split('.')[0])\nstd = set(sys.stdlib_module_names) | set(sys.builtin_module_names)\nfor n in sorted(names):\n    print(n, int(n in std), sep='\\t')\n";
-
-// import する名前と、標準ライブラリか
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Import {
-    pub name: String,
-    pub standard: bool,
-}
-
-// main.py の import を読む（提出の前の検査。D-224）。パッケージのフォルダで動かし、-I で、そのフォルダの
-// モジュール（ast.py など）を読ませない
-pub fn imports(interpreter: &Path, source: &Path) -> Result<Vec<Import>, String> {
-    let mut command = crate::process::command(interpreter);
-    if let Some(dir) = source.parent() {
-        command.current_dir(dir);
-    }
-    #[cfg(windows)]
-    command.args(UTF8_MODE);
-    command
-        .arg("-I")
-        .arg("-B")
-        .arg("-c")
-        .arg(IMPORTS)
-        .arg(source);
-    crate::toolchain::clear_ide_env(&mut command);
-    let output = command
-        .output()
-        .map_err(|error| format!("{} を起動できません：{error}", interpreter.display()))?;
-    if !output.status.success() {
-        return Err("import を読めません（構文の誤りがあるかもしれません）".to_string());
-    }
-    Ok(String::from_utf8_lossy(&output.stdout)
-        .lines()
-        .filter_map(|line| {
-            let (name, standard) = line.split_once('\t')?;
-            Some(Import {
-                name: name.to_string(),
-                standard: standard.trim() == "1",
-            })
-        })
-        .collect())
-}
-
 // 処理系の標準ライブラリ・site-packages の場所（定義ジャンプの行き先を読み取り専用で開く。D-225）。
 // -I で、今のフォルダ・利用者の site-packages・PYTHON… の環境変数を入れない。読めなければ空
 pub fn library_dirs(interpreter: &Path) -> Vec<PathBuf> {
@@ -540,45 +501,67 @@ fn library_dirs_command(interpreter: &Path) -> Command {
     command
 }
 
-// 提出の前の検査の注意（D-224。止めずに確認のダイアログに出す）。dir はパッケージのディレクトリ
-pub fn submit_warnings(interpreter: Interpreter, imports: &[Import], dir: &Path) -> Vec<String> {
+// 提出の前の検査の注意（D-224。止めずに確認のダイアログに出す）。bundle は、自作のモジュールを探した結果（Phase 30）
+pub fn submit_warnings(interpreter: Interpreter, bundle: &Bundle) -> Vec<String> {
     let mut warnings = Vec::new();
-    let is_local = |name: &str| {
-        name == "." || dir.join(format!("{name}.py")).is_file() || dir.join(name).is_dir()
-    };
-    let local: Vec<&str> = imports
+    // 展開できなかったもの（展開したものは、ジャッジに 1 ファイルで届くので、注意を出さない）。どこから読んでいるかと理由を添える
+    let unexpanded: Vec<String> = bundle
+        .skipped
         .iter()
-        .filter(|import| !import.standard && is_local(&import.name))
-        .map(|import| import.name.as_str())
+        .filter_map(|item| {
+            let reason = match item.reason {
+                Reason::Relative => return Some("from . import".to_string()),
+                Reason::Binary => "ソースではない",
+                Reason::Outside => "本当の場所がフォルダの外",
+                Reason::Missing => "見つからない",
+                Reason::Standard | Reason::Judge => return None,
+            };
+            Some(match &item.from {
+                Some(from) => format!("{}（{from} の中・{reason}）", item.name),
+                None => format!("{}（{reason}）", item.name),
+            })
+        })
         .collect();
-    if !local.is_empty() {
+    if !unexpanded.is_empty() {
         warnings.push(format!(
-            "自分のモジュールを読む import（{}）があります。ジャッジには、このファイルだけが置かれます",
-            local
-                .iter()
-                .map(|name| if *name == "." {
-                    "from . import".to_string()
-                } else {
-                    (*name).to_string()
-                })
-                .collect::<Vec<_>>()
-                .join("、")
+            "展開できない自分のモジュールを読む import（{}）があります。ジャッジには、このファイルだけが置かれます",
+            unexpanded.join("、")
         ));
     }
-    let missing: Vec<&str> = imports
-        .iter()
-        .filter(|import| {
-            !import.standard
-                && !is_local(&import.name)
-                && !interpreter.judge_packages().contains(&import.name.as_str())
-        })
-        .map(|import| import.name.as_str())
-        .collect();
-    if !missing.is_empty() {
+    // 同じ名前の自分のモジュール（手元とジャッジで、読まれるものが変わることがある）
+    let same_name = |wanted: Reason| {
+        let files: Vec<&str> = bundle
+            .skipped
+            .iter()
+            .filter(|item| item.reason == wanted)
+            .map(|item| item.file.as_deref().unwrap_or(&item.name))
+            .collect();
+        (!files.is_empty()).then(|| files.join("、"))
+    };
+    if let Some(files) = same_name(Reason::Standard) {
+        warnings.push(format!(
+            "標準ライブラリと同じ名前の自分のモジュール（{files}）は展開しませんでした。ジャッジでは標準ライブラリのものが使われます"
+        ));
+    }
+    if let Some(files) = same_name(Reason::Judge) {
+        warnings.push(format!(
+            "ジャッジの {} のパッケージと同じ名前の自分のモジュール（{files}）は展開しませんでした。ジャッジのものが使われます",
+            interpreter.label()
+        ));
+    }
+    if !bundle.missing.is_empty() {
+        let names: Vec<String> = bundle
+            .missing
+            .iter()
+            .map(|item| match &item.from {
+                Some(from) => format!("{}（{from} の中）", item.name),
+                None => item.name.clone(),
+            })
+            .collect();
         warnings.push(format!(
             "ジャッジの {} の言語の一覧にないパッケージ（{}）を import しています",
             interpreter.label(),
-            missing.join("、")
+            names.join("、")
         ));
     }
     warnings
@@ -600,9 +583,11 @@ pub fn version_warning(interpreter: Interpreter, version: &Version) -> Option<St
 }
 
 // 動かす命令（パッケージのディレクトリで、script は相対パス）。-E で PYTHON… の環境変数を読ませず、
-// -B で __pycache__ を作らない。-X int_max_str_digits=0 はジャッジと同じ
-pub fn program(interpreter: &Path, script: &str) -> Program {
-    Program {
+// -B で __pycache__ を作らない。-X int_max_str_digits=0 はジャッジと同じ。
+// library（usable_library で渡せると分かった libraries/python）があるときだけ、-E を外して PYTHONPATH で渡す（Phase 30。F15 の 2）。
+// 探す順は、script のフォルダ → library → 標準ライブラリ。-E の代わりに、ほかの PYTHON… の変数は set_library が外す
+pub fn program(interpreter: &Path, script: &str, library: Option<&Path>) -> Program {
+    let mut program = Program {
         path: interpreter.to_path_buf(),
         #[cfg(not(windows))]
         args: ["-E", "-B", "-X", "int_max_str_digits=0", script]
@@ -626,7 +611,75 @@ pub fn program(interpreter: &Path, script: &str) -> Program {
         // Python の処理系は DLL の場所を足さない（段階 2 S8 の dll_dir は C++ だけ）
         #[cfg(windows)]
         dll_dir: None,
+        python_path: None,
+    };
+    if let Some(library) = library {
+        program.args.retain(|arg| arg != "-E");
+        program.python_path = Some(library.to_path_buf());
     }
+    program
+}
+
+// PYTHONPATH の中の区切り（この文字が入った場所は、1 つの場所として渡せない）
+const PATH_SEPARATOR: u8 = if cfg!(windows) { b';' } else { b':' };
+
+// libraries/python を PYTHONPATH に渡せるか。渡せるなら渡す形（Windows は `\\?\` を外す）、渡せなければ理由（Phase 30。F15 の 4）。
+// Windows の PyPy は、PYTHONPATH に ASCII でない文字があると起動できない（試して分かったこと）
+pub fn usable_library(kind: Interpreter, library: &Path) -> Result<PathBuf, String> {
+    #[cfg(windows)]
+    let library = &crate::trust::without_verbatim(library);
+    let bytes = library.as_os_str().as_encoded_bytes();
+    if bytes.contains(&PATH_SEPARATOR) {
+        return Err(format!(
+            "場所の名前に「{}」があります",
+            PATH_SEPARATOR as char
+        ));
+    }
+    if cfg!(windows) && kind == Interpreter::Pypy && !bytes.is_ascii() {
+        return Err("Windows の PyPy は、英数字と記号だけの場所しか読めません".to_string());
+    }
+    Ok(library.to_path_buf())
+}
+
+// 実行ログの最初に出す、自作のモジュールの場所の行（Phase 30）。library は usable_library の結果（libraries/python がなければ None）
+pub fn library_note(library: Option<&Result<PathBuf, String>>) -> String {
+    let dir = crate::python_bundle::LIBRARY_DIR;
+    match library {
+        Some(Ok(library)) => format!(
+            "自作のモジュール：{}（提出と「コードをコピー」のときに展開します）",
+            library.display()
+        ),
+        Some(Err(reason)) => format!(
+            "自作のモジュール：アプリのフォルダの {dir}/ は、手元の実行では使えません（{reason}）"
+        ),
+        None => format!(
+            "自作のモジュール：なし（使うときは、アプリのフォルダの {dir}/ に .py を置いてください）"
+        ),
+    }
+}
+
+// PYTHON で始まる環境変数か。Windows の名前は大文字と小文字を区別しない（小文字の pythonpath も Python が読む）
+fn is_python_variable(name: &OsStr) -> bool {
+    name.as_encoded_bytes().get(..6).is_some_and(|head| {
+        if cfg!(windows) {
+            head.eq_ignore_ascii_case(b"PYTHON")
+        } else {
+            head == b"PYTHON"
+        }
+    })
+}
+
+// 親から受け継ぐ PYTHON… の変数（inherited は親の変数の名前）を全部外してから、PYTHONPATH に library を付ける（Phase 30。F15 の 2）。
+// この順でないと、付けた PYTHONPATH も外れる。toolchain::clear_ide_env には足さない（gdb の PYTHONHOME・PYTHONUTF8 を外さないため）
+pub(crate) fn set_library(
+    command: &mut Command,
+    library: &Path,
+    inherited: impl Iterator<Item = OsString>,
+) {
+    for name in inherited.filter(|name| is_python_variable(name)) {
+        command.env_remove(name);
+    }
+    command.env("PYTHONPATH", library);
 }
 
 // Windows（段階 2 S7。4.4）：Python に付ける -X utf8。付けないと、CPython は標準入出力（パイプ）を cp932 で読み書きし、
@@ -693,6 +746,44 @@ pub fn example_names(dir: &Path) -> Vec<String> {
         .unwrap_or_default();
     names.sort();
     names
+}
+
+// テスト用（Phase 30。F15 の 12）：手元にある処理系の全部。CPython と PyPy のそれぞれを、アプリと同じ探し方で見つける。
+// Windows の PyPy は、PATH になければ %LOCALAPPDATA%\Programs の下の pypy3.11… のフォルダも見る（アプリの探し方は変えない）。
+// ないもの・版が違うものは、飛ばしたと分かるように標準エラーに出す
+#[cfg(test)]
+pub(crate) fn interpreters_for_test() -> Vec<(Interpreter, PathBuf)> {
+    #[cfg(windows)]
+    let in_programs = || -> Option<PathBuf> {
+        let programs = PathBuf::from(std::env::var_os("LOCALAPPDATA")?).join("Programs");
+        std::fs::read_dir(programs)
+            .ok()?
+            .flatten()
+            .filter(|entry| entry.file_name().to_string_lossy().starts_with("pypy3.11"))
+            .map(|entry| entry.path().join("pypy3.11.exe"))
+            .find(|path| path.is_file())
+    };
+    #[cfg(not(windows))]
+    let in_programs = || -> Option<PathBuf> { None };
+    [Interpreter::Cpython, Interpreter::Pypy]
+        .into_iter()
+        .filter_map(|kind| {
+            let settings = PythonSettings {
+                interpreter: kind,
+                ..PythonSettings::default()
+            };
+            let found = find_interpreter(&settings)
+                .ok()
+                .or_else(|| (kind == Interpreter::Pypy).then(in_programs).flatten())
+                .filter(|path| version(path).is_ok_and(|v| check_version(kind, &v).is_ok()));
+            if found.is_some() {
+                eprintln!("{} で試します", kind.label());
+            } else {
+                eprintln!("手元に {} がないので、その分を飛ばします", kind.label());
+            }
+            found.map(|path| (kind, path))
+        })
+        .collect()
 }
 
 // テスト用（段階 2 S7）：PEP 514 のレジストリの CPython 3.13 の ExecutablePath を、reg.exe で読む（読むだけ。HKCU → HKLM、
@@ -847,6 +938,7 @@ mod tests {
                 interpreter,
                 cpython: r"C:\nonexistent\cpython".to_string(),
                 pypy: r"C:\nonexistent\pypy".to_string(),
+                library: None,
             };
             let error = find_interpreter(&settings).unwrap_err();
             assert!(
@@ -877,7 +969,7 @@ mod tests {
         // 段階 2 S7：Windows では -X utf8 を付ける（付けないと、CPython はパイプへ cp932 で出す。4.4）
         let interpreter = Path::new(r"C:\Python313\python.exe");
         assert_eq!(
-            program(interpreter, "main.py").args,
+            program(interpreter, "main.py", None).args,
             [
                 "-E",
                 "-B",
@@ -980,7 +1072,7 @@ mod tests {
         };
         let dir = temp_dir("utf8-print");
         std::fs::write(dir.join("main.py"), "print('あ')\n").unwrap();
-        let program = program(&interpreter, "main.py");
+        let program = program(&interpreter, "main.py", None);
         let output = Command::new(&program.path)
             .args(&program.args)
             .current_dir(&dir)
@@ -1022,16 +1114,9 @@ mod tests {
             return;
         };
         let dir = temp_dir("utf8-imports");
-        std::fs::write(dir.join("main.py"), "import データ\n").unwrap();
-        let names = imports(&interpreter, &dir.join("main.py"));
+        let found = imports(Interpreter::Cpython, &interpreter, &dir, "import データ\n");
         let _ = std::fs::remove_dir_all(&dir);
-        assert_eq!(
-            names,
-            Ok(vec![Import {
-                name: "データ".to_string(),
-                standard: false
-            }])
-        );
+        assert_eq!(found.unwrap().missing, [missing("データ", None)]);
     }
 
     #[test]
@@ -1068,7 +1153,7 @@ mod tests {
 
     #[test]
     fn builds_the_run_command() {
-        let program = program(Path::new("/opt/homebrew/bin/python3.13"), "main.py");
+        let program = program(Path::new("/opt/homebrew/bin/python3.13"), "main.py", None);
         assert_eq!(program.path, PathBuf::from("/opt/homebrew/bin/python3.13"));
         // Windows の引数は passes_utf8_mode_on_windows
         #[cfg(not(windows))]
@@ -1078,6 +1163,137 @@ mod tests {
                 .map(OsString::from)
                 .to_vec()
         );
+        // libraries/python がなければ、環境も変えない（Phase 30。F15 の 2）
+        assert_eq!(program.python_path, None);
+        assert_eq!(program.command().get_envs().count(), 0);
+    }
+
+    // Phase 30（F15 の 2）：libraries/python があるときだけ、-E を外して PYTHONPATH を渡す。ほかの引数は変えない
+    #[test]
+    fn passes_the_library_to_the_run_command() {
+        let interpreter = Path::new("/py/python");
+        let library = Path::new("/app/libraries/python");
+        let without = program(interpreter, "main.py", None);
+        let with = program(interpreter, "main.py", Some(library));
+        assert_eq!(without.args[0], "-E");
+        assert_eq!(with.args, without.args[1..]);
+        assert_eq!(with.python_path.as_deref(), Some(library));
+        let command = with.command();
+        let value = |name: &str| {
+            command
+                .get_envs()
+                .find(|(key, _)| *key == name)
+                .and_then(|(_, value)| value)
+        };
+        assert_eq!(value("PYTHONPATH"), Some(library.as_os_str()));
+        // 構文の確かめは -E のまま（libraries/python を読まない）
+        let check = check_command(interpreter, Path::new("."), "main.py");
+        assert!(check.get_args().any(|arg| arg == "-E"));
+    }
+
+    // Phase 30：PYTHON… を全部外してから PYTHONPATH を付ける。親に同じ名前があっても、あとで clear_ide_env を呼んでも残る。
+    // 親の環境は変えず、名前の一覧を渡して見る
+    #[test]
+    fn removes_python_variables_before_setting_the_library() {
+        let library = Path::new("/app/libraries/python");
+        let inherited = [
+            "PATH",
+            "PYTHONPATH",
+            "PYTHONHOME",
+            "PYTHONIOENCODING",
+            "PYTHO",
+            "MY_PYTHON",
+            "pythonsafepath",
+        ];
+        let mut command = Command::new("python");
+        set_library(&mut command, library, inherited.iter().map(OsString::from));
+        crate::toolchain::clear_ide_env(&mut command);
+        let envs: std::collections::BTreeMap<String, Option<PathBuf>> = command
+            .get_envs()
+            .map(|(key, value)| (key.to_string_lossy().into_owned(), value.map(PathBuf::from)))
+            .filter(|(key, _)| inherited.contains(&key.as_str()))
+            .collect();
+        let mut expected = std::collections::BTreeMap::from([
+            ("PYTHONHOME".to_string(), None),
+            ("PYTHONIOENCODING".to_string(), None),
+            ("PYTHONPATH".to_string(), Some(library.to_path_buf())),
+        ]);
+        // Windows の変数の名前は、大文字と小文字を区別しない。Unix では別の名前（Python も読まない）
+        if cfg!(windows) {
+            expected.insert("pythonsafepath".to_string(), None);
+        }
+        assert_eq!(envs, expected);
+        // 小文字の pythonpath だけが親にあるときも、最後は IDE の PYTHONPATH になる
+        let mut command = Command::new("python");
+        set_library(&mut command, library, std::iter::once("pythonpath".into()));
+        let last: Vec<_> = command.get_envs().filter_map(|(_, value)| value).collect();
+        assert_eq!(last, [library.as_os_str()]);
+    }
+
+    // Phase 30（F15 の 4）：渡せない場所（区切りの文字がある・Windows の PyPy で ASCII でない文字がある）は、理由を返す
+    #[test]
+    fn tells_why_the_library_cannot_be_used() {
+        let separator = if cfg!(windows) { ";" } else { ":" };
+        let plain = PathBuf::from("/app/libraries/python");
+        let split = PathBuf::from(format!("/a{separator}pp/libraries/python"));
+        let japanese = PathBuf::from("/アプリ/libraries/python");
+        for kind in [Interpreter::Cpython, Interpreter::Pypy] {
+            assert_eq!(usable_library(kind, &plain), Ok(plain.clone()));
+            assert!(usable_library(kind, &split).is_err());
+        }
+        assert_eq!(
+            usable_library(Interpreter::Cpython, &japanese),
+            Ok(japanese.clone())
+        );
+        assert_eq!(
+            usable_library(Interpreter::Pypy, &japanese).is_err(),
+            cfg!(windows)
+        );
+        assert!(library_note(None).contains("libraries/python"));
+        assert!(library_note(Some(&Ok(plain))).contains("自作のモジュール：/app/libraries/python"));
+        let note = library_note(Some(&usable_library(Interpreter::Cpython, &split)));
+        assert!(note.contains("使えません"), "{note}");
+    }
+
+    // Phase 30（AC30-02・06）：本物の処理系で、隣 → libraries/python → 標準ライブラリの順に読む
+    #[test]
+    fn runs_with_the_library_in_order() {
+        let dir = temp_dir("library");
+        let (main, library) = (dir.join("main"), dir.join("library"));
+        for folder in [&main, &library] {
+            std::fs::create_dir_all(folder).unwrap();
+        }
+        std::fs::write(main.join("acd_both.py"), "x = 'beside'\n").unwrap();
+        std::fs::write(library.join("acd_both.py"), "x = 'library'\n").unwrap();
+        std::fs::write(library.join("acd_one.py"), "x = 'one'\n").unwrap();
+        std::fs::write(library.join("colorsys.py"), "x = 'own'\n").unwrap();
+        std::fs::write(
+            main.join("main.py"),
+            "import acd_both, acd_one, colorsys\nprint(acd_both.x, acd_one.x, colorsys.x)\n",
+        )
+        .unwrap();
+        for (kind, interpreter) in interpreters_for_test() {
+            let library = match usable_library(kind, &library) {
+                Ok(library) => library,
+                Err(reason) => {
+                    eprintln!("{} は飛ばします：{reason}", kind.label());
+                    continue;
+                }
+            };
+            let output = program(&interpreter, "main.py", Some(&library))
+                .command()
+                .current_dir(&main)
+                .output()
+                .unwrap();
+            assert_eq!(
+                String::from_utf8_lossy(&output.stdout).trim_end(),
+                "beside one own",
+                "{}",
+                kind.label()
+            );
+            assert!(!library.join("__pycache__").exists());
+        }
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
@@ -1127,45 +1343,77 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
-    // 提出の前の検査（Phase 19 作業 4。D-224）
+    fn missing(name: &str, from: Option<&str>) -> crate::python_bundle::Missing {
+        crate::python_bundle::Missing {
+            name: name.to_string(),
+            from: from.map(str::to_string),
+        }
+    }
+
+    // main.py の中身 source の import を、提出と同じ道具で読む。main.py に誤りがあれば None
+    fn imports(kind: Interpreter, interpreter: &Path, dir: &Path, source: &str) -> Option<Bundle> {
+        use crate::python_bundle::{Found, Places, bundle};
+        let places = Places {
+            interpreter,
+            kind,
+            dir,
+            library: None,
+        };
+        match bundle(places, source).unwrap() {
+            Found::Bundle(bundle) => Some(bundle),
+            Found::MainError => None,
+        }
+    }
+
+    // 提出の前の検査（Phase 19 作業 4。D-224）。「自分のモジュール」の注意は、展開できなかったものだけ（Phase 30。AC30-12・F15 の 5）
     #[test]
     fn warns_before_submit() {
-        let dir = temp_dir("warnings");
-        std::fs::write(dir.join("lib.py"), "").unwrap();
-        std::fs::create_dir_all(dir.join("pkg")).unwrap();
-        let import = |name: &str, standard: bool| Import {
+        use crate::python_bundle::{Module, Skipped};
+        let skipped = |name: &str, reason, file: Option<&str>, from: Option<&str>| Skipped {
             name: name.to_string(),
-            standard,
+            reason,
+            file: file.map(str::to_string),
+            from: from.map(str::to_string),
         };
-        let imports = [
-            import(".", false),
-            import("collections", true),
-            import("lib", false),
-            import("numba", false),
-            import("numpy", false),
-            import("pkg", false),
-            import("requests", false),
-            import("sys", true),
-        ];
+        let bundle = Bundle {
+            source: Some("x".to_string()),
+            modules: vec![Module {
+                name: "lib".to_string(),
+                file: "lib.py".to_string(),
+                modified_ms: None,
+            }],
+            skipped: vec![
+                skipped(".", Reason::Relative, None, None),
+                skipped("fast", Reason::Binary, Some("fast.pyd"), None),
+                skipped("away", Reason::Outside, Some("away.py"), Some("lib.py")),
+                skipped("lib.none", Reason::Missing, None, None),
+                skipped(
+                    "heapq",
+                    Reason::Standard,
+                    Some("libraries/python/heapq.py"),
+                    None,
+                ),
+                skipped("numpy", Reason::Judge, Some("numpy.py"), None),
+            ],
+            missing: vec![missing("requests", None), missing("rich", Some("lib.py"))],
+        };
         assert_eq!(
-            submit_warnings(Interpreter::Cpython, &imports, &dir),
+            submit_warnings(Interpreter::Cpython, &bundle),
             [
-                "自分のモジュールを読む import（from . import、lib、pkg）があります。ジャッジには、このファイルだけが置かれます",
-                "ジャッジの CPython の言語の一覧にないパッケージ（requests）を import しています",
+                "展開できない自分のモジュールを読む import（from . import、fast（ソースではない）、away（lib.py の中・本当の場所がフォルダの外）、lib.none（見つからない））があります。ジャッジには、このファイルだけが置かれます",
+                "標準ライブラリと同じ名前の自分のモジュール（libraries/python/heapq.py）は展開しませんでした。ジャッジでは標準ライブラリのものが使われます",
+                "ジャッジの CPython のパッケージと同じ名前の自分のモジュール（numpy.py）は展開しませんでした。ジャッジのものが使われます",
+                "ジャッジの CPython の言語の一覧にないパッケージ（requests、rich（lib.py の中））を import しています",
             ]
         );
-        // PyPy のジャッジには numba がない
-        assert_eq!(
-            submit_warnings(Interpreter::Pypy, &imports, &dir)[1],
-            "ジャッジの PyPy の言語の一覧にないパッケージ（numba、requests）を import しています"
-        );
-        // 標準ライブラリとジャッジのパッケージだけなら、注意はない
-        let plain = [
-            import("sys", true),
-            import("sortedcontainers", false),
-            import("atcoder", false),
-        ];
-        assert!(submit_warnings(Interpreter::Pypy, &plain, &dir).is_empty());
+        // 展開したものだけ・標準ライブラリとジャッジのパッケージだけなら、注意はない
+        let plain = Bundle {
+            skipped: Vec::new(),
+            missing: Vec::new(),
+            ..bundle
+        };
+        assert!(submit_warnings(Interpreter::Pypy, &plain).is_empty());
+        assert!(submit_warnings(Interpreter::Pypy, &Bundle::default()).is_empty());
         // 版
         let cpython = parse_version("Python 3.13.7\n").unwrap();
         assert_eq!(version_warning(Interpreter::Cpython, &cpython), None);
@@ -1180,61 +1428,28 @@ mod tests {
             version_warning(Interpreter::Pypy, &pypy).as_deref(),
             Some("手元の PyPy（8.0.1）は、ジャッジ（7.3.20）と版が違います")
         );
-        let _ = std::fs::remove_dir_all(&dir);
     }
 
     // 手元の処理系で import を読む（入っているものだけ）。文字列・コメントの中は数えない
     #[test]
     fn reads_imports_with_local_python() {
+        // （Phase 30 で、読む道具を python_bundle に替えた。見ることは前と同じ）
         let dir = temp_dir("imports");
-        std::fs::write(
-            dir.join("main.py"),
-            "import sys, os.path as p\nfrom collections import deque\nimport numpy as np\nfrom .lib import y\ns = \"import fake\"\n# import fake2\ndef f():\n    from numba import njit\n",
-        )
-        .unwrap();
+        let source = "import sys, os.path as p\nfrom collections import deque\nimport numpy as np\nimport requests\nfrom .lib import y\ns = \"import fake\"\n# import fake2\ndef f():\n    from numba import njit\n";
         // 同じフォルダの ast.py は読ませない（-I）
         std::fs::write(dir.join("ast.py"), "raise SystemExit(3)\n").unwrap();
-        let mut tried = 0;
-        for interpreter in [Interpreter::Cpython, Interpreter::Pypy] {
-            let settings = PythonSettings {
-                interpreter,
-                ..PythonSettings::default()
+        for (kind, interpreter) in interpreters_for_test() {
+            let found = imports(kind, &interpreter, &dir, source).unwrap();
+            // PyPy のジャッジには numba がない
+            let expected = match kind {
+                Interpreter::Cpython => vec![missing("requests", None)],
+                Interpreter::Pypy => vec![missing("requests", None), missing("numba", None)],
             };
-            let Ok(found) = find_interpreter(&settings) else {
-                eprintln!("{} がないので飛ばします", interpreter.label());
-                continue;
-            };
-            tried += 1;
-            let names: Vec<(String, bool)> = imports(&found, &dir.join("main.py"))
-                .unwrap()
-                .into_iter()
-                .map(|import| (import.name, import.standard))
-                .collect();
-            let expected: Vec<(String, bool)> = [
-                (".", false),
-                ("collections", true),
-                ("numba", false),
-                ("numpy", false),
-                ("os", true),
-                ("sys", true),
-            ]
-            .iter()
-            .map(|(name, standard)| (name.to_string(), *standard))
-            .collect();
-            assert_eq!(names, expected, "{}", interpreter.label());
-        }
-        // 構文の誤りでは読めない
-        if tried > 0 {
-            std::fs::write(dir.join("main.py"), "if True\n").unwrap();
-            let found = find_interpreter(&PythonSettings::default())
-                .or_else(|_| {
-                    find_interpreter(&PythonSettings {
-                        interpreter: Interpreter::Pypy,
-                        ..PythonSettings::default()
-                    })
-                })
-                .unwrap();
-            assert!(imports(&found, &dir.join("main.py")).is_err());
+            assert_eq!(found.missing, expected, "{}", kind.label());
+            let skipped: Vec<&str> = found.skipped.iter().map(|s| s.name.as_str()).collect();
+            assert_eq!(skipped, ["."], "{}", kind.label());
+            // 構文の誤りでは読めない
+            assert_eq!(imports(kind, &interpreter, &dir, "if True\n"), None);
         }
         assert!(!dir.join("__pycache__").exists());
         let _ = std::fs::remove_dir_all(&dir);

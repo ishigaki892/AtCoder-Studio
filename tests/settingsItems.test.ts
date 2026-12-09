@@ -124,6 +124,14 @@ test("「libraries/rust」「Rust の自作のライブラリ」：Rust の自�
   }
 });
 
+test("「libraries/python」「Python の自作のモジュール」：Python の自作のモジュールのフォルダ（テンプレートの分類）で合う（Phase 30）", () => {
+  for (const query of ["libraries/python", "LIBRARIES/PYTHON", "Python の自作のモジュール"]) {
+    const filter = filterSettings(query, WINDOWS_KEYS, COLORS);
+    assert.deepEqual(filter.sections, ["templates"], query);
+    assert.deepEqual([...filter.items], ["templates"], query);
+  }
+});
+
 test("合うものがなければ、分類は空", () => {
   const filter = filterSettings("合わない言葉 xyz", WINDOWS_KEYS, COLORS);
   assert.deepEqual(filter.sections, []);

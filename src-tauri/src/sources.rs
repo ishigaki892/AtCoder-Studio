@@ -8,8 +8,8 @@
 // 書き込みの経路はない。
 // C++ のヘッダー（GCC の標準ヘッダー・SDK の usr/include・AC Library。cpp::header_dirs）も読む（Phase 17 作業 5。D-210）。
 // こちらは拡張子のないもの（`vector` など）があるので、拡張子は見ない
-// Python（Phase 20 作業 5。D-225）は、basedpyright の typeshed と、設定の処理系の標準ライブラリ・site-packages の
-// 中の `.py`・`.pyi` を読む
+// Python（Phase 20 作業 5。D-225）は、basedpyright の typeshed と、設定の処理系の標準ライブラリ・site-packages と、
+// 自作のモジュール（アプリのフォルダの libraries/python。Phase 30）の中の `.py`・`.pyi` を読む
 
 use std::fs;
 use std::io::Read;
@@ -31,7 +31,7 @@ pub struct ReadOnlySource {
     pub language: Language,
 }
 
-const NOT_ALLOWED: &str = "作業領域の外のファイルです。読み取り専用で開けるのは、Rust の標準ライブラリと依存クレートのソース（~/.rustup/toolchains と ~/.cargo/registry/src の中の .rs）・自作のライブラリ（アプリのフォルダの libraries/rust の中の .rs）と、C++ の標準ヘッダー（使う g++ と SDK のもの）・AC Library と、Python の型の情報（basedpyright の typeshed）・標準ライブラリ・site-packages（設定の処理系のもの）の .py・.pyi だけです";
+const NOT_ALLOWED: &str = "作業領域の外のファイルです。読み取り専用で開けるのは、Rust の標準ライブラリと依存クレートのソース（~/.rustup/toolchains と ~/.cargo/registry/src の中の .rs）・自作のライブラリ（アプリのフォルダの libraries/rust の中の .rs）と、C++ の標準ヘッダー（使う g++ と SDK のもの）・AC Library と、Python の型の情報（basedpyright の typeshed）・標準ライブラリ・site-packages（設定の処理系のもの）・自作のモジュール（アプリのフォルダの libraries/python）の .py・.pyi だけです";
 
 // 許可する場所（canonicalize 済み。なければ載せない）。rustup_home・cargo_home は環境変数 RUSTUP_HOME・CARGO_HOME の値
 fn allowed_roots(
@@ -390,6 +390,26 @@ mod tests {
         assert!(read_source(&file_uri(&other), &[], &[], &libraries).is_err());
         assert!(read_source(&file_uri(&lib), &[], &[], &[]).is_err());
         assert!(NOT_ALLOWED.contains("libraries/rust"));
+    }
+
+    // Phase 30（AC30-02）：アプリのフォルダの libraries/python の中の .py・.pyi も、読み取り専用で開ける（定義へのジャンプ）
+    #[test]
+    fn reads_python_libraries_in_the_app_folder() {
+        let dir = TempDir::new("pylib");
+        let module = dir.file("app/libraries/python/acd_fake/__init__.py", b"x = 1\n");
+        let data = dir.file("app/libraries/python/acd_fake/data.txt", b"");
+        let other = dir.file("app/other.py", b"");
+        let libraries = vec![dir.0.join("app/libraries/python")];
+        let found = read_source(&file_uri(&module), &[], &libraries, &[]).unwrap();
+        assert_eq!(found.content, "x = 1\n");
+        assert_eq!(found.language, Language::Python);
+        assert!(
+            read_source(&file_uri(&data), &[], &libraries, &[])
+                .unwrap_err()
+                .contains(".py")
+        );
+        assert!(read_source(&file_uri(&other), &[], &libraries, &[]).is_err());
+        assert!(NOT_ALLOWED.contains("libraries/python"));
     }
 
     #[cfg(unix)]
