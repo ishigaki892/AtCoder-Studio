@@ -43,6 +43,15 @@ test("項目の表：どの項目も分類があり、id は重ならない。se
   assert.equal(json("settingsUi"), "editor.settingsUi");
   assert.equal(json("confirmDialog"), "submit.confirmDialog");
   assert.equal(json("pastUser"), "atcoderProblems.user");
+  assert.equal(json("followUsers"), "standings.follow");
+});
+
+test("「追跡」「follow」「standings」：追跡するユーザー（追跡の分類）で合う（Phase 31）", () => {
+  for (const query of ["追跡", "follow", "standings.follow", "STANDINGS", "追跡するユーザー"]) {
+    const filter = filterSettings(query, WINDOWS_KEYS, COLORS);
+    assert.deepEqual(filter.sections, ["follow"], query);
+    assert.deepEqual([...filter.items], ["followUsers"], query);
+  }
 });
 
 test("空の検索：全部の分類・項目・キー・色が出る", () => {

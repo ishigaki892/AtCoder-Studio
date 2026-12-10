@@ -247,6 +247,82 @@ fn parse_past(value: &Value, problems: &mut Vec<String>) -> PastSettings {
     past
 }
 
+// settings.json の追跡するユーザー（Phase 31。元の版の D-253。計画書 13 章）。
+// standings.follow は AtCoder の ID の一覧（30 人まで。形は atcoder_problems::valid_user と同じ）。
+// 形の違う ID と 31 人目からは使わず、知らせる（文に値を入れない）。大文字と小文字だけが違う ID は 1 つにまとめる
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct FollowSettings {
+    pub follow: Vec<String>,
+}
+
+// 追跡できる人数（D-253）
+pub const MAX_FOLLOW: usize = 30;
+
+fn parse_follow(value: &Value, problems: &mut Vec<String>) -> FollowSettings {
+    let mut follow = FollowSettings::default();
+    let Some(section) = section(value, "standings", problems) else {
+        return follow;
+    };
+    let items = match section.get("follow") {
+        None => return follow,
+        Some(Value::Array(items)) => items,
+        Some(_) => {
+            problems.push("standings.follow（ID の一覧にしてください）".to_string());
+            return follow;
+        }
+    };
+    let (mut invalid, mut over) = (false, false);
+    for item in items {
+        let Some(user) = item
+            .as_str()
+            .filter(|user| crate::atcoder_problems::valid_user(user))
+        else {
+            invalid = true;
+            continue;
+        };
+        if follow
+            .follow
+            .iter()
+            .any(|known| known.eq_ignore_ascii_case(user))
+        {
+            continue;
+        }
+        if follow.follow.len() >= MAX_FOLLOW {
+            over = true;
+            continue;
+        }
+        follow.follow.push(user.to_string());
+    }
+    if invalid {
+        problems.push(
+            "standings.follow（形の正しくない ID は使いません。英数字と _ で、16 文字まで）"
+                .to_string(),
+        );
+    }
+    if over {
+        problems.push(format!(
+            "standings.follow（{} 人目からは使いません。{MAX_FOLLOW} 人まで）",
+            MAX_FOLLOW + 1
+        ));
+    }
+    follow
+}
+
+// 大文字と小文字だけが違う ID を 1 つにまとめる（先のものを残す）
+fn distinct_users(users: &[String]) -> Vec<String> {
+    let mut distinct: Vec<String> = Vec::new();
+    for user in users {
+        if !distinct
+            .iter()
+            .any(|known| known.eq_ignore_ascii_case(user))
+        {
+            distinct.push(user.clone());
+        }
+    }
+    distinct
+}
+
 // settings.json の問題文の欄の設定（Phase 15 作業 3。D-196・D-197）
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -466,6 +542,14 @@ pub fn past_settings(dir: &Path) -> PastSettings {
     match reread_settings(dir) {
         Ok(Some(loaded)) => loaded.past,
         _ => PastSettings::default(),
+    }
+}
+
+// 「追跡」の順位表を読むときに読む（Phase 31）。読めない・ないときは空
+pub fn follow_settings(dir: &Path) -> FollowSettings {
+    match reread_settings(dir) {
+        Ok(Some(loaded)) => loaded.follow,
+        _ => FollowSettings::default(),
     }
 }
 
@@ -856,6 +940,8 @@ pub struct LoadedSettings {
     pub notify: NotifySettings,
     // 過去問（Phase 24）
     pub past: PastSettings,
+    // 追跡するユーザー（Phase 31）
+    pub follow: FollowSettings,
     pub problem: ProblemSettings,
     pub cpp: CppSettings,
     pub python: PythonSettings,
@@ -884,6 +970,7 @@ fn parse_settings(value: Value) -> Option<LoadedSettings> {
     let submit = parse_submit(&value, &mut appearance_problems);
     let notify = parse_notify(&value, &mut appearance_problems);
     let past = parse_past(&value, &mut appearance_problems);
+    let follow = parse_follow(&value, &mut appearance_problems);
     let problem = parse_problem_settings(&value, &mut appearance_problems);
     let cpp = parse_cpp_settings(&value, &mut appearance_problems);
     let python = parse_python_settings(&value, &mut appearance_problems);
@@ -896,6 +983,7 @@ fn parse_settings(value: Value) -> Option<LoadedSettings> {
         submit,
         notify,
         past,
+        follow,
         problem,
         cpp,
         python,
@@ -1054,6 +1142,54 @@ pub fn write_past_settings(dir: &Path, past: &PastSettings) -> Result<(), String
     write_atomic(&path, &bytes)
 }
 
+// 設定の画面の保存のうち、追跡するユーザー（Phase 31）。standings.follow だけを入れ替え、ほかの項目は残す。
+// 形の違う ID・31 人以上は書かない（知らせる文に値を入れない）。大文字と小文字だけが違う ID は 1 つにまとめる。読めないファイルには書かない
+pub fn write_follow_settings(dir: &Path, follow: &FollowSettings) -> Result<(), String> {
+    check_follow_settings(follow)?;
+    let path = dir.join(SETTINGS_FILE);
+    let mut value = match fs::read(&path) {
+        Ok(bytes) => versioned(&bytes).filter(Value::is_object).ok_or_else(|| {
+            "settings.json を読めないので、保存しません。テキストエディタで直してから、もう一度保存してください"
+                .to_string()
+        })?,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+            serde_json::json!({ "version": VERSION })
+        }
+        Err(_) => return Err("settings.json を読めません".to_string()),
+    };
+    let object = value
+        .as_object_mut()
+        .ok_or_else(|| "settings.json を読めません".to_string())?;
+    merge_section(
+        object,
+        "standings",
+        serde_json::json!({ "follow": distinct_users(&follow.follow) }),
+    );
+    let bytes =
+        serde_json::to_vec_pretty(&value).map_err(|_| "設定を保存できません".to_string())?;
+    write_atomic(&path, &bytes)
+}
+
+// 保存してよい追跡するユーザーか（形の違う ID がない・30 人まで。大文字と小文字だけが違うものは 1 人と数える）。文に値を入れない
+pub fn check_follow_settings(follow: &FollowSettings) -> Result<(), String> {
+    if !follow
+        .follow
+        .iter()
+        .all(|user| crate::atcoder_problems::valid_user(user))
+    {
+        return Err(
+            "追跡するユーザーに形の違う ID があるので、保存しません（英数字と _ で、16 文字まで）"
+                .to_string(),
+        );
+    }
+    if distinct_users(&follow.follow).len() > MAX_FOLLOW {
+        return Err(format!(
+            "追跡するユーザーは {MAX_FOLLOW} 人までです。保存しません"
+        ));
+    }
+    Ok(())
+}
+
 // editor・problem の欄の項目を入れ替える。欄にほかの項目があれば残す（オブジェクトでなければ置き換える）
 fn merge_section(object: &mut serde_json::Map<String, Value>, name: &str, items: Value) {
     match object.get_mut(name) {
@@ -1085,6 +1221,7 @@ pub fn write_default_settings(dir: &Path) -> Result<(), String> {
         "submit": { "testBeforeSubmit": true, "confirmDialog": true },
         "notify": { "judge": false, "contestStart": false },
         "atcoderProblems": { "user": "" },
+        "standings": { "follow": [] },
         "cpp": { "compiler": "" },
         "python": { "interpreter": "cpython", "cpython": "", "pypy": "" },
     });
@@ -1930,6 +2067,97 @@ mod tests {
         // 初めての起動で作る settings.json は空
         write_default_settings(&dir.0).unwrap();
         assert_eq!(past_settings(&dir.0).user, "");
+    }
+
+    // Phase 31（AC31-01。13 章の決めたこと 11）：追跡するユーザー（偽の ID）。形の違う ID と 31 人目からは使わず、
+    // 知らせる文に値を入れない。大文字と小文字だけが違う ID は 1 つにまとめる
+    #[test]
+    fn reads_and_writes_the_followed_users() {
+        let dir = TempDir::new("follow");
+        assert_eq!(follow_settings(&dir.0), FollowSettings::default());
+        ensure_dir(&dir.0).unwrap();
+        let read = |text: &str| parse_settings(serde_json::from_str(text).unwrap()).unwrap();
+        let follow = |names: &[&str]| FollowSettings {
+            follow: names.iter().map(|name| name.to_string()).collect(),
+        };
+        // 読む：形の正しいものだけを、書いた順に。大文字と小文字だけが違うものは先のもの
+        let loaded = read(
+            r#"{"version": 1, "standings": {"follow": ["fake_a", "fake&bad", "Fake_B", "FAKE_A", 3, "fake_b", "abcdefghijklmnopq", "fake_c"]}}"#,
+        );
+        assert_eq!(loaded.follow, follow(&["fake_a", "Fake_B", "fake_c"]));
+        assert_eq!(
+            loaded.appearance_problems,
+            vec![
+                "standings.follow（形の正しくない ID は使いません。英数字と _ で、16 文字まで）"
+                    .to_string()
+            ]
+        );
+        assert!(
+            !loaded.appearance_problems.join("").contains("fake&bad"),
+            "{:?}",
+            loaded.appearance_problems
+        );
+        // 30 人まで（31 人目からは使わず、知らせる）
+        let many: Vec<String> = (1..=32).map(|i| format!("\"fake_{i:02}\"")).collect();
+        let loaded = read(&format!(
+            r#"{{"version": 1, "standings": {{"follow": [{}]}}}}"#,
+            many.join(",")
+        ));
+        assert_eq!(loaded.follow.follow.len(), MAX_FOLLOW);
+        assert_eq!(loaded.follow.follow[29], "fake_30");
+        assert_eq!(
+            loaded.appearance_problems,
+            vec!["standings.follow（31 人目からは使いません。30 人まで）".to_string()]
+        );
+        // 一覧でない・欄がオブジェクトでない
+        let loaded = read(r#"{"version": 1, "standings": {"follow": "fake_a"}}"#);
+        assert_eq!(loaded.follow, FollowSettings::default());
+        assert_eq!(
+            loaded.appearance_problems,
+            vec!["standings.follow（ID の一覧にしてください）".to_string()]
+        );
+        let loaded = read(r#"{"version": 1, "standings": 1}"#);
+        assert_eq!(loaded.follow, FollowSettings::default());
+        assert_eq!(loaded.appearance_problems, vec!["standings".to_string()]);
+        // 書いていなければ空で、知らせない
+        let loaded = read(r#"{"version": 1}"#);
+        assert_eq!(loaded.follow, FollowSettings::default());
+        assert!(loaded.appearance_problems.is_empty());
+
+        // 書く：standings.follow だけを入れ替え、ほかは残す。大文字と小文字だけが違うものは 1 つにする
+        fs::write(
+            dir.0.join(SETTINGS_FILE),
+            r#"{"version": 1, "standings": {"follow": [], "extra": 1}, "notify": {"judge": true}}"#,
+        )
+        .unwrap();
+        write_follow_settings(&dir.0, &follow(&["fake_a", "fake_b", "FAKE_A", "fake_c"])).unwrap();
+        assert_eq!(
+            follow_settings(&dir.0),
+            follow(&["fake_a", "fake_b", "fake_c"])
+        );
+        let written: Value =
+            serde_json::from_slice(&fs::read(dir.0.join(SETTINGS_FILE)).unwrap()).unwrap();
+        assert_eq!(written["standings"]["extra"], 1);
+        assert_eq!(written["notify"]["judge"], true);
+        // 形の違う ID・31 人は書かない（文に値を入れない）
+        let error = write_follow_settings(&dir.0, &follow(&["fake_a", "a&b"])).unwrap_err();
+        assert!(!error.contains("a&b"), "{error}");
+        let names: Vec<String> = (1..=31).map(|i| format!("fake_{i:02}")).collect();
+        let error = write_follow_settings(&dir.0, &FollowSettings { follow: names }).unwrap_err();
+        assert!(error.contains("30 人"), "{error}");
+        assert_eq!(
+            follow_settings(&dir.0),
+            follow(&["fake_a", "fake_b", "fake_c"])
+        );
+        // 空にできる
+        write_follow_settings(&dir.0, &FollowSettings::default()).unwrap();
+        assert_eq!(follow_settings(&dir.0), FollowSettings::default());
+        // 初めての起動で作る settings.json は空の一覧
+        write_default_settings(&dir.0).unwrap();
+        let written: Value =
+            serde_json::from_slice(&fs::read(dir.0.join(SETTINGS_FILE)).unwrap()).unwrap();
+        assert_eq!(written["standings"]["follow"], serde_json::json!([]));
+        assert_eq!(follow_settings(&dir.0), FollowSettings::default());
     }
 
     #[test]

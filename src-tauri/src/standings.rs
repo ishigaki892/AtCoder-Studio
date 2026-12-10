@@ -51,11 +51,24 @@ struct Row {
     total_result: TotalResult,
 }
 
+// Phase 31（追跡の表）で足した欄：Elapsed（ナノ秒）・Penalty（AC までの誤答）・Count（提出の回数）・Status（得点ありが 1）は、
+// 元の版の STATUS に書いてある読み方。Pending（判定待ち）の名前は推測（未確認。13 章の決めたこと 4）。
+// 形が違っても順位表の全体を読めなくしないように、数は f64、Pending は何でも受ける
 #[derive(Deserialize, Default)]
 #[serde(rename_all = "PascalCase")]
 struct TaskResult {
     #[serde(default)]
     score: Option<f64>,
+    #[serde(default)]
+    elapsed: Option<f64>,
+    #[serde(default)]
+    penalty: Option<f64>,
+    #[serde(default)]
+    count: Option<f64>,
+    #[serde(default)]
+    pending: Option<serde_json::Value>,
+    #[serde(default)]
+    status: Option<f64>,
 }
 
 #[derive(Deserialize, Default)]
@@ -63,6 +76,26 @@ struct TaskResult {
 struct TotalResult {
     #[serde(default)]
     count: Option<u32>,
+    #[serde(default)]
+    score: Option<f64>,
+    #[serde(default)]
+    elapsed: Option<f64>,
+    #[serde(default)]
+    penalty: Option<f64>,
+}
+
+// 0 以上の数を u32 にする（なければ・負なら 0）
+fn whole(value: Option<f64>) -> u32 {
+    value
+        .filter(|v| v.is_finite() && *v > 0.0)
+        .map_or(0, |v| v.min(f64::from(u32::MAX)) as u32)
+}
+
+// ナノ秒を秒にする（切り捨て）
+fn seconds(nanos: Option<f64>) -> Option<u64> {
+    nanos
+        .filter(|v| v.is_finite() && *v >= 0.0)
+        .map(|v| (v / 1e9).floor() as u64)
 }
 
 impl Row {
@@ -296,14 +329,28 @@ pub struct StandingsSummary {
     pub fixed: bool,
 }
 
-// 順位表の JSON から計算する。my_name は「自分の提出」のページの userScreenName（メモリの中だけで使う）
+// 順位表の JSON から計算する。my_name は「自分の提出」のページの userScreenName（メモリの中だけで使う）。
+// Phase 31 から、アプリは追跡の表と一緒に作る summarize_with_follow を使う。これは計算だけを確かめるテストのために残す
+#[cfg(test)]
 pub fn summarize(
     json: &str,
     my_name: Option<&str>,
     contest: &str,
     info: &ContestInfo,
 ) -> Result<StandingsSummary, String> {
-    let standings: Standings = serde_json::from_str(json).map_err(|_| FORMAT_ERROR.to_string())?;
+    Ok(summarize_parsed(&parse(json)?, my_name, contest, info))
+}
+
+fn parse(json: &str) -> Result<Standings, String> {
+    serde_json::from_str(json).map_err(|_| FORMAT_ERROR.to_string())
+}
+
+fn summarize_parsed(
+    standings: &Standings,
+    my_name: Option<&str>,
+    contest: &str,
+    info: &ContestInfo,
+) -> StandingsSummary {
     let fixed = standings.fixed;
     let rows = &standings.standings_data;
     // 自分の行（提出がなければ、参加していないと見る。決めたこと 15）
@@ -370,13 +417,254 @@ pub fn summarize(
             },
         })
         .collect();
-    Ok(StandingsSummary {
+    StandingsSummary {
         mine,
         performance,
         tasks,
         note,
         fixed,
-    })
+    }
+}
+
+// ---- 追跡の表（Phase 31。元の版の D-253・D-254。計画書 13 章） ----
+
+// 表の列の問題（順位表の TaskInfo の順）
+#[derive(Debug, Clone, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct FollowTask {
+    pub task: String,
+    // 問題の記号（A など）
+    pub label: String,
+}
+
+// 1 つの問題のます
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub enum CellState {
+    // 得点がある（緑で経過時間）
+    Accepted,
+    // 判定待ちの提出がある（「…」。欄の名前は推測。13 章の決めたこと 4）
+    Pending,
+    // 出したが、得点がない（黄で誤答の数）
+    Tried,
+    // 出していない
+    Empty,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct FollowCell {
+    pub state: CellState,
+    // 得点（順位表の Score は 100 倍なので、100 で割ったもの）
+    pub score: f64,
+    // AC までの経過時間（秒）。得点がなければ None
+    pub elapsed_secs: Option<u64>,
+    // 誤答の数（順位表の Penalty）
+    pub penalty: u32,
+    // 提出の回数
+    pub count: u32,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct FollowRow {
+    // ID（順位表にいれば順位表の書き方、いなければ設定の書き方）
+    pub user: String,
+    // 自分の行
+    pub me: bool,
+    // 順位表にいる
+    pub found: bool,
+    // 提出がある
+    pub submitted: bool,
+    // 公式の順位（提出があるときだけ）
+    pub rank: Option<u32>,
+    // 追跡の表の中の順位（D-254。提出のある行だけで数え、同じ順位は同じ数で、次の数は飛ぶ）
+    pub group_rank: Option<u32>,
+    // レート（名前の色に使う。順位表の Rating）
+    pub rating: Option<i64>,
+    // 合計の得点・ペナルティの数・時間（秒。提出があるときだけ）
+    pub score: f64,
+    pub penalty: u32,
+    pub elapsed_secs: Option<u64>,
+    // 問題ごとのます（tasks と同じ順）
+    pub cells: Vec<FollowCell>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct FollowTable {
+    pub tasks: Vec<FollowTask>,
+    pub rows: Vec<FollowRow>,
+    // 自分の ID が分かった（分からなければ、自分の行はない）
+    pub me_known: bool,
+    // 設定の追跡するユーザーの数（0 人なら、画面は設定の案内を出す。AC31-08）
+    pub follow_count: usize,
+}
+
+// 順位表の JSON から、自分（me。分からなければ None）と追跡するユーザー（follow）の行を取り出す（D-253）。
+// 並びは D-254：提出のある行を公式の順位の順（同じ順位なら自分、次に設定の順）、次に提出のない行、最後に順位表にいない行
+pub fn follow_table(
+    json: &str,
+    me: Option<&str>,
+    follow: &[String],
+) -> Result<FollowTable, String> {
+    Ok(follow_parsed(&parse(json)?, me, follow))
+}
+
+// サイドバーの「コンテスト」の読み（Phase 31。AC31-03）：1 回読んだ順位表から、順位・予想 perf・予想 diff と、追跡の表の両方を作る
+pub fn summarize_with_follow(
+    json: &str,
+    my_name: Option<&str>,
+    contest: &str,
+    info: &ContestInfo,
+    follow: &[String],
+) -> Result<(StandingsSummary, FollowTable), String> {
+    let standings = parse(json)?;
+    Ok((
+        summarize_parsed(&standings, my_name, contest, info),
+        follow_parsed(&standings, my_name, follow),
+    ))
+}
+
+// 1 つの問題のます。得点があれば AC、なければ判定待ち、出していれば誤答
+fn follow_cell(result: Option<&TaskResult>) -> FollowCell {
+    let Some(result) = result else {
+        return FollowCell {
+            state: CellState::Empty,
+            score: 0.0,
+            elapsed_secs: None,
+            penalty: 0,
+            count: 0,
+        };
+    };
+    let score = result.score.unwrap_or(0.0) / 100.0;
+    let penalty = whole(result.penalty);
+    let count = whole(result.count);
+    let accepted = score > 0.0 || result.status == Some(1.0);
+    let pending = matches!(result.pending, Some(serde_json::Value::Bool(true)));
+    let state = if accepted {
+        CellState::Accepted
+    } else if pending {
+        CellState::Pending
+    } else if count > 0 || penalty > 0 {
+        CellState::Tried
+    } else {
+        CellState::Empty
+    };
+    FollowCell {
+        state,
+        score,
+        elapsed_secs: if accepted {
+            seconds(result.elapsed)
+        } else {
+            None
+        },
+        penalty,
+        count,
+    }
+}
+
+fn follow_row(tasks: &[TaskInfo], user: &str, me: bool, row: Option<&Row>) -> FollowRow {
+    let Some(row) = row else {
+        return FollowRow {
+            user: user.to_string(),
+            me,
+            found: false,
+            submitted: false,
+            rank: None,
+            group_rank: None,
+            rating: None,
+            score: 0.0,
+            penalty: 0,
+            elapsed_secs: None,
+            cells: tasks.iter().map(|_| follow_cell(None)).collect(),
+        };
+    };
+    let submitted = row.submitted();
+    let total = &row.total_result;
+    let score = if submitted {
+        total.score.unwrap_or(0.0) / 100.0
+    } else {
+        0.0
+    };
+    FollowRow {
+        user: if row.user_screen_name.is_empty() {
+            user.to_string()
+        } else {
+            row.user_screen_name.clone()
+        },
+        me,
+        found: true,
+        submitted,
+        rank: submitted.then_some(row.rank),
+        group_rank: None,
+        rating: row
+            .rating
+            .filter(|r| r.is_finite())
+            .map(|r| r.round() as i64),
+        score,
+        penalty: if submitted { whole(total.penalty) } else { 0 },
+        elapsed_secs: if submitted && score > 0.0 {
+            seconds(total.elapsed)
+        } else {
+            None
+        },
+        cells: tasks
+            .iter()
+            .map(|task| follow_cell(row.task_results.get(&task.task_screen_name)))
+            .collect(),
+    }
+}
+
+fn follow_parsed(standings: &Standings, me: Option<&str>, follow: &[String]) -> FollowTable {
+    let rows = &standings.standings_data;
+    let find = |user: &str| {
+        rows.iter()
+            .find(|row| row.user_screen_name.eq_ignore_ascii_case(user))
+    };
+    // 自分、次に設定の順。同じ ID（大文字と小文字だけの違いも）は 1 回だけ
+    let mut wanted: Vec<(&str, bool)> = Vec::new();
+    for (user, is_me) in me
+        .map(|me| (me, true))
+        .into_iter()
+        .chain(follow.iter().map(|user| (user.as_str(), false)))
+    {
+        if !wanted
+            .iter()
+            .any(|(known, _)| known.eq_ignore_ascii_case(user))
+        {
+            wanted.push((user, is_me));
+        }
+    }
+    let mut table: Vec<FollowRow> = wanted
+        .iter()
+        .map(|(user, is_me)| follow_row(&standings.task_info, user, *is_me, find(user)))
+        .collect();
+    // D-254：提出のある行（公式の順位の順）→ 提出のない行 → 順位表にいない行。安定な並べ替えなので、同じなら自分、次に設定の順
+    table.sort_by_key(|row| match (row.found, row.submitted) {
+        (true, true) => (0, row.rank.unwrap_or(u32::MAX)),
+        (true, false) => (1, 0),
+        (false, _) => (2, 0),
+    });
+    let ranks: Vec<u32> = table.iter().filter_map(|row| row.rank).collect();
+    for row in &mut table {
+        row.group_rank = row
+            .rank
+            .map(|rank| 1 + ranks.iter().filter(|other| **other < rank).count() as u32);
+    }
+    FollowTable {
+        tasks: standings
+            .task_info
+            .iter()
+            .map(|task| FollowTask {
+                task: task.task_screen_name.clone(),
+                label: task.assignment.clone(),
+            })
+            .collect(),
+        rows: table,
+        me_known: me.is_some(),
+        follow_count: follow.len(),
+    }
 }
 
 // 予想 perf・予想 diff を出さない理由（D-230）
@@ -958,6 +1246,287 @@ mod tests {
             let error = summarize(json, Some(ME), "x", &abc()).unwrap_err();
             assert_eq!(error, FORMAT_ERROR);
             assert!(!error.contains(ME));
+        }
+    }
+
+    // ---- 追跡の表（Phase 31。D-253・D-254）。ID はどれも偽のもの ----
+
+    const FOLLOW_TASKS: &[(&str, &str)] = &[("A", "x_a"), ("B", "x_b"), ("C", "x_c")];
+    const SEC: u64 = 1_000_000_000;
+
+    // 問題の結果：（問題、得点〔100 倍〕、経過時間〔ナノ秒〕、誤答、提出の回数、判定待ち）
+    type Result6 = (&'static str, u64, u64, u32, u32, bool);
+
+    // 追跡の表のための順位表の 1 行。total は（得点〔100 倍〕、ペナルティ、時間〔ナノ秒〕、提出の回数）
+    fn follow_row(
+        name: &str,
+        rank: u32,
+        rating: f64,
+        total: (u64, u32, u64, u32),
+        results: &[Result6],
+    ) -> Value {
+        let results: serde_json::Map<String, Value> = results
+            .iter()
+            .map(|(task, score, elapsed, penalty, count, pending)| {
+                (
+                    task.to_string(),
+                    json!({
+                        "Score": score,
+                        "Elapsed": elapsed,
+                        "Penalty": penalty,
+                        "Count": count,
+                        "Pending": pending,
+                        "Status": if *score > 0 { 1 } else { 10 },
+                    }),
+                )
+            })
+            .collect();
+        json!({
+            "Rank": rank,
+            "UserScreenName": name,
+            "IsRated": true,
+            "Rating": rating,
+            "OldRating": rating,
+            "Competitions": 10,
+            "TaskResults": results,
+            "TotalResult": {
+                "Score": total.0,
+                "Penalty": total.1,
+                "Elapsed": total.2,
+                "Count": total.3,
+            },
+        })
+    }
+
+    fn follow_standings() -> String {
+        standings(
+            true,
+            FOLLOW_TASKS,
+            vec![
+                follow_row(
+                    "Fake_B",
+                    1,
+                    2000.0,
+                    (60000, 0, 900 * SEC, 3),
+                    &[
+                        ("x_a", 10000, 60 * SEC, 0, 1, false),
+                        ("x_b", 20000, 300 * SEC, 0, 1, false),
+                        ("x_c", 30000, 900 * SEC, 0, 1, false),
+                    ],
+                ),
+                follow_row(
+                    "fake_other",
+                    2,
+                    1500.0,
+                    (30000, 0, 500 * SEC, 2),
+                    &[("x_a", 10000, 10 * SEC, 0, 1, false)],
+                ),
+                follow_row(
+                    ME,
+                    3,
+                    1234.0,
+                    (30000, 1, 600 * SEC, 3),
+                    &[
+                        ("x_a", 10000, 120 * SEC, 0, 1, false),
+                        ("x_b", 20000, 600 * SEC, 1, 2, false),
+                    ],
+                ),
+                follow_row(
+                    "fake_c",
+                    5,
+                    800.0,
+                    (0, 0, 0, 3),
+                    &[("x_a", 0, 0, 2, 2, false), ("x_c", 0, 0, 0, 1, true)],
+                ),
+                follow_row("fake_d", 7, 500.0, (0, 0, 0, 0), &[]),
+            ],
+        )
+    }
+
+    fn names(table: &FollowTable) -> Vec<&str> {
+        table.rows.iter().map(|row| row.user.as_str()).collect()
+    }
+
+    fn follow_list(list: &[&str]) -> Vec<String> {
+        list.iter().map(|name| name.to_string()).collect()
+    }
+
+    fn cell(
+        state: CellState,
+        score: f64,
+        elapsed: Option<u64>,
+        penalty: u32,
+        count: u32,
+    ) -> FollowCell {
+        FollowCell {
+            state,
+            score,
+            elapsed_secs: elapsed,
+            penalty,
+            count,
+        }
+    }
+
+    // AC31-02・AC31-04：自分と追跡する人の順位・得点・問題ごとの結果。いない ID は順位表にいない行
+    #[test]
+    fn picks_followed_users() {
+        let follow = follow_list(&["fake_b", "fake_none", "fake_d", "fake_c", "TESTER_ME"]);
+        let table = follow_table(&follow_standings(), Some(ME), &follow).unwrap();
+        assert_eq!(
+            table.tasks,
+            [("x_a", "A"), ("x_b", "B"), ("x_c", "C")]
+                .iter()
+                .map(|(task, label)| FollowTask {
+                    task: task.to_string(),
+                    label: label.to_string(),
+                })
+                .collect::<Vec<_>>()
+        );
+        assert!(table.me_known);
+        assert_eq!(table.follow_count, 5);
+        // 自分と同じ ID は 2 回出さない。順位表にいれば、順位表の書き方
+        assert_eq!(
+            names(&table),
+            ["Fake_B", ME, "fake_c", "fake_d", "fake_none"]
+        );
+        let me = &table.rows[1];
+        assert!(me.me && me.found && me.submitted);
+        assert_eq!(me.rank, Some(3));
+        assert_eq!(me.rating, Some(1234));
+        assert_eq!(
+            (me.score, me.penalty, me.elapsed_secs),
+            (300.0, 1, Some(600))
+        );
+        assert_eq!(
+            me.cells,
+            [
+                cell(CellState::Accepted, 100.0, Some(120), 0, 1),
+                cell(CellState::Accepted, 200.0, Some(600), 1, 2),
+                cell(CellState::Empty, 0.0, None, 0, 0),
+            ]
+        );
+        let c = &table.rows[2];
+        assert!(!c.me && c.found && c.submitted);
+        // 得点のない人の時間は出さない
+        assert_eq!((c.rank, c.score, c.elapsed_secs), (Some(5), 0.0, None));
+        assert_eq!(
+            c.cells,
+            [
+                cell(CellState::Tried, 0.0, None, 2, 2),
+                cell(CellState::Empty, 0.0, None, 0, 0),
+                cell(CellState::Pending, 0.0, None, 0, 1),
+            ]
+        );
+        // 提出のない人：順位・時間は出さない
+        let d = &table.rows[3];
+        assert!(d.found && !d.submitted);
+        assert_eq!((d.rank, d.group_rank, d.elapsed_secs), (None, None, None));
+        assert_eq!(d.rating, Some(500));
+        assert!(d.cells.iter().all(|cell| cell.state == CellState::Empty));
+        // 順位表にいない ID（AC31-04）
+        let none = &table.rows[4];
+        assert!(!none.found && !none.submitted && !none.me);
+        assert_eq!(
+            (none.rank, none.group_rank, none.rating),
+            (None, None, None)
+        );
+        assert_eq!(none.cells.len(), 3);
+        // ほかの人の行は入れない
+        assert!(!names(&table).contains(&"fake_other"));
+    }
+
+    // AC31-10（D-254）：提出のある行は公式の順位の順（同じ順位なら自分、次に設定の順）。「#」は同じ順位で同じ数、次は飛ぶ
+    #[test]
+    fn ranks_followed_users_among_themselves() {
+        let row = |name: &str, rank: u32| {
+            follow_row(
+                name,
+                rank,
+                1000.0,
+                (10000, 0, 100 * SEC, 1),
+                &[("x_a", 10000, 100 * SEC, 0, 1, false)],
+            )
+        };
+        let json = standings(
+            true,
+            FOLLOW_TASKS,
+            vec![
+                row("fake_b", 1),
+                row(ME, 2),
+                row("fake_a", 2),
+                row("fake_c", 4),
+                follow_row("fake_quiet", 9, 0.0, (0, 0, 0, 0), &[]),
+            ],
+        );
+        let follow = follow_list(&["fake_missing", "fake_quiet", "fake_c", "fake_a", "fake_b"]);
+        let ranks = |table: &FollowTable| -> Vec<Option<u32>> {
+            table.rows.iter().map(|row| row.group_rank).collect()
+        };
+        let table = follow_table(&json, Some(ME), &follow).unwrap();
+        assert_eq!(
+            names(&table),
+            [
+                "fake_b",
+                ME,
+                "fake_a",
+                "fake_c",
+                "fake_quiet",
+                "fake_missing"
+            ]
+        );
+        assert_eq!(
+            ranks(&table),
+            [Some(1), Some(2), Some(2), Some(4), None, None]
+        );
+        // 自分が分からないとき：自分の行はない
+        let table = follow_table(&json, None, &follow).unwrap();
+        assert!(!table.me_known);
+        assert_eq!(
+            names(&table),
+            ["fake_b", "fake_a", "fake_c", "fake_quiet", "fake_missing"]
+        );
+        assert_eq!(ranks(&table), [Some(1), Some(2), Some(3), None, None]);
+        // 自分が順位表にいないとき：順位表にいない行の先頭（自分、次に設定の順）
+        let table = follow_table(&json, Some("fake_gone"), &follow).unwrap();
+        assert_eq!(
+            names(&table),
+            [
+                "fake_b",
+                "fake_a",
+                "fake_c",
+                "fake_quiet",
+                "fake_gone",
+                "fake_missing"
+            ]
+        );
+        assert!(table.rows[4].me && !table.rows[4].found);
+    }
+
+    // AC31-08：追跡が 0 人なら自分の行だけ。自分も分からなければ空
+    #[test]
+    fn shows_only_me_without_followed_users() {
+        let table = follow_table(&follow_standings(), Some(ME), &[]).unwrap();
+        assert_eq!(names(&table), [ME]);
+        assert_eq!(table.follow_count, 0);
+        let table = follow_table(&follow_standings(), None, &[]).unwrap();
+        assert!(table.rows.is_empty());
+        assert_eq!(table.tasks.len(), 3);
+    }
+
+    // サイドバーの読み（AC31-03）：1 回読んだ順位表から、両方を同じに作る。読めない順位表は、名前を出さずに断る
+    #[test]
+    fn summarizes_and_follows_from_one_read() {
+        let json = follow_standings();
+        let follow = follow_list(&["fake_c"]);
+        let (summary, table) =
+            summarize_with_follow(&json, Some(ME), "x", &abc(), &follow).unwrap();
+        assert_eq!(summary, summarize(&json, Some(ME), "x", &abc()).unwrap());
+        assert_eq!(table, follow_table(&json, Some(ME), &follow).unwrap());
+        for json in ["", "not json", "{}", "{\"StandingsData\":3}"] {
+            let error = follow_table(json, Some(ME), &follow).unwrap_err();
+            assert_eq!(error, FORMAT_ERROR);
+            assert!(!error.contains(ME));
+            assert!(summarize_with_follow(json, Some(ME), "x", &abc(), &follow).is_err());
         }
     }
 }

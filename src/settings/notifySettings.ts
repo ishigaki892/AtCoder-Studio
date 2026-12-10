@@ -12,6 +12,8 @@ export const SETTINGS_SECTIONS = [
   ["notify", "通知"],
   // 過去問（Phase 24）：AC 状況に使う AtCoder の ID
   ["past", "過去問"],
+  // 追跡（Phase 31。元の版の D-253）：追跡するユーザーの ID。元の版での並びは未確認
+  ["follow", "追跡"],
   ["python", "Python"],
   ["snippets", "スニペット"],
   ["templates", "テンプレート"],

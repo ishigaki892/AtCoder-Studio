@@ -73,6 +73,14 @@ export type PastSettings = {
 
 export const DEFAULT_PAST_SETTINGS: PastSettings = { user: "" };
 
+// settings.json の standings の欄（Phase 31。元の版の D-253）。follow は追跡するユーザーの AtCoder の ID（30 人まで）。
+// 「追跡」の「更新」とサイドバーの「コンテスト」の読みでは、Rust 側が settings.json から読み直す
+export type FollowSettings = {
+  follow: string[];
+};
+
+export const DEFAULT_FOLLOW_SETTINGS: FollowSettings = { follow: [] };
+
 // settings.json の問題文の欄の設定（Phase 15 作業 3。D-196・D-197）
 export type ProblemSettings = {
   // 見出しの行に出すボタン（PROBLEM_BUTTONS の名前）。出さないものは「…」の一覧に入る
@@ -134,6 +142,8 @@ export type SettingsView = {
   submit: SubmitSettings;
   notify: NotifySettings;
   atcoderProblems: PastSettings;
+  // 追跡するユーザー（Phase 31）
+  standings: FollowSettings;
   problem: ProblemSettings;
   python: PythonSettings;
   appearanceProblems: string[];
@@ -167,7 +177,8 @@ export function reloadSettings(): Promise<SettingsView | null> {
 
 // 設定の画面の保存（作業 6b。D-159）。確認のダイアログを省く設定に変えるときは、Rust 側が OS のダイアログで確かめる（D-162）。
 // 通知のどちらかをオフからオンにしたときは、Rust 側がテストの通知を 1 回出す（Phase 22）。
-// atcoderProblems を省くと、settings.json の AtCoder の ID はそのまま（Phase 26 の設定2で、形の違う ID の打ちかけを送らないため。足す条件 b）
+// atcoderProblems を省くと、settings.json の AtCoder の ID はそのまま（Phase 26 の設定2で、形の違う ID の打ちかけを送らないため。足す条件 b）。
+// standings（Phase 31）も同じ：省くと、追跡するユーザーはそのまま（形の違う ID・31 人以上の打ちかけは送らない）
 export function saveSettings(
   keyBindings: LoadedKeyBinding[],
   appearance: Appearance,
@@ -176,6 +187,7 @@ export function saveSettings(
   problem: ProblemSettings,
   interpreter: Interpreter,
   atcoderProblems?: PastSettings,
+  standings?: FollowSettings,
 ): Promise<SaveSettingsOutcome> {
   return invoke<SaveSettingsOutcome>("save_settings", {
     keyBindings,
@@ -185,6 +197,7 @@ export function saveSettings(
     problem,
     interpreter,
     ...(atcoderProblems === undefined ? {} : { atcoderProblems }),
+    ...(standings === undefined ? {} : { standings }),
   });
 }
 

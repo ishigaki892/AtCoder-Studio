@@ -14,6 +14,7 @@ import {
   LANGUAGES,
   PROBLEM_BUTTONS,
   type Appearance,
+  type FollowSettings,
   type Interpreter,
   type NotifySettings,
   type PastSettings,
@@ -29,6 +30,7 @@ import { remeasureEditor } from "../editor/Editor";
 import { IS_WINDOWS } from "../panels/logLinks";
 import { notifyNote, SETTINGS_SECTIONS, willTestNotify, type Section } from "./notifySettings";
 import { validAtcoderUser } from "../past/pastUser";
+import { distinctUsers, followLines, followProblem, followText, MAX_FOLLOW } from "../follow/followUsers";
 import {
   bindingsOf,
   ColorsSection,
@@ -62,6 +64,8 @@ type Props = {
   notify: NotifySettings;
   // 今の過去問の設定（Phase 24。AC 状況に使う AtCoder の ID）
   past: PastSettings;
+  // 今の追跡するユーザー（Phase 31）
+  follow: FollowSettings;
   // 今使っている問題文の欄の設定（D-196・D-197）
   problem: ProblemSettings;
   // 今の Python の設定（D-221）。画面で変えるのは処理系だけ
@@ -79,6 +83,7 @@ type Props = {
     problem: ProblemSettings,
     interpreter: Interpreter,
     past: PastSettings,
+    follow: FollowSettings,
   ) => void;
   // 外で変わっていて保存できなかった。App が読み直す（resetSeq が進む）
   onReload: () => Promise<void>;
@@ -95,6 +100,7 @@ function SettingsDialog({
   submit,
   notify,
   past,
+  follow,
   problem,
   python,
   reset,
@@ -113,6 +119,8 @@ function SettingsDialog({
   const [submitDraft, setSubmitDraft] = useState<SubmitSettings>(submit);
   const [notifyDraft, setNotifyDraft] = useState<NotifySettings>(notify);
   const [pastDraft, setPastDraft] = useState<PastSettings>(past);
+  // 追跡するユーザーの欄の文字（1 行に 1 人。打ちかけの空の行も残す）
+  const [followDraft, setFollowDraft] = useState(followText(follow.follow));
   const [problemDraft, setProblemDraft] = useState<ProblemSettings>(problem);
   const [interpreterDraft, setInterpreterDraft] = useState<Interpreter>(python.interpreter);
   const [capturing, setCapturing] = useState<Command | null>(null);
@@ -134,6 +142,7 @@ function SettingsDialog({
     setSubmitDraft(submit);
     setNotifyDraft(notify);
     setPastDraft(past);
+    setFollowDraft(followText(follow.follow));
     setProblemDraft(problem);
     setInterpreterDraft(python.interpreter);
     setCapturing(null);
@@ -224,6 +233,15 @@ function SettingsDialog({
       setNotice("「過去問」の AtCoder の ID は、英数字と _ で、16 文字までにしてください（空なら、ログインしているアカウントの ID を使います）");
       return;
     }
+    // 追跡するユーザー：形の違う ID・31 人以上なら保存しない（Phase 31 の決めたこと 11。Rust 側でも確かめる）
+    const followUsers = followLines(followDraft);
+    const followRefusal = followProblem(followUsers);
+    if (followRefusal !== null) {
+      setSection("follow");
+      setNotice(`「追跡」：${followRefusal}`);
+      return;
+    }
+    const followToSave: FollowSettings = { follow: distinctUsers(followUsers) };
     setSaving(true);
     try {
       const outcome = await saveSettings(
@@ -234,6 +252,7 @@ function SettingsDialog({
         problemDraft,
         interpreterDraft,
         pastDraft,
+        followToSave,
       );
       if (outcome === "changedOutside") {
         await onReload();
@@ -244,7 +263,7 @@ function SettingsDialog({
         return;
       }
       setKeyBindings(bindings);
-      onSaved(appearanceToSave, submitDraft, notifyDraft, problemDraft, interpreterDraft, pastDraft);
+      onSaved(appearanceToSave, submitDraft, notifyDraft, problemDraft, interpreterDraft, pastDraft, followToSave);
       onClose();
       if (toEditor) {
         onOpenEditor();
@@ -319,6 +338,7 @@ function SettingsDialog({
           {section === "past" && (
             <PastSection draft={pastDraft} onChange={(user) => setPastDraft({ user })} />
           )}
+          {section === "follow" && <FollowSection text={followDraft} onChange={setFollowDraft} />}
           {section === "snippets" && (
             <div className="settings-view">
               <p className="settings-note">
@@ -531,6 +551,33 @@ function PastSection({ draft, onChange }: { draft: PastSettings; onChange: (user
         過去問の表の AC 状況に使います。空なら、ログインしているアカウントの ID を使います（ログインしていなければ、AC
         状況は出さず、難易度だけを出します）。ID は、過去問の表を開いたときと「更新」を押したときだけ、AtCoder
         Problems（kenkoooo.com。非公式のサービス）に送ります。表には ID を出しません。
+      </p>
+    </div>
+  );
+}
+
+// 追跡（Phase 31。元の版の D-253）：右下の「追跡」の表に並べるユーザーの ID。1 行に 1 人、30 人まで。
+// ID は、順位表を読むときに、表から行を選ぶのに使うだけ（AtCoder Problems などには送らない）
+function FollowSection({ text, onChange }: { text: string; onChange: (text: string) => void }) {
+  const problem = followProblem(followLines(text));
+  return (
+    <div className="settings-view">
+      <label className="settings-check settings-column">
+        追跡するユーザーの AtCoder の ID（1 行に 1 人）
+        <textarea
+          className="settings-text settings-follow"
+          value={text}
+          rows={8}
+          autoComplete="off"
+          spellCheck={false}
+          aria-invalid={problem !== null}
+          onChange={(event) => onChange(event.target.value)}
+        />
+      </label>
+      {problem && <p className="settings-note settings-error">{problem}</p>}
+      <p className="settings-note">
+        右下の「追跡」の表に、自分と並べて出します（{MAX_FOLLOW} 人まで。英数字と _ で、16
+        文字まで。大文字と小文字だけが違うものは 1 人にまとめます）。順位表は、「追跡」の「更新」と、サイドバーの「コンテスト」で読んだときだけ読みます。
       </p>
     </div>
   );

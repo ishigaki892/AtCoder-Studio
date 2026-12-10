@@ -20,6 +20,7 @@ export type SettingsItemId =
   | "notifyJudge"
   | "notifyContestStart"
   | "pastUser"
+  | "followUsers"
   | "interpreter"
   | "snippets"
   | "templates";
@@ -145,6 +146,14 @@ export const SETTINGS_ITEMS: SettingsItem[] = [
     description:
       "過去問の表の AC 状況に使います（英数字と _ で、16 文字まで）。空なら、ログインしているアカウントの ID を使います。欄を離れるか Enter で当てます。",
     json: "atcoderProblems.user",
+  },
+  {
+    id: "followUsers",
+    section: "follow",
+    label: "追跡するユーザー",
+    description:
+      "右下の「追跡」の表に、自分と並べて出すユーザーの AtCoder の ID。1 行に 1 人、30 人まで（英数字と _ で、16 文字まで）。形の違う ID があるときは保存しません。欄を離れたときに当てます。",
+    json: "standings.follow",
   },
   {
     id: "interpreter",

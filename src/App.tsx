@@ -25,11 +25,13 @@ import {
   openSettingsFile,
   reloadSettings,
   saveAppState,
+  DEFAULT_FOLLOW_SETTINGS,
   DEFAULT_NOTIFY_SETTINGS,
   DEFAULT_PAST_SETTINGS,
   DEFAULT_PROBLEM_SETTINGS,
   DEFAULT_PYTHON_SETTINGS,
   type Appearance,
+  type FollowSettings,
   type NotifySettings,
   type PastSettings,
   type ProblemSettings,
@@ -142,6 +144,14 @@ import { debugEvaluate } from "./ipc/debug";
 import { appendConsole, consoleKindOf, exitText, type ConsoleEntry, type ConsoleKind } from "./panels/debugView";
 import BottomRightPanel from "./panels/BottomRightPanel";
 import SubmissionPanel, { upsertSubmission, type SubmitNotice } from "./panels/SubmissionPanel";
+import FollowPanel from "./follow/FollowPanel";
+import {
+  followAfterRead,
+  followFromStandings,
+  tabOnShowSubmissions,
+  type BottomTab,
+  type FollowState,
+} from "./follow/followView";
 import { copyText } from "./panels/copyText";
 import {
   atcoderLogin,
@@ -149,6 +159,7 @@ import {
   atcoderSession,
   atcoderSubmissions,
   atcoderSubmit,
+  contestStandings,
   onSession,
   onSubmission,
   openSubmissionPage,
@@ -156,6 +167,7 @@ import {
   refreshSubmission,
   submitSource,
   type SessionView,
+  type StandingsOutcome,
   type SubmissionView,
 } from "./ipc/submit";
 
@@ -383,6 +395,8 @@ function App() {
   const [notifySettings, setNotifySettings] = useState<NotifySettings>(DEFAULT_NOTIFY_SETTINGS);
   // 過去問の設定（Phase 24）。設定の画面に使うだけで、表を開くときは Rust 側が読み直す
   const [pastSettings, setPastSettings] = useState<PastSettings>(DEFAULT_PAST_SETTINGS);
+  // 追跡するユーザー（Phase 31）。設定の画面に使うだけで、読むときは Rust 側が settings.json から読み直す
+  const [followSettings, setFollowSettings] = useState<FollowSettings>(DEFAULT_FOLLOW_SETTINGS);
   // 問題文の欄の設定（Phase 15 作業 3。D-196・D-197）
   const [problemSettings, setProblemSettings] = useState<ProblemSettings>(DEFAULT_PROBLEM_SETTINGS);
   // Python の設定（Phase 19 作業 3。D-221）。設定の画面に使う。動かすときは Rust 側が読み直す
@@ -544,6 +558,11 @@ function App() {
   // 提出（Phase 6 作業 3。D-148）。ログインの状態、このアプリで出した提出、送らなかったときの知らせ
   const [session, setSession] = useState<SessionView | null>(null);
   const [submissions, setSubmissions] = useState<SubmissionView[]>([]);
+  // 右下のタブ（Phase 31。覚えない。決めたこと 5）と、コンテストごとの「追跡」の表（アプリを開いている間だけ）
+  const [bottomTab, setBottomTab] = useState<BottomTab>("submissions");
+  const [followStates, setFollowStates] = useState<Record<string, FollowState>>({});
+  // 「追跡」の「更新」で読んでいるコンテスト
+  const [followLoading, setFollowLoading] = useState<string | null>(null);
   const [submitNotice, setSubmitNotice] = useState<SubmitNotice | null>(null);
   const [copyNote, setCopyNote] = useState<string | null>(null);
   // 提出を送っている間（フォームの読み取り・確認のダイアログ・送信）。押した直後に同期的に立てる
@@ -754,10 +773,47 @@ function App() {
     }
   }
 
-  // 「提出結果」を出す（右列・右下パネルを閉じていれば開く。右下は提出結果だけ。D-182）
+  // 「提出結果」を出す（右列・右下パネルを閉じていれば開く。D-182）。「追跡」のタブを出していても「提出結果」にする
+  // （Phase 31。AC31-07。提出したとき・送らなかったときの両方。決めたこと 7）
   function showSubmissions() {
     setRightColumn((current) => ({ ...current, visible: true }));
     setBottomRightPanel((current) => ({ ...current, visible: true }));
+    setBottomTab(tabOnShowSubmissions);
+  }
+
+  // 「追跡」の「更新」（Phase 31）：順位表だけを 1 回読む。読めなければ前の表を残す
+  async function handleFollowRefresh(contest: string) {
+    setFollowLoading(contest);
+    try {
+      const outcome = await contestStandings(contest);
+      setFollowStates((states) => ({ ...states, [contest]: followAfterRead(states[contest] ?? null, outcome) }));
+    } catch (e) {
+      setFollowStates((states) => ({
+        ...states,
+        [contest]: followAfterRead(states[contest] ?? null, { kind: "failed", message: String(e) }),
+      }));
+    } finally {
+      setFollowLoading((current) => (current === contest ? null : current));
+    }
+  }
+
+  // ログインしたら、「追跡」のログインの案内を消す（読み直しはしない。決めたこと 10）
+  useEffect(() => {
+    if (session?.loggedIn) {
+      setFollowStates((states) =>
+        Object.values(states).some((state) => state.notLoggedIn)
+          ? Object.fromEntries(Object.entries(states).map(([key, state]) => [key, { ...state, notLoggedIn: false }]))
+          : states,
+      );
+    }
+  }, [session?.loggedIn]);
+
+  // サイドバーの「コンテスト」が読んだ順位表から、「追跡」の表も新しくする（Phase 31。AC31-03）
+  function handleContestStandings(contest: string, outcome: StandingsOutcome | null) {
+    setFollowStates((states) => {
+      const next = followFromStandings(states[contest] ?? null, outcome);
+      return next === null || next === states[contest] ? states : { ...states, [contest]: next };
+    });
   }
 
   // 「提出」ボタン・ショートカット（D-148 §2.2〜§2.5）。未保存のタブを保存してから（D-089）、Rust 側に頼む。
@@ -1079,6 +1135,7 @@ function App() {
         setSubmitSettings(startup.settings.submit);
         setNotifySettings(startup.settings.notify);
         setPastSettings(startup.settings.atcoderProblems);
+        setFollowSettings(startup.settings.standings);
         setProblemSettings(startup.settings.problem);
         setPythonSettings(startup.settings.python);
         if (settingsProblem) {
@@ -1362,6 +1419,7 @@ function App() {
     setSubmitSettings(applied.submit);
     setNotifySettings(applied.notify);
     setPastSettings(applied.past);
+    setFollowSettings(applied.follow);
     setProblemSettings(applied.problem);
     setPythonSettings((current) => ({ ...current, interpreter: applied.interpreter }));
     bumpSettingsReset("editor");
@@ -1511,6 +1569,7 @@ function App() {
         setSubmitSettings(settings.submit);
         setNotifySettings(settings.notify);
         setPastSettings(settings.atcoderProblems);
+        setFollowSettings(settings.standings);
         setProblemSettings(settings.problem);
         setPythonSettings(settings.python);
         bumpSettingsReset("outside");
@@ -1803,6 +1862,7 @@ function App() {
               onSelectTask={(id) => void openContestTask(id)}
               onOpenPast={() => setCenterTabs((current) => openCenterTab(current, "past"))}
               onLogin={() => void handleLogin()}
+              onStandings={handleContestStandings}
             />
           </PaneBoundary>
         </div>
@@ -1926,6 +1986,7 @@ function App() {
                   submit={submitSettings}
                   notify={notifySettings}
                   past={pastSettings}
+                  follow={followSettings}
                   problem={problemSettings}
                   python={pythonSettings}
                   reset={settingsReset}
@@ -2032,15 +2093,18 @@ function App() {
             dragPanel(rightColumnRef.current, clientY, setBottomRightPanel)
           }
         />
-        {/* 右下パネル：「提出結果」（Phase 6 作業 3。D-148 §2.7）だけ。デバッグ情報はサイドバーに置く（Phase 12 作業 1。D-182） */}
+        {/* 右下パネル：「提出結果」（Phase 6 作業 3。D-148 §2.7）と「追跡」（Phase 31。D-253）。デバッグ情報はサイドバーに置く（Phase 12 作業 1。D-182） */}
         <section
           className="bottom-right-panel"
           hidden={!bottomRightPanel.visible}
           style={{ flexGrow: bottomRightPanel.ratio }}
         >
           <PaneBoundary name="右下パネル">
-          <BottomRightPanel judging={submissions.some((submission) => submission.tracking)}>
-            <div className="right-panel-body">
+          <BottomRightPanel
+            judging={submissions.some((submission) => submission.tracking)}
+            tab={bottomTab}
+            onTab={setBottomTab}
+            submissions={
               <SubmissionPanel
                 session={session}
                 submissions={submissions}
@@ -2052,8 +2116,23 @@ function App() {
                 onOpenSubmission={handleOpenSubmission}
                 onCopyAndOpen={(file, problem) => void handleCopyAndOpen(file, problem)}
               />
-            </div>
-          </BottomRightPanel>
+            }
+            follow={
+              <FollowPanel
+                contest={currentProblem?.contest ?? null}
+                state={currentProblem ? (followStates[currentProblem.contest] ?? null) : null}
+                loggedIn={session?.loggedIn ?? false}
+                loading={currentProblem !== null && followLoading === currentProblem.contest}
+                onRefresh={() => {
+                  if (currentProblem) {
+                    void handleFollowRefresh(currentProblem.contest);
+                  }
+                }}
+                onLogin={() => void handleLogin()}
+                onOpenSettings={() => void openSettings()}
+              />
+            }
+          />
           </PaneBoundary>
         </section>
       </div>
@@ -2064,16 +2143,18 @@ function App() {
           submit={submitSettings}
           notify={notifySettings}
           past={pastSettings}
+          follow={followSettings}
           problem={problemSettings}
           python={pythonSettings}
           reset={settingsReset}
           onClose={() => setSettingsOpen(false)}
           onOpenEditor={() => setCenterTabs((current) => openCenterTab(current, "settings"))}
-          onSaved={(saved, submit, notify, problem, interpreter, past) => {
+          onSaved={(saved, submit, notify, problem, interpreter, past, follow) => {
             setAppearance(saved);
             setSubmitSettings(submit);
             setNotifySettings(notify);
             setPastSettings(past);
+            setFollowSettings(follow);
             setProblemSettings(problem);
             setPythonSettings((current) => ({ ...current, interpreter }));
             // 開いている設定2に読み直させる（Phase 26 の足す条件 d）

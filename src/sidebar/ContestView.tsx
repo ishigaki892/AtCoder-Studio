@@ -4,9 +4,16 @@
 // IDE から出した提出は、通信せずに行に重ねる（判定を追っている間も、その表記を出す）。
 // Phase 21（D-230・D-233）：続けて読んだ順位表から、順位・予想 perf・各問題の予想 diff を出す。順位表だけ読めなかったときは、前の結果を残す
 // Phase 24（D-241。AC24-02）：各問題の diff は、AtCoder Problems に難易度があればそれ、なければ予想 diff
+// Phase 31（D-253。AC31-03）：読んだ順位表から Rust 側が作った「追跡」の表を、onStandings で App に渡す（読む回数は同じ）
 import { useEffect, useRef, useState } from "react";
 import type { ProblemId } from "../ipc/problem";
-import { contestStatus, openSubmissionPage, type ContestStatus, type SubmissionView } from "../ipc/submit";
+import {
+  contestStatus,
+  openSubmissionPage,
+  type ContestStatus,
+  type StandingsOutcome,
+  type SubmissionView,
+} from "../ipc/submit";
 import { problemDifficulties, type Difficulty } from "../ipc/atcoderProblems";
 import { taskDifficulty } from "../past/difficulty";
 import { overlaySubmissions } from "./contestStatus";
@@ -26,6 +33,8 @@ type Props = {
   onLogin: () => void;
   // 中央に「過去問」のタブを開く（Phase 24。元の版の usage.md「過去問の一覧」）
   onOpenPast: () => void;
+  // 「自分の提出」を読めたときの順位表の結果（Phase 31。右下の「追跡」の表を新しくする）
+  onStandings: (contest: string, outcome: StandingsOutcome | null) => void;
 };
 
 type Entry = {
@@ -47,7 +56,17 @@ function clock(ms: number): string {
   return `${String(date.getHours()).padStart(2, "0")}:${String(date.getMinutes()).padStart(2, "0")}`;
 }
 
-function ContestView({ contest, currentTask, visible, loggedIn, submissions, onSelectTask, onLogin, onOpenPast }: Props) {
+function ContestView({
+  contest,
+  currentTask,
+  visible,
+  loggedIn,
+  submissions,
+  onSelectTask,
+  onLogin,
+  onOpenPast,
+  onStandings,
+}: Props) {
   const [entry, setEntry] = useState<Entry | null>(null);
   const [loading, setLoading] = useState(false);
   // 読む順番（遅れて届いた、前のコンテストの結果を使わない）
@@ -65,6 +84,9 @@ function ContestView({ contest, currentTask, visible, loggedIn, submissions, onS
     let next: Entry;
     try {
       const outcome = await contestStatus(target);
+      if (outcome.kind === "read") {
+        onStandings(target, outcome.status.standings);
+      }
       next =
         outcome.kind === "read"
           ? {

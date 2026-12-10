@@ -35,8 +35,8 @@ use crate::session::{self, Keychain, SessionState, SessionView};
 use crate::snippets;
 use crate::sources::{self, ReadOnlySource};
 use crate::storage::{
-    self, Appearance, KeyBinding, Layout, Loaded, LoadedSettings, NotifySettings, PastSettings,
-    ProblemSettings, SavedState, SubmitSettings,
+    self, Appearance, FollowSettings, KeyBinding, Layout, Loaded, LoadedSettings, NotifySettings,
+    PastSettings, ProblemSettings, SavedState, SubmitSettings,
 };
 use crate::submit::{self, SubmissionView, SubmitOutcome};
 use crate::toolchain::{self, Target};
@@ -1518,10 +1518,32 @@ pub async fn contest_status(
     let dir = app_dir(&app)?;
     let tops = app.state::<submit::TopCache>().inner().clone();
     tauri::async_runtime::spawn_blocking(move || {
-        submit::contest_overview(&submit::Remote::app(), &dir, &contest, &tops)
+        // 同じ順位表から「追跡」の表も作る（Phase 31。AC31-03）。追跡するユーザーは Rust 側が設定から読む
+        let follow = storage::follow_settings(&dir).follow;
+        submit::contest_overview(&submit::Remote::app(), &dir, &contest, &tops, &follow)
     })
     .await
     .map_err(|_| "提出状況を読めません".to_string())
+}
+
+// 右下の「追跡」の「更新」（Phase 31。元の版の D-253）：順位表だけを 1 回読み、自分と追跡するユーザーの行を取り出す。
+// 自分の ID は、ログインの窓で確かめたもの（メモリの中）か、なければ /home を 1 回読んで知る（Phase 24 の login_user）。
+// 追跡する ID は AtCoder に送らない
+#[tauri::command]
+pub async fn contest_standings(
+    contest: String,
+    app: AppHandle,
+) -> Result<submit::FollowOutcome, String> {
+    let dir = app_dir(&app)?;
+    let tops = app.state::<submit::TopCache>().inner().clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        let follow = storage::follow_settings(&dir).follow;
+        submit::contest_standings(&submit::Remote::app(), &contest, &tops, &follow, || {
+            session::login_user(&app.state::<SessionState>(), &session::Client::app())
+        })
+    })
+    .await
+    .map_err(|_| "順位表を読めません".to_string())
 }
 
 // ツールバーの残り時間（Phase 22。元の版の D-238）：コンテストの開催期間。トップをログインなしで読み、
@@ -1867,6 +1889,8 @@ pub struct SettingsView {
     notify: NotifySettings,
     // 過去問の AtCoder の ID（Phase 24）。設定の画面に使うだけで、表を開くときは Rust 側が読み直す
     atcoder_problems: PastSettings,
+    // 追跡するユーザー（Phase 31）。設定の画面に使うだけで、順位表を読むときは Rust 側が読み直す
+    standings: FollowSettings,
     // 問題文の欄の設定（D-196・D-197）
     problem: ProblemSettings,
     // Python の設定（Phase 19 作業 3。D-221）。設定の画面は処理系を選ぶのに使う。動かすときは Rust 側が読み直す
@@ -1884,6 +1908,7 @@ impl SettingsView {
             submit: loaded.submit,
             notify: loaded.notify,
             atcoder_problems: loaded.past,
+            standings: loaded.follow,
             problem: loaded.problem,
             python: loaded.python,
             appearance_problems: loaded.appearance_problems,
@@ -1898,6 +1923,7 @@ impl SettingsView {
             submit: SubmitSettings::default(),
             notify: NotifySettings::default(),
             atcoder_problems: PastSettings::default(),
+            standings: FollowSettings::default(),
             problem: ProblemSettings::default(),
             python: PythonSettings::default(),
             appearance_problems: Vec::new(),
@@ -2228,6 +2254,8 @@ pub async fn save_settings(
     interpreter: Interpreter,
     // 過去問の AtCoder の ID（Phase 24）。画面が渡さなければ、今のファイルの値のまま
     atcoder_problems: Option<PastSettings>,
+    // 追跡するユーザー（Phase 31）。画面が渡さなければ、今のファイルの値のまま
+    standings: Option<FollowSettings>,
 ) -> Result<SaveSettingsOutcome, String> {
     ensure_primary(&app)?;
     let dir = app_dir(&app)?;
@@ -2242,6 +2270,10 @@ pub async fn save_settings(
         return Err(
             "AtCoder の ID の形が違うので、保存しません（英数字と _ で、16 文字まで）".to_string(),
         );
+    }
+    // 追跡するユーザーも同じ（形の違う ID・31 人以上なら、何も書かない。文に値を入れない）
+    if let Some(follow) = &standings {
+        storage::check_follow_settings(follow)?;
     }
     let notify_before = storage::notify_settings(&dir);
     let notify = notify.unwrap_or(notify_before);
@@ -2277,6 +2309,9 @@ pub async fn save_settings(
     )?;
     if let Some(past) = &atcoder_problems {
         storage::write_past_settings(&dir, past)?;
+    }
+    if let Some(follow) = &standings {
+        storage::write_follow_settings(&dir, follow)?;
     }
     stamp.update(&dir)?;
     if crate::notify::turned_on(&notify_before, &notify) {
@@ -2381,6 +2416,8 @@ mod tests {
         assert!(registered.contains("rust_library_dependency"));
         // Phase 30 で足したもの
         assert!(registered.contains("open_python_library_folder"));
+        // Phase 31 で足したもの
+        assert!(registered.contains("contest_standings"));
     }
 
     // Phase 23（AC23-08。F7）：画像を取得するのは load_problem_images だけ。問題を作る処理（scaffold.rs と、

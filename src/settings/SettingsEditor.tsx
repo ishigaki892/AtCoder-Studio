@@ -14,6 +14,7 @@ import {
   PROBLEM_BUTTONS,
   saveSettings,
   type Appearance,
+  type FollowSettings,
   type Interpreter,
   type NotifySettings,
   type PastSettings,
@@ -28,6 +29,7 @@ import { bindingFromEvent, COMMAND_LABELS, COMMANDS, keyLabel, setKeyBindings, t
 import { remeasureEditor } from "../editor/Editor";
 import { IS_WINDOWS } from "../panels/logLinks";
 import { validAtcoderUser } from "../past/pastUser";
+import { followLines, followProblem, followText } from "../follow/followUsers";
 import { notifyNote, SETTINGS_SECTIONS, type Section } from "./notifySettings";
 import {
   bindingsOf,
@@ -68,6 +70,8 @@ type Form = {
   problem: ProblemSettings;
   interpreter: Interpreter;
   past: PastSettings;
+  // 追跡するユーザー（Phase 31。欄を離れたときの打ちかけ）
+  follow: FollowSettings;
 };
 
 function toDraft(form: Form): SettingsDraft {
@@ -86,6 +90,7 @@ type Props = {
   submit: SubmitSettings;
   notify: NotifySettings;
   past: PastSettings;
+  follow: FollowSettings;
   problem: ProblemSettings;
   python: PythonSettings;
   // settings.json を読み直した・設定1が保存したら進む（自分の保存では読み直さない）
@@ -105,7 +110,7 @@ type Props = {
 };
 
 function SettingsEditor(props: Props) {
-  const { appearance, submit, notify, past, problem, python, reset } = props;
+  const { appearance, submit, notify, past, follow, problem, python, reset } = props;
   const fromProps = (): Form => ({
     assigned: currentAssigned(),
     appearance,
@@ -114,6 +119,7 @@ function SettingsEditor(props: Props) {
     problem,
     interpreter: python.interpreter,
     past,
+    follow,
   });
   const [form, setForm] = useState<Form>(fromProps);
   const formRef = useRef(form);
@@ -176,6 +182,7 @@ function SettingsEditor(props: Props) {
           payload.problem,
           payload.interpreter,
           payload.atcoderProblems,
+          payload.standings,
         );
       },
       onDone: (sent, result) => onDoneRef.current(sent, result),
@@ -514,6 +521,14 @@ function SettingsEditor(props: Props) {
             onCommit={(user) => update({ ...formRef.current, past: { user } })}
           />,
         );
+      case "follow":
+        return item(
+          "followUsers",
+          <FollowUsersField
+            users={f.follow.follow}
+            onCommit={(users) => update({ ...formRef.current, follow: { follow: users } })}
+          />,
+        );
       case "python":
         return item(
           "interpreter",
@@ -649,6 +664,36 @@ function PastUserField({ user, onCommit }: { user: string; onCommit: (user: stri
           英数字と _ で、16 文字までにしてください（この形のままでは保存しません）。
         </p>
       )}
+    </div>
+  );
+}
+
+// 追跡するユーザーの欄（Phase 31）。1 行に 1 人。打っている間は当てず、欄を離れたときに当てる（Enter は改行）。
+// 形の違う ID・31 人以上は、当てても settings.json には送らない（ファイルの値のまま。settingsSave.ts の savePayload）
+function FollowUsersField({ users, onCommit }: { users: string[]; onCommit: (users: string[]) => void }) {
+  const [text, setText] = useState(followText(users));
+  useEffect(() => setText(followText(users)), [users]);
+  const lines = followLines(text);
+  const problem = followProblem(lines);
+  function commit() {
+    if (followText(lines) !== followText(users)) {
+      onCommit(lines);
+    }
+  }
+  return (
+    <div className="settings-view">
+      <textarea
+        className="settings-text settings-follow"
+        aria-label="追跡するユーザー"
+        value={text}
+        rows={8}
+        autoComplete="off"
+        spellCheck={false}
+        aria-invalid={problem !== null}
+        onChange={(event) => setText(event.target.value)}
+        onBlur={commit}
+      />
+      {problem && <p className="settings-note settings-error">{problem}（この形のままでは保存しません）</p>}
     </div>
   );
 }
