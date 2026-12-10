@@ -26,6 +26,7 @@ import { PROBLEM_BUTTONS, type ProblemSettings } from "../ipc/state";
 import { UNTRUSTED } from "./runState";
 import { copyText } from "./copyText";
 import { markImportant, markSections, trustOnlyHighlight } from "./highlight";
+import { COPY_BUTTON_CLASS, copyTargets } from "./sections";
 import { activeEditorTarget } from "../editor/Editor";
 import { replaceDocument, replaceInputMacros } from "../editor/inputMacro";
 import { isCppPath, isPythonPath } from "../editor/language";
@@ -80,26 +81,16 @@ function renderMath(container: HTMLElement) {
   });
 }
 
-// 見出しが「入力例 N」「出力例 N」の区画（Rust 側がサンプルを読む区画と同じ。problem.rs）
-const SAMPLE_HEADING = /^(入力例|出力例)\s*\d+$/;
-
 // 入力例・出力例の見出しの右に「コピー」ボタンを足す（Phase 11 作業 1。D-177）。
-// 中身は数式を描く前に読んでおく。ボタンは画面側で作る要素で、問題文の HTML（Rust 側の無害化）には足さない
+// 中身は数式を描く前に読んでおく。ボタンは画面側で作る要素で、問題文の HTML（Rust 側の無害化）には足さない。
+// 区画は sections.ts の見分け方（Phase 32。D-256。古い ABC の見出しの置き方も読む）。
+// 開発のときの React（StrictMode）は描画の後の処理を 2 回呼ぶので、ボタンがある見出しには足さない（copyTargets）
 function addCopyButtons(container: HTMLElement) {
-  for (const section of container.querySelectorAll("section")) {
-    const heading = section.querySelector("h3");
-    const pre = section.querySelector("pre");
-    // 開発のときの React（StrictMode）は描画の後の処理を 2 回呼ぶので、ボタンがあれば足さない
-    if (!heading || !pre || heading.querySelector(".sample-copy")) {
-      continue;
-    }
-    if (!SAMPLE_HEADING.test(heading.textContent?.trim() ?? "")) {
-      continue;
-    }
+  for (const { title: heading, pre } of copyTargets(container)) {
     const text = (pre.textContent ?? "").replace(/\r\n/g, "\n");
     const button = document.createElement("button");
     button.type = "button";
-    button.className = "sample-copy";
+    button.className = COPY_BUTTON_CLASS;
     button.textContent = "コピー";
     let timer: ReturnType<typeof setTimeout> | null = null;
     button.addEventListener("click", () => {
