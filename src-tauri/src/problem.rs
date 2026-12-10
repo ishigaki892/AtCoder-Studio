@@ -16,7 +16,7 @@ use std::process::Command;
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
-use dom_query::Document;
+use dom_query::{Document, NodeRef, Selection};
 use serde::{Deserialize, Serialize};
 
 use crate::session::Client;
@@ -208,6 +208,38 @@ fn squash(text: &str) -> String {
     text.split_whitespace().collect::<Vec<_>>().join(" ")
 }
 
+// 問題文の区画（Phase 32。D-256・F17 の 2）。root の中の h3 ごとに、親から上へたどり、その h3 だけを含む、
+// いちばん近い祖先の要素を区画とする。root そのものまでは上がらず、見つからない h3（h3 が 2 つ以上入った要素に
+// 先に当たったもの）は使わない。見出しは h3 の文字の空白をまとめたもの。並びは文書の順。
+// 古い ABC（ABC001〜041 など）の 3 通りの作り（div.part > h3＋section・div.part > section > h3・section > h3）と、
+// 今の作り（div.part > section > h3）を同じに扱う。画面の src/panels/sections.ts も同じ決め方
+pub(crate) fn sections<'a>(root: &NodeRef<'a>) -> Vec<(String, NodeRef<'a>)> {
+    let headings = |node: &NodeRef| node.descendants_it().filter(|n| n.has_name("h3")).count();
+    let mut found = Vec::new();
+    for heading in root.descendants_it().filter(|n| n.has_name("h3")) {
+        let mut current = heading.parent();
+        while let Some(node) = current {
+            if node.id == root.id || headings(&node) != 1 {
+                break;
+            }
+            if node.is_element() {
+                found.push((squash(heading.text().as_ref()), node));
+                break;
+            }
+            current = node.parent();
+        }
+    }
+    found
+}
+
+// 読み直した問題文の断片（body の中）の区画
+pub(crate) fn fragment_sections(document: &Document) -> Vec<(String, NodeRef<'_>)> {
+    match document.select("body").nodes().first() {
+        Some(body) => sections(body),
+        None => Vec::new(),
+    }
+}
+
 // 問題ページの HTML から問題を読み取る（ページの作りは 01 §2）
 pub fn parse_problem(html: &str) -> Result<Problem, String> {
     let document = Document::from(html);
@@ -241,8 +273,14 @@ pub fn parse_problem(html: &str) -> Result<Problem, String> {
     let time_limit = value(time_part);
     let memory_limit = value(memory_part);
 
-    // 問題文（日本語）
-    let statement = document.select("#task-statement .lang-ja");
+    // 問題文（日本語）。lang-ja がなければ（古い ABC など。Phase 32。D-256）、最初の #task-statement
+    // （入れ子のときは外側。内側はその中に入るので、問題文は 1 回だけになる）
+    let lang_ja = document.select("#task-statement .lang-ja");
+    let statement = if lang_ja.exists() {
+        lang_ja
+    } else {
+        document.select("#task-statement").first()
+    };
     if !statement.exists() {
         return Err(
             "問題文（日本語）が見つかりません（ページの作りが変わった可能性があります）"
@@ -256,8 +294,10 @@ pub fn parse_problem(html: &str) -> Result<Problem, String> {
     // 2026-10-25 に、保存した問題で確かめた）ので、id では探さない
     let mut inputs: BTreeMap<u32, String> = BTreeMap::new();
     let mut outputs: BTreeMap<u32, String> = BTreeMap::new();
-    for section in statement.select("section").iter() {
-        let heading = squash(section.select("h3").first().text().as_ref());
+    // 区画は sections で見分ける（Phase 32。D-256）
+    let regions = statement.nodes().iter().flat_map(sections);
+    for (heading, section) in regions {
+        let section = Selection::from(section);
         let (found, rest) = if let Some(rest) = heading.strip_prefix("入力例") {
             (&mut inputs, rest)
         } else if let Some(rest) = heading.strip_prefix("出力例") {
@@ -317,10 +357,10 @@ pub struct Tolerance {
 // 「絶対誤差」「相対誤差」のどちらも書いていなければ、両方とする【推測】
 pub fn output_tolerance(statement_html: &str) -> Option<Tolerance> {
     let document = Document::from(statement_html);
-    let section = document
-        .select("section")
-        .iter()
-        .find(|section| squash(section.select("h3").first().text().as_ref()) == "出力")?;
+    // 区画は sections で見分ける（Phase 32。D-256）
+    let (_, section) = fragment_sections(&document)
+        .into_iter()
+        .find(|(heading, _)| heading == "出力")?;
     let text = squash(section.text().as_ref());
     if !text.contains("誤差") {
         return None;
@@ -959,6 +999,176 @@ mod tests {
             parse_problem(&empty_sample)
                 .unwrap_err()
                 .contains("「入力例 2」")
+        );
+    }
+
+    // 古い ABC の問題ページ（Phase 32。D-256）。lang-ja がなく、見出しの置き方が 3 通りある。
+    // 作りは D-256 の説明（div.part > h3＋section・#task-statement の入れ子と div.part > section > h3・section > h3）から、
+    // 偽の問題名・偽の中身で作った（実際のページは読んでいない。AtCoder の文は写していない）。
+    // 画面のテスト（tests/sections.test.ts）も、同じ 3 通りの形（無害化のあとの形）を使う
+    fn old_page(statement: &str) -> String {
+        format!(
+            "<html><body>\n<span class=\"h2\">\n    A - 偽の問題\n</span>\n\
+             <p>実行時間制限: 2 sec / メモリ制限: 64 MB</p>\n{statement}\n</body></html>"
+        )
+    }
+
+    // 1 つ目：div.part の直下に h3 があり、中身は隣の section（abc001_1 の形）
+    const OLD_HEADING_OUTSIDE: &str = r#"<div id="task-statement">
+<div class="part"><h3>問題文</h3><section><p>偽の文その一 <var>N</var></p></section></div>
+<div class="part"><h3>制約</h3><section><ul><li><var>1 \leq N \leq 100</var></li></ul></section></div>
+<div class="part"><h3>入力</h3><section><p>入力は以下の形式で与えられる。</p><pre><var>N</var>
+</pre></section></div>
+<div class="part"><h3>出力</h3><section><p>答えを出力せよ。誤差は <var>10^{-6}</var> まで許される。</p></section></div>
+<hr>
+<div class="part"><h3>入力例 1</h3><section><pre>1
+</pre></section></div>
+<div class="part"><h3>出力例 1</h3><section><pre>2
+</pre><p>説明の中の例：</p><pre>not a sample</pre></section></div>
+<div class="part"><h3>入力例 2</h3><section><pre>3</pre></section></div>
+<div class="part"><h3>出力例 2</h3><section><pre>4</pre></section></div>
+<div class="part"><h3>入力例 3</h3><section><pre>5</pre></section></div>
+<div class="part"><h3>出力例 3</h3><section><pre>6</pre></section></div>
+</div>"#;
+
+    // 2 つ目：#task-statement が入れ子で、見出しは div.part > section > h3（abc020_a の形）
+    const OLD_NESTED: &str = r#"<div id="task-statement"><div id="task-statement">
+<div class="part"><section><h3>問題文</h3><p>偽の文その二 <var>N</var></p></section></div>
+<div class="part"><section><h3>制約</h3><ul><li><var>1 \leq N \leq 100</var></li></ul></section></div>
+<div class="part"><section><h3>入力</h3><p>入力は以下の形式で与えられる。</p><pre><var>N</var>
+</pre></section></div>
+<div class="part"><section><h3>入力例 1</h3><pre>7</pre></section></div>
+<div class="part"><section><h3>出力例 1</h3><pre>8</pre></section></div>
+<div class="part"><section><h3>入力例 2</h3><pre>9</pre></section></div>
+<div class="part"><section><h3>出力例 2</h3><pre>10</pre></section></div>
+</div></div>"#;
+
+    // 3 つ目：div.part がなく、section > h3（abc041_a の形）
+    const OLD_NO_PART: &str = r#"<div id="task-statement">
+<section><h3>問題文</h3><p>偽の文その三 <var>N</var></p></section>
+<section><h3>制約</h3><ul><li><var>1 \leq N \leq 100</var></li></ul></section>
+<section><h3>入力</h3><p>入力は以下の形式で与えられる。</p><pre><var>N</var>
+</pre></section>
+<section><h3>入力例 1</h3><pre>11</pre></section>
+<section><h3>出力例 1</h3><pre>12</pre></section>
+<section><h3>入力例 2</h3><pre>13</pre></section>
+<section><h3>出力例 2</h3><pre>14</pre></section>
+<section><h3>入力例 3</h3><pre>15</pre></section>
+<section><h3>出力例 3</h3><pre>16</pre></section>
+</div>"#;
+
+    fn samples_of(pairs: &[(&str, &str)]) -> Vec<Sample> {
+        pairs
+            .iter()
+            .map(|(input, output)| Sample {
+                input: format!("{input}\n"),
+                output: format!("{output}\n"),
+            })
+            .collect()
+    }
+
+    // AC32-01：見出しが section の外の形
+    #[test]
+    fn reads_an_old_page_with_headings_outside_the_sections() {
+        let problem = parse_problem(&old_page(OLD_HEADING_OUTSIDE)).unwrap();
+        assert_eq!(problem.title, "A - 偽の問題");
+        assert_eq!(problem.time_limit, "2 sec");
+        assert_eq!(problem.memory_limit, "64 MB");
+        assert_eq!(problem.statement_html.matches("偽の文その一").count(), 1);
+        assert_eq!(
+            problem.samples,
+            samples_of(&[("1", "2"), ("3", "4"), ("5", "6")])
+        );
+        // 出力の誤差も、h3 の隣の section から読む
+        assert_eq!(
+            output_tolerance(&problem.statement_html),
+            Some(Tolerance {
+                abs: true,
+                rel: true,
+                exponent: 6
+            })
+        );
+    }
+
+    // AC32-02：#task-statement の入れ子。問題文は 1 回だけ入り、サンプルは 2 つ
+    #[test]
+    fn reads_an_old_page_with_nested_statements_once() {
+        let problem = parse_problem(&old_page(OLD_NESTED)).unwrap();
+        assert_eq!(problem.statement_html.matches("偽の文その二").count(), 1);
+        assert_eq!(problem.statement_html.matches("<h3>問題文</h3>").count(), 1);
+        assert_eq!(problem.samples, samples_of(&[("7", "8"), ("9", "10")]));
+    }
+
+    // AC32-03：div.part がない形
+    #[test]
+    fn reads_an_old_page_without_parts() {
+        let problem = parse_problem(&old_page(OLD_NO_PART)).unwrap();
+        assert_eq!(problem.statement_html.matches("偽の文その三").count(), 1);
+        assert_eq!(
+            problem.samples,
+            samples_of(&[("11", "12"), ("13", "14"), ("15", "16")])
+        );
+    }
+
+    // 区画の見分け方（F17 の 2）：見出しと、区画の要素の名前
+    fn section_names(html: &str) -> Vec<(String, String)> {
+        let document = Document::from(html);
+        fragment_sections(&document)
+            .into_iter()
+            .map(|(heading, node)| {
+                let name = node.node_name().map(|n| n.to_string()).unwrap_or_default();
+                (heading, name)
+            })
+            .collect()
+    }
+
+    fn pairs(list: &[(&str, &str)]) -> Vec<(String, String)> {
+        list.iter()
+            .map(|(a, b)| (a.to_string(), b.to_string()))
+            .collect()
+    }
+
+    #[test]
+    fn finds_the_section_of_each_heading() {
+        // 1 つ目の形：区画は h3 と section を包む div
+        let names = section_names(OLD_HEADING_OUTSIDE);
+        assert_eq!(names.len(), 10);
+        assert_eq!(names[0], ("問題文".to_string(), "div".to_string()));
+        assert_eq!(names[9], ("出力例 3".to_string(), "div".to_string()));
+        // 2 つ目・3 つ目の形：区画は section
+        for html in [OLD_NESTED, OLD_NO_PART] {
+            let names = section_names(html);
+            assert!(names.iter().all(|(_, name)| name == "section"), "{names:?}");
+            assert_eq!(names[0].0, "問題文");
+        }
+        // 今の形（F17 の足す条件 b）：div.io-style の中に「入力」「出力」の 2 つの div.part があっても、
+        // それぞれの区画は io-style でなく、それぞれの section
+        let now = r#"<div class="part"><section><h3>問題文</h3><p>偽の文</p></section></div>
+<div class="io-style">
+<div class="part"><section><h3>入力</h3><pre><var>N</var></pre></section></div>
+<div class="part"><section><h3>出力</h3><p>答え</p></section></div>
+</div>"#;
+        assert_eq!(
+            section_names(now),
+            pairs(&[
+                ("問題文", "section"),
+                ("入力", "section"),
+                ("出力", "section")
+            ])
+        );
+    }
+
+    #[test]
+    fn leaves_headings_without_their_own_section() {
+        // 根（断片では body）の直下の h3 は、根まで上がらないので区画なし（F17 の 2）
+        assert_eq!(section_names("<h3>入力例 1</h3><pre>1</pre>"), pairs(&[]));
+        // h3 が 2 つ入った要素は、どちらの区画にもしない。内側に自分だけの要素がある h3 は、その要素
+        assert_eq!(
+            section_names(
+                "<div><h3>入力例 1</h3><h3>出力例 1</h3><pre>1</pre></div>\
+                 <div><div><h3>入力例 2</h3><pre>2</pre></div><h3>出力例 2</h3></div>"
+            ),
+            pairs(&[("入力例 2", "div")])
         );
     }
 
