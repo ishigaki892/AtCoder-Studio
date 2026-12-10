@@ -12,7 +12,7 @@
 
 use std::collections::{HashMap, HashSet};
 
-use dom_query::{Document, NodeRef};
+use dom_query::{Document, NodeRef, Selection};
 use serde::Serialize;
 
 use crate::language::Language;
@@ -1230,8 +1230,9 @@ pub fn generate_for(
     let document = Document::from(statement_html);
     let mut pres: Vec<Vec<Vec<Item>>> = Vec::new();
     let mut constraints: Vec<String> = Vec::new();
-    for section in document.select("section").iter() {
-        let heading = squash(section.select("h3").first().text().as_ref());
+    // 区画は problem.rs の sections で見分ける（Phase 32。D-256。古い ABC の見出しの置き方も読む）
+    for (heading, section) in crate::problem::fragment_sections(&document) {
+        let section = Selection::from(section);
         if heading == "入力" && pres.is_empty() {
             pres = section
                 .select("pre")
@@ -2273,6 +2274,49 @@ mod tests {
              <div class=\"part\"><section><h3>入力</h3><p>入力は以下の形式で与えられる。</p>{pres}</section></div>\
              <div class=\"part\"><section><h3>入力例 1</h3><pre>1</pre></section></div>"
         )
+    }
+
+    // 古い ABC の問題文（Phase 32。D-256）：見出しの置き方が違っても、今の形と同じものを作る。
+    // 形は problem.rs のテストと同じ 3 通り（偽の中身。AtCoder の文は写していない）
+    #[test]
+    fn reads_old_statements_like_the_current_ones() {
+        let pre = "<var>N</var> <var>M</var>\n<var>A_1</var> <var>\\ldots</var> <var>A_N</var>\n";
+        let limits =
+            "<li><var>1 \\leq N, M \\leq 100</var></li><li><var>-10 \\leq A_i \\leq 10</var></li>";
+        let input = "2 5\n-1 3\n";
+        let now = generate(
+            &statement(
+                &[pre],
+                &["1 \\leq N, M \\leq 100", "-10 \\leq A_i \\leq 10"],
+            ),
+            &[sample(input)],
+        )
+        .unwrap();
+        assert!(now.complete);
+        let olds = [
+            // div.part の直下に h3、中身は隣の section
+            format!(
+                "<div class=\"part\"><h3>制約</h3><section><ul>{limits}</ul></section></div>\
+                 <div class=\"part\"><h3>入力</h3><section><p>入力は以下の形式で与えられる。</p><pre>{pre}</pre></section></div>\
+                 <div class=\"part\"><h3>入力例 1</h3><section><pre>1</pre></section></div>"
+            ),
+            // #task-statement の入れ子（読み直した断片では、中の div）と div.part > section > h3
+            format!(
+                "<div><div class=\"part\"><section><h3>制約</h3><ul>{limits}</ul></section></div>\
+                 <div class=\"part\"><section><h3>入力</h3><pre>{pre}</pre></section></div></div>"
+            ),
+            // div.part がなく section > h3
+            format!(
+                "<section><h3>制約</h3><ul>{limits}</ul></section>\
+                 <section><h3>入力</h3><pre>{pre}</pre></section>"
+            ),
+        ];
+        for html in &olds {
+            let old = generate(html, &[sample(input)]).unwrap();
+            assert_eq!(old.solve, now.solve, "{html}");
+            assert_eq!(old.complete, now.complete, "{html}");
+            assert_eq!(old.notes, now.notes, "{html}");
+        }
     }
 
     #[test]
