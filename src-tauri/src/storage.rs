@@ -54,10 +54,17 @@ pub struct Layout {
     // 前の版の state.json にはないので、なければ空
     #[serde(default)]
     pub past_joi: String,
+    // エディタのミニマップを開いているか（D-279）。前の版の state.json にはないので、なければ開いている
+    #[serde(default = "default_minimap_visible")]
+    pub minimap_visible: bool,
 }
 
 fn default_sidebar_view() -> String {
     "files".to_string()
+}
+
+fn default_minimap_visible() -> bool {
+    true
 }
 
 // state.json の中身。作業領域のパスは Rust 側だけが扱う（WebView には名前だけを渡す。D-065）
@@ -1108,6 +1115,7 @@ mod tests {
                 past_problems: "active".to_string(),
                 settings_tab: "open".to_string(),
                 past_joi: "joi-ho".to_string(),
+                minimap_visible: false,
             },
             workspace: Some(PathBuf::from("/tmp/ws")),
             tabs: vec!["src/main.rs".to_string()],
@@ -1147,6 +1155,23 @@ mod tests {
             panic!("読めない");
         };
         assert_eq!(state.layout.sidebar_view, "files");
+    }
+
+    #[test]
+    fn loads_state_without_minimap_visible() {
+        // ミニマップより前の state.json（minimapVisible がない）も読め、ミニマップは開いている（D-279）
+        let dir = TempDir::new("old-state-minimap");
+        ensure_dir(&dir.0).unwrap();
+        let mut value = serde_json::to_value(sample_state()).unwrap();
+        value["layout"]
+            .as_object_mut()
+            .unwrap()
+            .remove("minimapVisible");
+        fs::write(dir.0.join(STATE_FILE), value.to_string()).unwrap();
+        let Ok(Loaded::Ok(state)) = load_state(&dir.0) else {
+            panic!("読めない");
+        };
+        assert!(state.layout.minimap_visible);
     }
 
     #[test]

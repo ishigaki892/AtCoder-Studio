@@ -419,6 +419,8 @@ function App() {
     ratio: BOTTOM_RIGHT_PANEL_RATIO,
     visible: true,
   });
+  // エディタのミニマップを開いているか（D-279。すべてのタブで共通）
+  const [minimapVisible, setMinimapVisible] = useState(true);
 
   const centerColumnRef = useRef<HTMLDivElement>(null);
   const rightColumnRef = useRef<HTMLDivElement>(null);
@@ -1483,6 +1485,7 @@ function App() {
           setRightColumn({ width: l.rightWidth, visible: l.rightVisible });
           setBottomPanel({ ratio: l.bottomRatio, visible: l.bottomVisible });
           setBottomRightPanel({ ratio: l.bottomRightRatio, visible: l.bottomRightVisible });
+          setMinimapVisible(l.minimapVisible);
         }
         if (startup.workspaceName) {
           setWorkspaceName(startup.workspaceName);
@@ -1967,6 +1970,7 @@ function App() {
         pastProblems: extraState("past"),
         settingsTab: extraState("settings"),
         pastJoi,
+        minimapVisible,
       },
       // 読み取り専用のタブ（作業領域の外のソース）と、アプリのフォルダのファイルのタブ（D-247）は、再起動では戻さない
       tabs.tabs.filter((tab) => !tab.readOnly && !isAppKey(tab.path)).map((tab) => tab.path),
@@ -2001,6 +2005,7 @@ function App() {
     extraOpen,
     extraActive,
     pastJoi,
+    minimapVisible,
   ]);
 
   // ウィンドウを閉じる・アプリを終える前に、未保存のタブと state.json を保存する（D-084）。
@@ -2397,6 +2402,8 @@ function App() {
             onUpdate={tabs.update}
             reveal={reveal}
             stoppedLine={stoppedLine}
+            minimapOpen={minimapVisible}
+            onMinimapToggle={setMinimapVisible}
           />
           </PaneBoundary>
         </main>

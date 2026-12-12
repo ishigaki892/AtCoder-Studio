@@ -19,6 +19,8 @@ export type Layout = {
   settingsTab: string;
   // 「過去問」の「JOI」で選んでいた小分け（Phase 36。D-260）。前の版の state.json にはない（知らない値は一次予選）
   pastJoi: string;
+  // エディタのミニマップを開いているか（D-279）。前の版の state.json にはないが、Rust 側でなければ開いているとする
+  minimapVisible: boolean;
 };
 
 export type LoadedKeyBinding = {

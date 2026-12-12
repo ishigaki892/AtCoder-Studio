@@ -115,6 +115,13 @@ export const COLOR_GROUPS: { title: string; items: { name: string; label: string
       { name: "fullwidth-space-bg", label: "全角スペースの背景" },
     ],
   },
+  {
+    title: "ミニマップ",
+    items: [
+      { name: "minimap-slider", label: "見えている範囲" },
+      { name: "minimap-slider-hover", label: "見えている範囲（マウスを乗せたとき）" },
+    ],
+  },
 ];
 
 const COLOR_NAMES = new Set(COLOR_GROUPS.flatMap((group) => group.items.map((item) => item.name)));

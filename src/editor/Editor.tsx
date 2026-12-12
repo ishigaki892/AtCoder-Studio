@@ -21,6 +21,8 @@ import { japanesePhrases } from "./phrases";
 import { indentRainbow } from "./indentRainbow";
 import { errorLens } from "./errorLens";
 import { fullWidthSpace } from "./fullWidthSpace";
+import { minimap, setMinimapOpen, setMinimapToggle } from "./minimap";
+import { SYNTAX_COLORS } from "./syntaxColors";
 import { keepScrollOnClickFocus } from "./clickFocus";
 import { publishCursor } from "./breadcrumbTrail";
 import {
@@ -128,26 +130,59 @@ const editorTheme = EditorView.theme(
       backgroundColor: "var(--debug-stopped-line)",
       backgroundImage: "none",
     },
+    // ミニマップ（D-279）。エディタの右に置き（位置と幅は minimap.ts が決める）、畳むと細い帯にする
+    ".cm-minimap": {
+      position: "absolute",
+      right: "0",
+      backgroundColor: "var(--bg-base)",
+      userSelect: "none",
+    },
+    ".cm-minimap-canvas": {
+      display: "block",
+    },
+    ".cm-minimap-closed": {
+      borderLeft: "1px solid var(--border)",
+      boxSizing: "border-box",
+    },
+    // 開く・畳むボタン。枠と背景を付けて、図の上でもボタンと分かるようにする。右端の 3px は
+    // ペインの境目をつかむ範囲（App.css の .splitter-vertical::after）と重なるので、そこから離す
+    ".cm-minimap-toggle": {
+      position: "absolute",
+      top: "4px",
+      right: "6px",
+      display: "flex",
+      alignItems: "center",
+      justifyContent: "center",
+      width: "18px",
+      height: "20px",
+      padding: "0",
+      border: "1px solid var(--bg-list-selected)",
+      borderRadius: "3px",
+      background: "var(--bg-toolbar)",
+      color: "var(--fg-default)",
+      cursor: "pointer",
+    },
+    ".cm-minimap-closed .cm-minimap-toggle": {
+      right: "3px",
+    },
+    ".cm-minimap-toggle svg": {
+      display: "block",
+    },
+    ".cm-minimap-toggle:hover": {
+      color: "var(--fg-strong)",
+      backgroundColor: "var(--bg-list-selected)",
+    },
+    ".cm-minimap-toggle:focus-visible": {
+      outline: "1px solid var(--accent-focus)",
+    },
   },
   { dark: true },
 );
 
-// 構文の色（01 §13.2 のシンタックスハイライトの推定値）。名前空間（use proconio::input の proconio、
-// Vec::new の Vec など）は型と同じ色（D-192。VS Code の Dark Modern も同じ色）
-const highlightStyle = HighlightStyle.define([
-  { tag: tags.keyword, color: "var(--syntax-keyword)" },
-  { tag: tags.definitionKeyword, color: "var(--syntax-keyword-definition)" },
-  { tag: [tags.typeName, tags.className, tags.namespace], color: "var(--syntax-type)" },
-  { tag: tags.number, color: "var(--syntax-number)" },
-  { tag: [tags.lineComment, tags.blockComment], color: "var(--syntax-comment)" },
-  {
-    tag: [tags.function(tags.variableName), tags.function(tags.propertyName)],
-    color: "var(--syntax-function)",
-  },
-  { tag: tags.macroName, color: "var(--syntax-macro)" },
-  { tag: [tags.string, tags.character], color: "var(--syntax-string)" },
-  { tag: tags.variableName, color: "var(--syntax-variable)" },
-]);
+// 構文の色。決まりはミニマップと共通（syntaxColors.ts）
+const highlightStyle = HighlightStyle.define(
+  SYNTAX_COLORS.map(({ tag, variable }) => ({ tag, color: `var(${variable})` })),
+);
 
 // Rust の言語。パスつきの呼び出し（Vec::new の new、std::cmp::max の max）の最後の名前も関数として色を付ける
 // （@lezer/rust は、パスのない呼び出しの名前だけを関数とする。D-192）
@@ -232,6 +267,7 @@ export function createEditorState(
       indentRainbow,
       fullWidthSpace,
       errorLens,
+      minimap,
       keepScrollOnClickFocus,
       lspCompartment.of([]),
       options?.snippets === true && !readOnly ? snippetCompletions(language) : [],
@@ -252,6 +288,9 @@ type Props = {
   reveal: Reveal | null;
   // デバッグで止まった行（D-146 2.6）。なければ null
   stoppedLine: StoppedLine | null;
+  // ミニマップを開いているか（D-279。すべてのタブで共通）と、ミニマップのボタンで開く・畳むときに呼ぶもの
+  minimapOpen: boolean;
+  onMinimapToggle: (open: boolean) => void;
 };
 
 export type Reveal = { key: string; line: number; column: number | null; seq: number };
@@ -293,13 +332,24 @@ export function toggleBreakpointAtCursor() {
 }
 
 // コードエディタ（CodeMirror 6）。エディタは 1 つだけ置き、タブを切り替えるときに状態を入れ替える
-function Editor({ activeKey, stateOf, lspEnabled, onUpdate, reveal, stoppedLine }: Props) {
+function Editor({ activeKey, stateOf, lspEnabled, onUpdate, reveal, stoppedLine, minimapOpen, onMinimapToggle }: Props) {
   const containerRef = useRef<HTMLDivElement>(null);
   const viewRef = useRef<EditorView | null>(null);
   const keyRef = useRef(activeKey);
   const lspEnabledRef = useRef(lspEnabled);
   const onUpdateRef = useRef(onUpdate);
   onUpdateRef.current = onUpdate;
+  const onMinimapToggleRef = useRef(onMinimapToggle);
+  onMinimapToggleRef.current = onMinimapToggle;
+
+  // ミニマップを開く・畳む（D-279）。ボタンで変えたら App.tsx に知らせ、App.tsx の値をミニマップに入れる
+  useEffect(() => {
+    setMinimapToggle((open) => onMinimapToggleRef.current(open));
+    return () => setMinimapToggle(null);
+  }, []);
+  useEffect(() => {
+    setMinimapOpen(minimapOpen);
+  }, [minimapOpen]);
 
   // エディタを一度だけ作る
   useEffect(() => {

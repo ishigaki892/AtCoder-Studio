@@ -103,6 +103,9 @@
   /* 全角スペースの印（D-274）。点線の枠と背景。利用者が設定で変えられる */
   --fullwidth-space: rgba(255, 140, 60, 0.9);
   --fullwidth-space-bg: rgba(255, 140, 60, 0.18);
+  /* ミニマップの、今エディタに見えている範囲の帯（D-279。仮の値）。利用者が設定で変えられる */
+  --minimap-slider: rgba(121, 121, 121, 0.2);
+  --minimap-slider-hover: rgba(121, 121, 121, 0.35);
 
   /* 検索の当たり（Phase 12 作業 2。D-183。Dark Modern の editor.findMatchBackground を半透明にしたもの） */
   --search-hit: rgba(158, 106, 3, 0.55);
