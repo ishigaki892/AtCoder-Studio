@@ -12,8 +12,8 @@ type Props = {
   debug: ButtonView;
   // 「提出」（Phase 6。D-148 §2.2）。「デバッグ」の右に、少し間をあけて置く
   submit: ButtonView;
-  // 提出する問題（例：「awc0186_a」）。有効なボタンのツールチップに出す
-  submitLabel: string | null;
+  // 有効な「提出」（ローカル版では「コードをコピー」）のツールチップ
+  submitHint: string;
   // デバッグ中なら、「デバッグ」の代わりに並べるボタン（D-146 2.5）。デバッグしていなければ null
   debugging: ReturnType<typeof debugButtons> | null;
   // 有効なボタンのツールチップに出す実行の対象（例：「abc の a」）
@@ -75,7 +75,7 @@ function RunButtons({
   complexity,
   debug,
   submit,
-  submitLabel,
+  submitHint,
   debugging,
   targetLabel,
   onRun,
@@ -137,7 +137,7 @@ function RunButtons({
       <span className="submit-gap">
         <RunButton
           view={submit}
-          hint={`${withShortcut("提出", "submit")}${submitLabel ? `・AtCoder に提出：${submitLabel}（送る前に確かめます）` : ""}`}
+          hint={submitHint}
           onClick={onSubmit}
           className="submit-button"
         />

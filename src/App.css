@@ -679,6 +679,17 @@ body.dragging-horizontal * {
   font: inherit;
 }
 
+/* 問題の数（ローカル版。D-281） */
+.contest-creator-count {
+  flex: 0 0 32px;
+  text-align: right;
+}
+
+.contest-creator-unit {
+  flex: none;
+  color: var(--fg-secondary);
+}
+
 .contest-creator-input:disabled {
   color: var(--fg-muted);
 }
@@ -3455,6 +3466,31 @@ body.hide-breadcrumbs .breadcrumbs {
   color: var(--fg-secondary);
   text-overflow: ellipsis;
   white-space: nowrap;
+}
+
+/* ローカル版の右の欄（D-280）。メモを欄の下まで伸ばす */
+.local-problem {
+  display: flex;
+  flex-direction: column;
+  box-sizing: border-box;
+  min-height: 100%;
+}
+
+.local-problem .problem-title-row {
+  justify-content: space-between;
+}
+
+.local-problem .problem-clock {
+  margin-left: 0;
+}
+
+.local-problem .memo-editor {
+  flex: 1 1 auto;
+  margin-top: 10px;
+}
+
+.local-problem .memo-text {
+  flex: 1 1 auto;
 }
 
 /* 問題文の欄の経過時間（Phase 42。D-266）。制限の行の diff の後ろ */

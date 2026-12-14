@@ -86,12 +86,17 @@ pub fn clear_ide_env(command: &mut Command) {
 
 // 利用者のプロジェクトで cargo・rustc を動かすコマンドを作る。D-104 の変数を外したうえで、
 // rustup が手元にない版を自動で取得しないように RUSTUP_AUTO_INSTALL=0 を付ける（D-107）。
-// 利用者が自分で RUSTUP_AUTO_INSTALL を設定していれば、その値を使う
+// 通常版では、利用者が自分で RUSTUP_AUTO_INSTALL を設定していれば、その値を使う。
+// ローカル版では、cargo・rustup に通信させない（D-282）。どちらの変数も、利用者の設定より優先する
+// （CARGO_NET_OFFLINE は .cargo/config.toml の net.offline にも勝つ）。rust-analyzer が動かす cargo にも引き継がれる
 pub fn cargo_command(program: &Path, dir: &Path) -> Command {
     let mut command = Command::new(program);
     command.current_dir(dir);
     clear_ide_env(&mut command);
-    if std::env::var_os("RUSTUP_AUTO_INSTALL").is_none() {
+    if cfg!(not(feature = "online")) {
+        command.env("CARGO_NET_OFFLINE", "true");
+        command.env("RUSTUP_AUTO_INSTALL", "0");
+    } else if std::env::var_os("RUSTUP_AUTO_INSTALL").is_none() {
         command.env("RUSTUP_AUTO_INSTALL", "0");
     }
     command
@@ -99,6 +104,18 @@ pub fn cargo_command(program: &Path, dir: &Path) -> Command {
 
 // cargo・rustc の失敗の説明に、いつも添える文（D-107。エラーの文字列からは判断しない）
 pub const TOOLCHAIN_HINT: &str = "rust-toolchain.toml で手元にない版を指定している場合、IDE はその版を取得しません。ターミナルで rustup toolchain install <版> を実行してください。";
+
+// コンパイルエラーではないビルドの失敗に添える文。ローカル版では、クレートが手元にないときの直し方も出す（D-282）。
+// dir はパッケージのフォルダ
+pub fn build_hint(dir: &Path) -> String {
+    if cfg!(feature = "online") {
+        return TOOLCHAIN_HINT.to_string();
+    }
+    format!(
+        "手元にないクレートを使っている場合、IDE の cargo は通信しないので取得できません。ネットワークにつないで、ターミナルで次のフォルダに移り、cargo fetch を一度実行してください：{}\n{TOOLCHAIN_HINT}",
+        dir.display()
+    )
+}
 
 // AtCoder のジャッジの版（D-097）。値を変えるときは、03a の確認をやり直してから、ここと D-097 を書き換える
 pub const JUDGE_VERSION: &str = "1.89.0";
@@ -592,6 +609,28 @@ mod tests {
             })
         );
         let _ = std::fs::remove_dir_all(&root);
+    }
+
+    // ローカル版の cargo・rust-analyzer には、いつも通信させない変数を渡す（D-282）。通常版では CARGO_NET_OFFLINE に触らない
+    #[test]
+    fn keeps_cargo_offline_only_in_the_local_edition() {
+        let command = cargo_command(Path::new("/usr/bin/true"), Path::new("/"));
+        let value = |name: &str| {
+            command
+                .get_envs()
+                .find(|(key, _)| *key == OsStr::new(name))
+                .map(|(_, value)| value.and_then(OsStr::to_str))
+        };
+        let hint = build_hint(Path::new("/ws/abc480/abc480_a"));
+        assert!(hint.contains(TOOLCHAIN_HINT));
+        if cfg!(feature = "online") {
+            assert_eq!(value("CARGO_NET_OFFLINE"), None);
+            assert!(!hint.contains("cargo fetch"));
+        } else {
+            assert_eq!(value("CARGO_NET_OFFLINE"), Some(Some("true")));
+            assert_eq!(value("RUSTUP_AUTO_INSTALL"), Some(Some("0")));
+            assert!(hint.contains("cargo fetch") && hint.contains("/ws/abc480/abc480_a"));
+        }
     }
 
     #[test]

@@ -64,6 +64,12 @@ export function createContestPackages(
   return invoke<ContestCreated>("create_contest_packages", { contest, onEvent: channel });
 }
 
+// 問題文なしで、コンテストの問題のフォルダを count 問ぶん作る（ローカル版。D-281）。言語は settings.json の
+// problem.language。すでにあるファイルは変えない
+export function createLocalContest(contest: string, count: number): Promise<ContestCreated> {
+  return invoke<ContestCreated>("create_local_contest", { contest, count });
+}
+
 // コンテストの問題を作るのを止める（今の問題を取り終えたところで止まる）
 export function stopScaffold(): Promise<void> {
   return invoke<void>("stop_scaffold");

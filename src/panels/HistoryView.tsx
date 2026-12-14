@@ -1,3 +1,4 @@
+import { ONLINE } from "../edition";
 import type { HistoryEntry, HistoryKind } from "../ipc/history";
 import { describeFinish } from "./runLog";
 
@@ -95,7 +96,7 @@ function HistoryView({ entries, onClear, onOpenSubmission, clearBlocked }: Props
                 <td>{KIND_LABELS[entry.kind]}</td>
                 <td>
                   {describeFinish(entry.finish)}
-                  {entry.finish.kind === "submitted" && entry.finish.submissionId !== null && (
+                  {ONLINE && entry.finish.kind === "submitted" && entry.finish.submissionId !== null && (
                     <>
                       {" "}
                       <button

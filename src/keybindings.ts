@@ -1,3 +1,5 @@
+import { ONLINE } from "./edition";
+
 // キー割り当ての表（D-052）。起動したときと、窓に戻って settings.json を読み直したときに、その内容で置き換える（作業 6・D-159）
 export type Command =
   | "toggleSidebar"
@@ -31,7 +33,7 @@ export type Command =
   // サイドバーの「ライブラリ」（Phase 46。D-271）
   | "showLibrary";
 
-export const COMMANDS: Command[] = [
+const ALL_COMMANDS: Command[] = [
   "toggleSidebar",
   "save",
   "closeTab",
@@ -56,6 +58,8 @@ export const COMMANDS: Command[] = [
   "showMemo",
   "showLibrary",
 ];
+// この版で使うコマンド。ローカル版には「コンテスト」がない（D-280。settings.json に割り当てがあれば、Rust 側が除く）
+export const COMMANDS: Command[] = ALL_COMMANDS.filter((command) => ONLINE || command !== "showContest");
 
 // コマンドの名前（知らせ・設定の画面で使う。docs/usage.md の「キーの割り当て」の表と同じ）
 export const COMMAND_LABELS: Record<Command, string> = {
@@ -74,7 +78,8 @@ export const COMMAND_LABELS: Record<Command, string> = {
   stepOver: "ステップオーバー",
   stepIn: "ステップイン",
   stepOut: "ステップアウト",
-  submit: "提出",
+  // ローカル版では、提出の代わりに「コードをコピー」（D-280）
+  submit: ONLINE ? "提出" : "コードをコピー",
   openSettings: "設定",
   showExplorer: "エクスプローラー",
   showSearch: "検索",
@@ -95,7 +100,7 @@ export type KeyBinding = {
 
 // 初期の割り当て（D-022・D-051）。src-tauri/src/storage.rs の default_key_bindings と同じ内容。
 // 提出（submit）は、初期の割り当てを置かない（D-148 §2.2）
-export const DEFAULT_KEY_BINDINGS: KeyBinding[] = [
+const ALL_DEFAULT_KEY_BINDINGS: KeyBinding[] = [
   // ⌘B：ファイル一覧の表示を切り替える
   { command: "toggleSidebar", key: "b", meta: true, ctrl: false, alt: false, shift: false },
   // ⌘S：開いているファイルをすぐ保存する
@@ -133,6 +138,10 @@ export const DEFAULT_KEY_BINDINGS: KeyBinding[] = [
   // ⇧⌘B サイドバーの「ライブラリ」（Phase 46。D-271）
   { command: "showLibrary", key: "b", meta: true, ctrl: false, alt: false, shift: true },
 ];
+
+export const DEFAULT_KEY_BINDINGS: KeyBinding[] = ALL_DEFAULT_KEY_BINDINGS.filter(({ command }) =>
+  COMMANDS.includes(command),
+);
 
 let keyBindings: KeyBinding[] = DEFAULT_KEY_BINDINGS;
 

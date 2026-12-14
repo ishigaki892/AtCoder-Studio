@@ -1,6 +1,7 @@
 // 設定の画面の部品（Phase 26。D-246）。設定1（SettingsDialog。窓に重ねる）と設定2（SettingsEditor。VS Code 風）で使い回す。
 // キーの割り当ての確かめ、キーの表・色の表（検索で行を絞れる）・スニペット・テンプレート・文字の大きさの欄
 import { useEffect, useMemo, useState } from "react";
+import { ONLINE } from "../edition";
 import { COLOR_GROUPS, defaultColor, joinColor, splitColor } from "../appearance";
 import { snippetsFile, type LoadedSnippets } from "../ipc/snippets";
 import type { Language } from "../ipc/workspace";
@@ -27,6 +28,12 @@ import {
 export type Keys = Omit<KeyBinding, "command">;
 // コマンドごとの割り当て。null は「なし」
 export type Assigned = Record<Command, Keys | null>;
+
+// ローカル版には問題文の欄がなく、右の欄に経過時間・記録・メモを出す（D-280）
+export const PROBLEM_SECTION_LABEL = ONLINE ? "問題文" : "問題";
+export const PROBLEM_SIZE_LABEL = ONLINE ? "問題文の文字の大きさ" : "右の欄の文字の大きさ";
+// 自作のライブラリを 1 つのファイルにまとめるとき
+const BUNDLE_WHEN = ONLINE ? "提出と「コードをコピー」のとき" : "「コードをコピー」のとき";
 
 export const MIN_FONT_SIZE = 8;
 export const MAX_FONT_SIZE = 32;
@@ -313,7 +320,7 @@ export function TemplatesSection({ onError }: { onError: (message: string) => vo
         </button>
       </div>
       <p className="settings-note">
-        「コンテストを作る」「この問題を作る」で作る問題の中身になります。アプリのフォルダの templates/ に次のファイルを置きます（フォルダがなければ、開くときに作ります）。
+        {ONLINE ? "「コンテストを作る」「この問題を作る」で作る問題の中身になります。" : "作る問題のフォルダと「白紙から解き直す」の中身になります。"}アプリのフォルダの templates/ に次のファイルを置きます（フォルダがなければ、開くときに作ります）。
       </p>
       <table className="settings-table">
         <tbody>
@@ -351,7 +358,7 @@ export function TemplatesSection({ onError }: { onError: (message: string) => vo
         </button>
       </div>
       <p className="settings-note">
-        C++ の自作のライブラリ（ヘッダー）を置きます（フォルダがなければ、開くときに作ります）。main.cpp に #include "segtree.hpp" のように書くと、手元のビルドではこのフォルダから読み、提出と「コードをコピー」のときに中身を展開して 1 つのファイルにします。main.cpp の隣のヘッダーも同じく展開します（隣のものが先）。
+        C++ の自作のライブラリ（ヘッダー）を置きます（フォルダがなければ、開くときに作ります）。main.cpp に #include "segtree.hpp" のように書くと、手元のビルドではこのフォルダから読み、{BUNDLE_WHEN}に中身を展開して 1 つのファイルにします。main.cpp の隣のヘッダーも同じく展開します（隣のものが先）。
       </p>
       {/* 自作の Rust のライブラリのクレート（Phase 29。D-251） */}
       <div className="settings-actions-row">
@@ -365,7 +372,7 @@ export function TemplatesSection({ onError }: { onError: (message: string) => vo
         </button>
       </div>
       <p className="settings-note">
-        Rust の自作のライブラリのクレートを置きます（このフォルダで cargo new --lib mylib のように作ります）。問題の Cargo.toml の [dependencies] に次の行を書くと（templates/dependencies.toml に書けば、作る問題すべてに入ります）、手元では依存として読み、提出と「コードをコピー」のときに mod として main.rs に入れて 1 つのファイルにします。
+        Rust の自作のライブラリのクレートを置きます（このフォルダで cargo new --lib mylib のように作ります）。問題の Cargo.toml の [dependencies] に次の行を書くと（templates/dependencies.toml に書けば、作る問題すべてに入ります）、手元では依存として読み、{BUNDLE_WHEN}に mod として main.rs に入れて 1 つのファイルにします。
       </p>
       {rust && rust.lines.length > 0 ? (
         <pre className="settings-code">{rust.lines.join("\n")}</pre>
@@ -384,7 +391,7 @@ export function TemplatesSection({ onError }: { onError: (message: string) => vo
         </button>
       </div>
       <p className="settings-note">
-        Python の自作のモジュール（mylib.py や、__init__.py のあるパッケージのフォルダ）を置きます（フォルダがなければ、開くときに作ります）。main.py に from mylib import f のように書くと、手元の実行・テスト・デバッグではこのフォルダから読み、提出と「コードをコピー」のときに中身を main.py に埋め込んで 1 つのファイルにします。main.py の隣のモジュールも同じく埋め込みます（隣のものが先）。
+        Python の自作のモジュール（mylib.py や、__init__.py のあるパッケージのフォルダ）を置きます（フォルダがなければ、開くときに作ります）。main.py に from mylib import f のように書くと、手元の実行・テスト・デバッグではこのフォルダから読み、{BUNDLE_WHEN}に中身を main.py に埋め込んで 1 つのファイルにします。main.py の隣のモジュールも同じく埋め込みます（隣のものが先）。
       </p>
     </div>
   );
@@ -445,7 +452,7 @@ export const MAX_FOLLOW = 30;
 
 const FOLLOW_ID = /^[A-Za-z0-9_]{1,16}$/;
 
-export const FOLLOW_NOTE =
+export const FOLLOW_NOTE = !ONLINE ? "" :
   "右下の「追跡」のタブで、問題文の欄の問題のコンテストの順位表から、自分とこのユーザーの順位・得点・問題ごとの結果を出します。1 行に 1 人、30 人まで。ID は AtCoder に送らず、読んだ順位表から手元で取り出します。";
 
 export function FollowUsersField({ follow, onChange }: { follow: string[]; onChange: (follow: string[]) => void }) {

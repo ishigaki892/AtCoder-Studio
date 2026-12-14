@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import "./styles/tokens.css";
 import "./App.css";
+import { ONLINE } from "./edition";
 import Splitter from "./layout/Splitter";
 import {
   ACTIVITYBAR_WIDTH,
@@ -62,6 +63,7 @@ import {
 } from "./editor/breakpoints";
 import FileTree from "./sidebar/FileTree";
 import ContestCreator from "./sidebar/ContestCreator";
+import LocalContestCreator from "./sidebar/LocalContestCreator";
 import SearchView from "./sidebar/SearchView";
 import { importVscodeSnippets, reloadSnippets, snippetsFile } from "./ipc/snippets";
 import type { SnippetsViews } from "./settings/SettingsDialog";
@@ -88,6 +90,8 @@ import ContestClock from "./panels/ContestClock";
 import VirtualClock from "./panels/VirtualClock";
 import { virtualState, type VirtualFile } from "./ipc/virtualContest";
 import PastProblems from "./panels/PastProblems";
+import RecordsView from "./panels/RecordsView";
+import LocalProblemPane from "./panels/LocalProblemPane";
 import {
   addTestCase,
   problemChoice,
@@ -126,6 +130,7 @@ import RunButtons from "./panels/RunButtons";
 import {
   UNTRUSTED,
   caseRunBlock,
+  copyButton,
   debugButtons,
   runButtons,
   submitButton,
@@ -327,7 +332,8 @@ const LSP_STATUS_TEXT: Record<Exclude<LspStatus, "none">, string> = {
 // 中央のファイルでないタブの種類（D-242・D-246）と、タブの名前
 type ExtraKind = "past" | "settings";
 const EXTRA_KINDS: ExtraKind[] = ["past", "settings"];
-const EXTRA_LABELS: Record<ExtraKind, string> = { past: "過去問", settings: "設定" };
+// ローカル版の past は「記録」（「解き直し」「解説 AC」の一覧だけ。D-280）
+const EXTRA_LABELS: Record<ExtraKind, string> = { past: ONLINE ? "過去問" : "記録", settings: "設定" };
 
 // 横幅を変えられる列（ファイル一覧・右列）の状態
 type ColumnState = { width: number; visible: boolean };
@@ -335,7 +341,7 @@ type ColumnState = { width: number; visible: boolean };
 // コンテスト（Phase 18 作業 4。D-218）・メモ（Phase 39。D-263）・ライブラリ（Phase 46。D-271）
 type SidebarView = "files" | "search" | "debug" | "contest" | "memo" | "library";
 // command は、マウスを乗せたときにキーを出すのに使う（D-245）
-const SIDEBAR_VIEWS: { view: SidebarView; label: string; command: Command }[] = [
+const ALL_SIDEBAR_VIEWS: { view: SidebarView; label: string; command: Command }[] = [
   { view: "files", label: "エクスプローラー", command: "showExplorer" },
   { view: "search", label: "検索", command: "showSearch" },
   { view: "debug", label: "実行とデバッグ", command: "showDebug" },
@@ -343,6 +349,8 @@ const SIDEBAR_VIEWS: { view: SidebarView; label: string; command: Command }[] = 
   { view: "memo", label: "メモ", command: "showMemo" },
   { view: "library", label: "ライブラリ", command: "showLibrary" },
 ];
+// ローカル版には「コンテスト」がない（D-280）
+const SIDEBAR_VIEWS = ALL_SIDEBAR_VIEWS.filter(({ view }) => ONLINE || view !== "contest");
 function SidebarIcon({ view }: { view: SidebarView }) {
   switch (view) {
     case "files":
@@ -451,10 +459,19 @@ function App() {
   );
   // 自力 AC・解説 AC の記録（Phase 33。D-257）。問題文の欄と過去問の表の両方に渡し、変えたらどちらもすぐ出し直す
   const [marks, setMarks] = useState<ProblemMarks>({});
+  const [marksReady, setMarksReady] = useState(false);
   useEffect(() => {
     problemMarks()
-      .then(setMarks)
-      .catch(() => {});
+      .then((loaded) => {
+        setMarks(loaded);
+        setMarksReady(true);
+      })
+      .catch((e) => {
+        // ローカル版では、読めないとメモの欄を出さないので、理由を出す（D-280）
+        if (!ONLINE) {
+          setError(`記録とメモを読めません：${String(e)}`);
+        }
+      });
   }, []);
   async function changeMark(id: string, solved: SolvedBy | null) {
     setMarks(await setProblemMark(id, solved));
@@ -624,6 +641,9 @@ function App() {
   // バーチャル参加（Phase 44。D-268）。読めるまでは null
   const [virtualFile, setVirtualFile] = useState<VirtualFile | null>(null);
   useEffect(() => {
+    if (!ONLINE) {
+      return;
+    }
     virtualState()
       .then(setVirtualFile)
       .catch((e) => showError(`バーチャル参加を読めません：${String(e)}`));
@@ -651,13 +671,15 @@ function App() {
         }
       })
       .catch(() => {});
-    problemChoice(target.package)
-      .then((choice) => {
-        if (!cancelled) {
-          setChosenProblem(choice);
-        }
-      })
-      .catch(() => {});
+    if (ONLINE) {
+      problemChoice(target.package)
+        .then((choice) => {
+          if (!cancelled) {
+            setChosenProblem(choice);
+          }
+        })
+        .catch(() => {});
+    }
     return () => {
       cancelled = true;
     };
@@ -671,7 +693,7 @@ function App() {
       return;
     }
     setChosenProblem(id);
-    if (target) {
+    if (ONLINE && target) {
       setProblemChoice(target.package, id).catch((e) => showError(String(e)));
     }
   }
@@ -697,6 +719,15 @@ function App() {
     const stamps = await fileStamps(candidates).catch(() => null);
     const index = stamps?.findIndex((stamp) => stamp !== null) ?? -1;
     if (index >= 0) {
+      if (!ONLINE) {
+        // ローカル版には選択欄がないので、一覧で選んでいた別の問題から、開いたファイルの問題に戻す（D-280）
+        setUnlinked(false);
+        setUnlinkedProblem(null);
+        if (untrusted) {
+          // 信頼していないフォルダでは、開いたファイルから問題を決めない（D-128）ので、ここで選ぶ
+          setChosenProblem(id);
+        }
+      }
       await handleOpenFile(candidates[index]);
       return;
     }
@@ -739,7 +770,6 @@ function App() {
   // 提出を送っている間（フォームの読み取り・確認のダイアログ・送信）。押した直後に同期的に立てる
   const [sending, setSending] = useState(false);
   const sendingRef = useRef(false);
-  const submitView = submitButton(runState, target !== null, !untrusted, currentProblem !== null, sending);
   // デバッグで止まって選んでいるフレームの行（エディタで強調する。D-146 2.6）
   const selectedFrame =
     debug.view.phase === "stopped"
@@ -1088,6 +1118,47 @@ function App() {
     }
   }
 
+  // ローカル版の「コードをコピー」（D-280）。保存してから、提出と同じく 1 つのファイルにまとめたものをクリップボードに入れ、
+  // まとめたものと注意を実行ログに出す。ブラウザは開かない
+  async function handleCopySource() {
+    if (sendingRef.current || runningRef.current || copyPath === null) {
+      return;
+    }
+    const file = copyPath;
+    sendingRef.current = true;
+    setSending(true);
+    const say = (text: string) => {
+      setRunLog((log) => appendLog(log ?? [], "info", `\n${text}\n`));
+      setPanelTab("log");
+      setBottomPanel((current) => ({ ...current, visible: true }));
+    };
+    try {
+      if (!(await tabs.saveAll())) {
+        say("保存できなかったファイルがあるので、コピーしませんでした");
+        return;
+      }
+      const { content, expanded, missing } = await copySource(file);
+      if (!(await copyText(content))) {
+        say("コードをコピーできませんでした");
+        return;
+      }
+      const what = isCppPath(file) ? "ヘッダー" : "モジュール";
+      const lines = [`${file} のコードをコピーしました`];
+      if (expanded.length > 0) {
+        lines.push(`展開した${what}：${expanded.join("、")}`);
+      }
+      if (missing.length > 0) {
+        lines.push(`注意：展開していない${what}：${missing.join("、")}（ジャッジには、このファイルだけが置かれます）`);
+      }
+      say(lines.join("\n"));
+    } catch (e) {
+      say(`コードをコピーできませんでした：${String(e)}`);
+    } finally {
+      sendingRef.current = false;
+      setSending(false);
+    }
+  }
+
   async function handleLogin() {
     try {
       await atcoderLogin();
@@ -1114,7 +1185,9 @@ function App() {
   }
 
   function handleOpenSubmission(contest: string, submissionId: number | null) {
-    openSubmissionPage(contest, submissionId).catch((e) => showError(String(e)));
+    if (ONLINE) {
+      openSubmissionPage(contest, submissionId).catch((e) => showError(String(e)));
+    }
   }
 
   // ログインの状態と、このアプリで出した提出（画面を読み込み直しても、Rust 側が覚えている）を読む。
@@ -1122,6 +1195,9 @@ function App() {
   const refreshHistoryRef = useRef(refreshHistory);
   refreshHistoryRef.current = refreshHistory;
   useEffect(() => {
+    if (!ONLINE) {
+      return;
+    }
     atcoderSession()
       .then(setSession)
       .catch(() => setSession({ loggedIn: false, userName: null, error: null }));
@@ -1374,7 +1450,7 @@ function App() {
   async function handleOpenWorkspace() {
     // 実行・テスト・デバッグ・提出の間は開き直さない（Rust 側でも、問題を作っている間を含めて断る。D-166）
     if (runningRef.current || sendingRef.current) {
-      setError("実行・テスト・デバッグ・提出の間は、別のフォルダを開けません");
+      setError(`実行・テスト・デバッグ${ONLINE ? "・提出" : ""}の間は、別のフォルダを開けません`);
       return;
     }
     // 別のフォルダを開くとタブをすべて閉じる。未保存のタブは先に保存し、保存できなければ、
@@ -1456,6 +1532,21 @@ function App() {
   }
   const extraState = (kind: ExtraKind) =>
     extraOpen.includes(kind) ? (extraActive === kind ? "active" : "open") : "closed";
+  // ローカル版の「コードをコピー」（「提出」の場所。D-280）でコピーするファイル。作業領域の、展開できる言語のものだけ
+  const copyPath =
+    extraActive === null &&
+    activeTab !== null &&
+    !activeTab.readOnly &&
+    !isAppKey(activeTab.path) &&
+    editorLanguageOf(activeTab.path) !== null
+      ? activeTab.path
+      : null;
+  const submitView = ONLINE
+    ? submitButton(runState, target !== null, !untrusted, currentProblem !== null, sending)
+    : copyButton(runState, copyPath !== null, sending);
+  const submitHint = ONLINE
+    ? `${withShortcut("提出", "submit")}${currentProblem ? `・AtCoder に提出：${currentProblem.task}（送る前に確かめます）` : ""}`
+    : `${withShortcut("コードをコピー", "submit")}・${copyPath ?? ""} を 1 つのファイルにまとめて、クリップボードに入れます`;
   useEffect(() => {
     let cancelled = false;
     (async () => {
@@ -1698,7 +1789,7 @@ function App() {
     } else if (command === "submit") {
       // 提出（初期の割り当てはない。settings.json で割り当てたとき。D-148 §2.2）。ボタンと同じく、送る前の確かめ（D-162）を通る
       if (submitView.disabledReason === null) {
-        void handleSubmit();
+        void (ONLINE ? handleSubmit() : handleCopySource());
       }
     } else if (command === "goToDefinition") {
       // 定義へジャンプ（F12。D-133）。LSP につながっていなければ何もしない
@@ -2151,13 +2242,21 @@ function App() {
             onError={showError}
             onToggleContest={() => setContestOpen((open) => !open)}
             contestPanel={
-              <ContestCreator
-                hidden={!contestOpen}
-                initialContest={currentProblem?.contest ?? ""}
-                onCreated={handlePackagesCreated}
-                onReserve={setReservation}
-                onClose={() => setContestOpen(false)}
-              />
+              ONLINE ? (
+                <ContestCreator
+                  hidden={!contestOpen}
+                  initialContest={currentProblem?.contest ?? ""}
+                  onCreated={handlePackagesCreated}
+                  onReserve={setReservation}
+                  onClose={() => setContestOpen(false)}
+                />
+              ) : (
+                <LocalContestCreator
+                  hidden={!contestOpen}
+                  onCreated={handlePackagesCreated}
+                  onClose={() => setContestOpen(false)}
+                />
+              )
             }
           />
         ) : (
@@ -2199,7 +2298,7 @@ function App() {
             />
           </PaneBoundary>
         </div>
-        <div className="sidebar-view" hidden={sidebarView !== "contest"}>
+        {ONLINE && <div className="sidebar-view" hidden={sidebarView !== "contest"}>
           <PaneBoundary name="コンテスト">
             <ContestView
               contest={currentProblem?.contest ?? null}
@@ -2216,7 +2315,7 @@ function App() {
               onVirtual={setVirtualFile}
             />
           </PaneBoundary>
-        </div>
+        </div>}
         <div className="sidebar-view" hidden={sidebarView !== "memo"}>
           <PaneBoundary name="メモ">
             <MemoPanel
@@ -2224,7 +2323,7 @@ function App() {
               marks={marks}
               visible={sidebar.visible && sidebarView === "memo"}
               onSave={changeMemo}
-              onSelect={showProblem}
+              onSelect={ONLINE ? showProblem : (id) => void openContestTask(id)}
             />
           </PaneBoundary>
         </div>
@@ -2261,7 +2360,7 @@ function App() {
         onFocus={placeToolbarTips}
       >
         <PaneBoundary name="ツールバー">
-        <ProblemSelector
+        {ONLINE && <ProblemSelector
           current={currentProblem}
           fromFolder={folderProblem !== null && !unlinked}
           onUnlink={folderProblem !== null && !unlinked ? () => setUnlinked(true) : undefined}
@@ -2276,7 +2375,7 @@ function App() {
           onChoose={chooseProblem}
           onList={setClockContest}
           onError={showError}
-        />
+        />}
         <RunButtons
           run={buttons.run}
           test={buttons.test}
@@ -2285,7 +2384,7 @@ function App() {
           interactive={buttons.interactive}
           debug={buttons.debug}
           submit={submitView}
-          submitLabel={currentProblem?.task ?? null}
+          submitHint={submitHint}
           debugging={
             runState === "debugging" && debug.view.phase !== null ? debugButtons(debug.view.phase) : null
           }
@@ -2301,10 +2400,10 @@ function App() {
             stopRequestedRef.current = true;
             void stopRun();
           }}
-          onSubmit={() => void handleSubmit()}
+          onSubmit={() => void (ONLINE ? handleSubmit() : handleCopySource())}
         />
         {/* 右端：コンテストの開始までの時間・残り時間（Phase 22。D-238） */}
-        <span className="toolbar-right">
+        {ONLINE && <span className="toolbar-right">
         <VirtualClock current={virtualFile?.current ?? null} />
         <ContestClock contest={reservedContest ?? clockContest} />
         {reservedContest && (
@@ -2315,7 +2414,7 @@ function App() {
             </button>
           </span>
         )}
-        </span>
+        </span>}
         </PaneBoundary>
       </div>
 
@@ -2377,7 +2476,15 @@ function App() {
               }}
             />
           )}
-          {extraActive === "past" && (
+          {!ONLINE && extraActive === "past" && (
+            <RecordsView
+              current={currentProblem}
+              onSelect={(id) => void openContestTask(id)}
+              marks={marks}
+              onRetry={changeRetry}
+            />
+          )}
+          {ONLINE && extraActive === "past" && (
             <PastProblems
               user={atcoderProblemsSettings.user}
               loggedIn={session?.loggedIn ?? false}
@@ -2465,10 +2572,33 @@ function App() {
       <div className="right-column" ref={rightColumnRef} hidden={!rightColumn.visible}>
         <section
           className="problem"
-          style={{ flexGrow: bottomRightPanel.visible ? 1 - bottomRightPanel.ratio : 1 }}
+          style={{ flexGrow: ONLINE && bottomRightPanel.visible ? 1 - bottomRightPanel.ratio : 1 }}
         >
-          <PaneBoundary name="問題文">
-          <ProblemPane
+          <PaneBoundary name={ONLINE ? "問題文" : "問題"}>
+          {!ONLINE && (
+            <LocalProblemPane
+              id={currentProblem}
+              fromFolder={restartBlocked() === undefined}
+              onBack={
+                folderProblem !== null && unlinked
+                  ? () => {
+                      setUnlinked(false);
+                      setUnlinkedProblem(null);
+                    }
+                  : undefined
+              }
+              timer={problemSettings.timer}
+              marks={marks}
+              marksReady={marksReady}
+              onMark={changeMark}
+              onRetry={changeRetry}
+              onMemo={changeMemo}
+              onRestart={restartProblem}
+              onMakeRandom={makeRandomPrograms}
+              onOpenRecords={() => openExtra("past")}
+            />
+          )}
+          {ONLINE && <ProblemPane
             id={currentProblem}
             target={target}
             untrusted={untrusted}
@@ -2487,17 +2617,17 @@ function App() {
             folderBlocked={restartBlocked()}
             onRestart={restartProblem}
             onMakeRandom={makeRandomPrograms}
-          />
+          />}
           </PaneBoundary>
         </section>
-        <Splitter
+        {ONLINE && <Splitter
           orientation="horizontal"
           onDrag={(_, clientY) =>
             dragPanel(rightColumnRef.current, clientY, setBottomRightPanel)
           }
-        />
+        />}
         {/* 右下パネル：「提出結果」（Phase 6 作業 3。D-148 §2.7）と「追跡」（Phase 31。D-253）。デバッグ情報はサイドバーに置く（Phase 12 作業 1。D-182） */}
-        <section
+        {ONLINE && <section
           className="bottom-right-panel"
           hidden={!bottomRightPanel.visible}
           style={{ flexGrow: bottomRightPanel.ratio }}
@@ -2533,7 +2663,7 @@ function App() {
             </div>
           </BottomRightPanel>
           </PaneBoundary>
-        </section>
+        </section>}
       </div>
       {settingsOpen && appearance && (
         <PaneBoundary name="設定" onClose={() => setSettingsOpen(false)}>

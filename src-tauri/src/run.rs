@@ -673,7 +673,7 @@ pub(crate) fn prepare<T>(
         Outcome::Exited(_) => {
             info(
                 channel,
-                format!("ビルドに失敗しました。\n{TOOLCHAIN_HINT}\n"),
+                format!("ビルドに失敗しました。\n{}\n", toolchain::build_hint(dir)),
             );
             return Err(Finish::Failed {
                 message: "ビルドに失敗しました（実行ログを見てください）".to_string(),
@@ -1642,6 +1642,59 @@ pub fn start_debug(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    // 手元にないクレートを使うパッケージは、取りにいかずに失敗し、cargo fetch を案内する（ローカル版。D-282）。
+    // パッケージの .cargo/config.toml で net.offline を false にしても、通信しない
+    #[cfg(not(feature = "online"))]
+    #[test]
+    fn never_fetches_missing_crates() {
+        let dir =
+            std::env::temp_dir().join(format!("atcoder-studio-offline-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(dir.join("src")).unwrap();
+        let dir = dir.canonicalize().unwrap();
+        std::fs::create_dir_all(dir.join(".cargo")).unwrap();
+        std::fs::write(dir.join(".cargo/config.toml"), "[net]\noffline = false\n").unwrap();
+        std::fs::write(
+            dir.join("Cargo.toml"),
+            "[package]\nname = \"pkg\"\nversion = \"0.1.0\"\nedition = \"2024\"\n\n[dependencies]\natcoder-studio-no-such-crate = \"1\"\n\n[workspace]\n",
+        )
+        .unwrap();
+        std::fs::write(dir.join("src/main.rs"), "fn main() {}\n").unwrap();
+        let log = Arc::new(std::sync::Mutex::new(String::new()));
+        let sink = log.clone();
+        let channel = Channel::new(move |body| {
+            if let tauri::ipc::InvokeResponseBody::Json(json) = body {
+                let event: serde_json::Value = serde_json::from_str(&json).unwrap();
+                if let Some(text) = event["text"].as_str() {
+                    sink.lock().unwrap().push_str(text);
+                }
+            }
+            Ok(())
+        });
+        let target = Target {
+            package: "pkg".to_string(),
+            bin: "pkg".to_string(),
+            language: Language::Rust,
+        };
+        let finish = prepare(
+            &dir,
+            &target,
+            false,
+            &LangSettings::default(),
+            &Arc::new(AtomicBool::new(false)),
+            &channel,
+            |_, _| Ok(((), Vec::new())),
+        )
+        .map(|_| ())
+        .unwrap_err();
+        let log = log.lock().unwrap();
+        assert!(matches!(finish, Finish::Failed { .. }), "{finish:?}");
+        // cargo が offline mode で終わったこと（レジストリを見にいっていない）
+        assert!(log.contains("using offline mode"), "{finish:?}\n{log}");
+        assert!(log.contains("cargo fetch"), "{log}");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 
     #[test]
     fn parses_diagnostics_and_executable() {

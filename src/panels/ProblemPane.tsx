@@ -25,7 +25,8 @@ import { UNTRUSTED } from "./runState";
 import { copyText } from "./copyText";
 import { markImportant, markSections, trustOnlyHighlight } from "./highlight";
 import { statementSections } from "./sections";
-import { SOLVED_LABELS, type ProblemMarks, type SolvedBy } from "../ipc/problemMarks";
+import type { ProblemMarks, SolvedBy } from "../ipc/problemMarks";
+import MarkButtons from "./MarkButtons";
 import { activeEditorTarget } from "../editor/Editor";
 import { replaceDocument, replaceInputMacros } from "../editor/inputMacro";
 import { isCppPath, isPythonPath } from "../editor/language";
@@ -709,47 +710,7 @@ function ProblemPane({
                   ✎
                 </button>
               )}
-              {/* 自力 AC・解説 AC の記録（D-257）。押すとその記録、押されているものをもう一度押すと記録なし */}
-              <span className="problem-marks" role="group" aria-label="どう解いたかの記録">
-                {(["self", "editorial"] as const).map((solved) => {
-                  const pressed = marks[problemId.task]?.solved === solved;
-                  return (
-                    <button
-                      key={solved}
-                      type="button"
-                      className={`problem-mark ${pressed ? `pressed mark-${solved}` : ""}`}
-                      aria-pressed={pressed}
-                      title={pressed ? `「${SOLVED_LABELS[solved]}」の記録を外す` : `${SOLVED_LABELS[solved]}で解いたと記録する（過去問の表に出ます）`}
-                      onClick={() =>
-                        onMark(problemId.task, pressed ? null : solved).catch((e) =>
-                          setNotice(`記録を保存できません：${String(e)}`),
-                        )
-                      }
-                    >
-                      {SOLVED_LABELS[solved]}
-                    </button>
-                  );
-                })}
-                {/* 解き直しの印（D-258）。「自力」「解説」とは別に付け外しする */}
-                {(() => {
-                  const since = marks[problemId.task]?.retry;
-                  return (
-                    <button
-                      type="button"
-                      className={`problem-mark ${since ? "pressed mark-retry" : ""}`}
-                      aria-pressed={since !== undefined}
-                      title={since ? `解き直しの印を外す（${since} から）` : "解き直す問題として印を付ける（「過去問」の「解き直し」に出ます）"}
-                      onClick={() =>
-                        onRetry(problemId.task, since === undefined).catch((e) =>
-                          setNotice(`印を保存できません：${String(e)}`),
-                        )
-                      }
-                    >
-                      解き直す
-                    </button>
-                  );
-                })()}
-              </span>
+              <MarkButtons task={problemId.task} marks={marks} onMark={onMark} onRetry={onRetry} onError={setNotice} />
             </div>
           </div>
           {notice && <div className="problem-notice">{notice}</div>}

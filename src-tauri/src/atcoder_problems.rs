@@ -7,27 +7,38 @@
 // 50 MB（受け取る大きさと、展開したあとの大きさ）
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
+#[cfg(feature = "online")]
 use std::process::Stdio;
+#[cfg(feature = "online")]
 use std::sync::{Arc, Mutex, OnceLock};
+#[cfg(feature = "online")]
 use std::time::{Duration, Instant, SystemTime};
 
 use serde::Serialize;
 use serde_json::Value;
 
+#[cfg(feature = "online")]
 const BASE: &str = "https://kenkoooo.com/atcoder/";
 const DIR: &str = "atcoder-problems";
 // AtCoder Problems への読み取りどうしの間隔
+#[cfg(feature = "online")]
 const SPACING: Duration = Duration::from_secs(2);
 // データのファイルを読み直すまで
+#[cfg(feature = "online")]
 pub const MAX_AGE: Duration = Duration::from_secs(24 * 60 * 60);
+#[cfg(feature = "online")]
 const TIMEOUT_SECS: &str = "30";
+#[cfg(feature = "online")]
 const MAX_BYTES_ARG: &str = "50000000";
 // 展開したあとの大きさの上限（N-4）。いちばん大きい contest-problem.json は 3.3 MB（2026-12-02 に保存したもの）
+#[cfg(feature = "online")]
 const MAX_OUTPUT_BYTES: u64 = 50_000_000;
 // 一度に聞いてよい問題の数
+#[cfg(feature = "online")]
 const MAX_IDS: usize = 200;
 
 // 1 つのファイルを読む（URL を渡す）。テストでは差し替える
+#[cfg(feature = "online")]
 pub type Fetch<'a> = dyn FnMut(&str) -> Result<String, String> + 'a;
 
 fn dir(app_dir: &Path) -> PathBuf {
@@ -36,6 +47,7 @@ fn dir(app_dir: &Path) -> PathBuf {
 
 // 保存したファイルが、今から max_age より新しいか。更新日時が今より後（時計を戻したなど）でも、
 // その差が max_age より小さければ新しいとする（毎回読み直さないように）
+#[cfg(feature = "online")]
 fn is_fresh(path: &Path, now: SystemTime, max_age: Duration) -> bool {
     let Some(modified) = std::fs::metadata(path)
         .and_then(|metadata| metadata.modified())
@@ -51,6 +63,7 @@ fn is_fresh(path: &Path, now: SystemTime, max_age: Duration) -> bool {
 
 // resources/<name> を、保存してあればそれを、古ければ（force なら新しくても）読み直して返す。
 // parse で形を確かめてから保存する。読めなかったときは、古くても保存してあるものを使い、その理由も返す
+#[cfg(feature = "online")]
 pub fn load_resource_reporting<T>(
     app_dir: &Path,
     name: &str,
@@ -85,6 +98,7 @@ pub fn load_resource_reporting<T>(
 }
 
 // 読めなかった理由は使わない形
+#[cfg(feature = "online")]
 pub fn load_resource<T>(
     app_dir: &Path,
     name: &str,
@@ -151,22 +165,26 @@ pub fn parse_models(text: &str) -> Result<Models, String> {
 }
 
 // 読んだ難易度をメモリにも覚える（ファイルの更新日時が同じ間）
+#[cfg(feature = "online")]
 struct Cached {
     path: PathBuf,
     modified: SystemTime,
     models: Arc<Models>,
 }
 
+#[cfg(feature = "online")]
 fn cache() -> &'static Mutex<Option<Cached>> {
     static CACHE: OnceLock<Mutex<Option<Cached>>> = OnceLock::new();
     CACHE.get_or_init(|| Mutex::new(None))
 }
 
+#[cfg(feature = "online")]
 fn modified(path: &Path) -> Option<SystemTime> {
     std::fs::metadata(path).and_then(|m| m.modified()).ok()
 }
 
 // 難易度を返す。同時に呼ばれても、読むのは 1 回（cache の鍵を持ったまま読む）
+#[cfg(feature = "online")]
 pub fn models(app_dir: &Path, now: SystemTime, fetch: &mut Fetch) -> Result<Arc<Models>, String> {
     let path = dir(app_dir).join("problem-models.json");
     let mut cached = cache().lock().unwrap_or_else(|p| p.into_inner());
@@ -193,6 +211,7 @@ pub fn models(app_dir: &Path, now: SystemTime, fetch: &mut Fetch) -> Result<Arc<
 }
 
 // 問題の ID の形（英数字・_・-。64 文字まで）。AtCoder の問題の ID には大文字のものもある（APG4b_a など）
+#[cfg(feature = "online")]
 fn valid_id(id: &str) -> bool {
     !id.is_empty()
         && id.len() <= 64
@@ -202,6 +221,7 @@ fn valid_id(id: &str) -> bool {
 }
 
 // 問題ごとの diff（ないものは入れない）
+#[cfg(feature = "online")]
 pub fn difficulties(
     app_dir: &Path,
     ids: &[String],
@@ -220,6 +240,7 @@ pub fn difficulties(
 
 // ---- 過去問の表（Phase 24 作業 2。D-242） ----
 
+#[cfg(feature = "online")]
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Contest {
     pub id: String,
@@ -232,6 +253,7 @@ fn wrong_shape(what: &str) -> String {
 }
 
 // contests.json：{id, start_epoch_second, title, …} の一覧
+#[cfg(feature = "online")]
 pub fn parse_contests(text: &str) -> Result<Vec<Contest>, String> {
     let value: Value = serde_json::from_str(text).map_err(|_| wrong_shape("コンテスト"))?;
     let items = value
@@ -353,6 +375,7 @@ fn is_table_contest(contest: &str) -> bool {
 }
 
 // コンテストがその表に入るか
+#[cfg(feature = "online")]
 fn in_category(contest: &str, category: &str) -> bool {
     if JOI_KINDS.contains(&category) {
         joi_kind(contest) == Some(category)
@@ -362,6 +385,7 @@ fn in_category(contest: &str, category: &str) -> bool {
 }
 
 // JOI の回の中の問題の並べ方：記号の数字の部分は数として比べる（K1・K2 … K6・L、1・2 … 、英単語はアルファベット順）
+#[cfg(feature = "online")]
 fn natural_key(index: &str) -> Vec<(u8, u64, String)> {
     let mut key = Vec::new();
     let mut rest = index;
@@ -382,6 +406,7 @@ fn natural_key(index: &str) -> Vec<(u8, u64, String)> {
 }
 
 // 列の並べ方：記号の順。Ex は H の後ろ（ABC の 8 問目。H と同じ回にはない）
+#[cfg(feature = "online")]
 fn index_key(index: &str) -> String {
     if index == "Ex" {
         "H\u{10FFFF}".to_string()
@@ -398,6 +423,7 @@ pub enum Solved {
     Tried,
 }
 
+#[cfg(feature = "online")]
 #[derive(Debug, Clone, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Cell {
@@ -408,6 +434,7 @@ pub struct Cell {
     pub solved: Option<Solved>,
 }
 
+#[cfg(feature = "online")]
 #[derive(Debug, Clone, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Row {
@@ -417,6 +444,7 @@ pub struct Row {
     pub cells: Vec<Option<Cell>>,
 }
 
+#[cfg(feature = "online")]
 #[derive(Debug, Clone, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Table {
@@ -428,6 +456,7 @@ pub struct Table {
 
 // 表を組み立てる。始まっていないコンテストは入れない。新しい順。
 // JOI の小分け（D-260）では、列は「1・2・3 …」（その回の何問目か）にし、回の中は記号の順（natural_key）に並べる
+#[cfg(feature = "online")]
 pub fn build_table(
     category: &str,
     contests: &[Contest],
@@ -520,7 +549,9 @@ pub fn build_table(
 // ---- 提出（AC 状況） ----
 
 // 1 回に返る提出の数の上限（api.md）と、1 回の読み直しで読む回数の上限
+#[cfg(feature = "online")]
 const PAGE: usize = 500;
+#[cfg(feature = "online")]
 pub const MAX_PAGES: usize = 20;
 
 // AtCoder の ID（英数字と _。16 文字まで）
@@ -543,6 +574,7 @@ pub struct SolvedState {
     pub problems: HashMap<String, Solved>,
 }
 
+#[cfg(feature = "online")]
 #[derive(Debug, Clone, PartialEq)]
 pub struct Submission {
     pub epoch: i64,
@@ -551,6 +583,7 @@ pub struct Submission {
 }
 
 // user/submissions：{id, epoch_second, problem_id, result, …} の一覧（空でもよい）
+#[cfg(feature = "online")]
 pub fn parse_submissions(text: &str) -> Result<Vec<Submission>, String> {
     let value: Value = serde_json::from_str(text).map_err(|_| wrong_shape("提出"))?;
     let items = value.as_array().ok_or_else(|| wrong_shape("提出"))?;
@@ -580,6 +613,7 @@ pub fn saved_solved(app_dir: &Path, user: &str) -> Option<SolvedState> {
 
 // 前回の続きから提出を読み、AC 状況を覚え直す（読むのは MAX_PAGES 回まで）。途中で読めなくなったときは、
 // そこまでの分を保存して、その理由も返す
+#[cfg(feature = "online")]
 pub fn update_solved(
     app_dir: &Path,
     user: &str,
@@ -641,6 +675,7 @@ pub fn update_solved(
 
 // ---- 表を返す ----
 
+#[cfg(feature = "online")]
 #[derive(Debug, Clone, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct PastView {
@@ -656,6 +691,7 @@ pub struct PastView {
 }
 
 // 表を返す（D-242）。refresh なら、データのファイルも 24 時間を待たずに読み直す。update_solved なら提出の続きを読む
+#[cfg(feature = "online")]
 pub fn past_view(
     app_dir: &Path,
     category: &str,
@@ -822,7 +858,8 @@ pub fn marks_view(
     let mut messages = Vec::new();
     let problems = saved_resource(app_dir, "contest-problem.json", parse_contest_problems);
     let models = saved_resource(app_dir, "problem-models.json", parse_models);
-    if problems.is_none() || models.is_none() {
+    // ローカル版は AtCoder Problems のデータを読まないので、ないのがふつう（D-280）
+    if cfg!(feature = "online") && (problems.is_none() || models.is_none()) {
         messages.push(
             "コンテスト・記号・diff は、「ABC」などの表を一度開いて AtCoder Problems のデータを読むと出ます"
                 .to_string(),
@@ -908,6 +945,7 @@ pub fn marks_view(
 }
 
 // 提出を前に読んだ時刻（ID ごと。開いたときは、前回から 1 分たっていれば読む）
+#[cfg(feature = "online")]
 pub fn should_read_submissions(user: &str, refresh: bool) -> bool {
     static LAST: OnceLock<Mutex<HashMap<String, Instant>>> = OnceLock::new();
     let mut last = LAST
@@ -927,8 +965,10 @@ pub fn should_read_submissions(user: &str, refresh: bool) -> bool {
 // ---- 読み取り ----
 
 // 前回の読み取りの時刻（AtCoder Problems の分。AtCoder の分とは別）
+#[cfg(feature = "online")]
 static LAST: Mutex<Option<Instant>> = Mutex::new(None);
 
+#[cfg(feature = "online")]
 fn wait_for_spacing() {
     let mut last = LAST.lock().unwrap_or_else(|p| p.into_inner());
     if let Some(at) = *last {
@@ -941,6 +981,7 @@ fn wait_for_spacing() {
 }
 
 // 1 つの URL を curl で読む（kenkoooo.com の https だけ）
+#[cfg(feature = "online")]
 pub fn fetch(url: &str) -> Result<String, String> {
     if !url.starts_with(BASE) {
         return Err("AtCoder Problems の URL ではありません".to_string());
@@ -983,7 +1024,8 @@ pub fn fetch(url: &str) -> Result<String, String> {
         .map_err(|_| "AtCoder Problems のデータを読めません（UTF-8 ではない）".to_string())
 }
 
-#[cfg(test)]
+// 取得するところのテストと混ざっているので、通常版だけで動かす（ローカル版に残る関数は同じコード。D-280）
+#[cfg(all(test, feature = "online"))]
 mod tests {
     use super::*;
     use std::fs::File;
@@ -1685,5 +1727,29 @@ mod tests {
                 ("abc003_1", None),
             ]
         );
+    }
+}
+
+#[cfg(all(test, not(feature = "online")))]
+mod local_tests {
+    use super::*;
+    use crate::problem_marks::{Mark, Marks};
+
+    // ローカル版の「解き直し」の一覧：データがなくても、問題とコンテストが決まり、データを読むようには案内しない（D-280）
+    #[test]
+    fn lists_marks_without_atcoder_problems_data() {
+        let marks = Marks::from([(
+            "abc480_a".to_string(),
+            Mark {
+                retry: Some("2026-12-14".to_string()),
+                ..Mark::default()
+            },
+        )]);
+        let view = retry_view(Path::new("/nonexistent"), &marks, None);
+        assert!(view.messages.is_empty(), "{:?}", view.messages);
+        assert_eq!(view.rows.len(), 1);
+        assert_eq!(view.rows[0].problem, "abc480_a");
+        assert_eq!(view.rows[0].contest, "abc480");
+        assert!(view.rows[0].places.is_empty() && view.rows[0].difficulty.is_none());
     }
 }

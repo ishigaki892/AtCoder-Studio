@@ -319,9 +319,15 @@ pub fn bundle(
         let real = canonical(&module.path);
         if !allowed.iter().any(|dir| real.starts_with(dir)) {
             return Err(format!(
-                "モジュール {}（{place}）は、main.py のフォルダとライブラリのフォルダの外（{}）にあるので入れません。手元のほかのファイルを提出するソースに入れないためです",
+                "モジュール {}（{place}）は、main.py のフォルダとライブラリのフォルダの外（{}）にあるので入れません。手元のほかのファイルを{}ソースに入れないためです",
                 module.name,
-                real.display()
+                real.display(),
+                // ローカル版には提出がない（「コードをコピー」だけ。D-280）
+                if cfg!(feature = "online") {
+                    "提出する"
+                } else {
+                    "コピーする"
+                }
             ));
         }
         let text = if module.namespace {

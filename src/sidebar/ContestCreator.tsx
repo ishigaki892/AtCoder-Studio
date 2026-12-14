@@ -2,8 +2,6 @@ import { useEffect, useRef, useState, type FormEvent } from "react";
 import {
   cancelReservation,
   createContestPackages,
-  describePackage,
-  mainFile,
   newReservationToken,
   reserveContest,
   stopScaffold,
@@ -12,6 +10,7 @@ import {
   type ScaffoldEvent,
 } from "../ipc/scaffold";
 import { atcoderSession, contestPeriod } from "../ipc/submit";
+import { ContestDone, PackageResults, firstMain } from "./ContestResults";
 
 // 「コンテストを作る」（Phase 7a。D-151、docs/phase7/01-pre-start.md §3.3）。ファイル一覧の上の段に出す。
 // コンテスト ID を入れて「作る」を押すと、問題の一覧を読み、問題ごとのパッケージを作業領域の直下に作る。
@@ -61,26 +60,6 @@ type Props = {
   onReserve: (reservation: { contest: string; token: number } | null) => void;
   onClose: () => void;
 };
-
-function Results({ results }: { results: PackageResult[] }) {
-  return (
-    <ul className="contest-creator-results">
-      {results.map((result) => (
-        <li key={result.task} className={result.error !== null ? "failed" : undefined}>
-          <span className="contest-creator-task">{result.task}</span>
-          {describePackage(result)}
-        </li>
-      ))}
-    </ul>
-  );
-}
-
-// 終わったときの 1 行
-function summary(created: ContestCreated): string {
-  const made = created.packages.filter((result) => result.error === null).length;
-  const head = `${created.contest}：${created.total} 問のうち ${made} 問を作りました`;
-  return created.stopped ? `${head}（途中で止めました）` : head;
-}
 
 // 「2026-11-14 21:00」
 export function formatStart(seconds: number): string {
@@ -141,8 +120,7 @@ function ContestCreator({ hidden, initialContest, onCreated, onReserve, onClose 
 
   function finished(created: ContestCreated) {
     setPhase({ kind: "done", created });
-    const first = created.packages.find((result) => result.error === null);
-    onCreated(first ? mainFile(first) : null);
+    onCreated(firstMain(created));
   }
 
   // 読めなかったとき。開始前なら、開催期間を読んで予約できるか決める（トップページ。覚えてあれば読まない）
@@ -316,20 +294,10 @@ function ContestCreator({ hidden, initialContest, onCreated, onReserve, onClose 
                 ? `${phase.current.index + 1} / ${phase.total}：${phase.current.task}`
                 : `${phase.results.length} / ${phase.total}`}
           </div>
-          <Results results={phase.results} />
+          <PackageResults results={phase.results} />
         </>
       )}
-      {phase.kind === "done" && (
-        <>
-          <div className="contest-creator-status">{summary(phase.created)}</div>
-          {phase.created.configCreated.length > 0 && (
-            <div className="contest-creator-note">
-              {phase.created.configCreated.join("、")} を作りました（ビルドの置き場所を共有する）
-            </div>
-          )}
-          <Results results={phase.created.packages} />
-        </>
-      )}
+      {phase.kind === "done" && <ContestDone created={phase.created} />}
       {phase.kind === "error" && (
         <>
           <div className="contest-creator-status failed" role="alert">

@@ -776,6 +776,49 @@ pub fn create_contest(
     })
 }
 
+// 問題文のないコンテストのフォルダを作る（ローカル版。D-281）。問題は `<コンテスト>_a` から count 問。
+// 形は create_contest と同じ。サンプルはなく、制限は IDE の既定になる。すでにあるファイルは変えない
+#[cfg(not(feature = "online"))]
+pub fn create_local_contest(
+    root: &Path,
+    contest: &str,
+    count: i64,
+    template: &Template,
+) -> Result<ContestCreated, String> {
+    // 作る前に、ID（問題 ID にしたときの長さも）と数を確かめる
+    if ProblemId::new(contest, &format!("{contest}_a")).is_err() {
+        return Err(
+            "コンテスト ID は、英小文字・数字・「_」・「-」の 62 文字までで入れてください（例：abc480）"
+                .to_string(),
+        );
+    }
+    if !(1..=26).contains(&count) {
+        return Err("問題の数は 1〜26 で入れてください".to_string());
+    }
+    let (contest_dir, config_created) = prepare_contest_dir(root, contest, template.language)?;
+    let packages: Vec<PackageResult> = ('a'..='z')
+        .take(count as usize)
+        .map(|letter| {
+            let id = ProblemId {
+                contest: contest.to_string(),
+                task: format!("{contest}_{letter}"),
+            };
+            let problem = Problem::empty(&id);
+            let mut result = write_package(root, &contest_dir, &id.task, &problem, template);
+            // 「問題文がないので…」はどの問題も同じなので、画面で 1 回だけ知らせる
+            result.generator = None;
+            result
+        })
+        .collect();
+    Ok(ContestCreated {
+        contest: contest.to_string(),
+        config_created,
+        total: packages.len(),
+        packages,
+        stopped: false,
+    })
+}
+
 // ---- アプリの中の状態 ----
 
 // 作る処理は 1 つずつ。止める印を持つ
@@ -1854,5 +1897,79 @@ mod tests {
         let programs = write_random_programs(&root.0, &dir, &sample, &template).unwrap();
         assert_eq!(programs.created, ["abc480/abc480_a/examples/naive.rs"]);
         assert_eq!(read(&dir.join("examples/gen.rs")), "// 自分の生成器\n");
+    }
+
+    // 問題文のないコンテスト（ローカル版。D-281）：3 つの言語で、通常版と同じ形のフォルダを作る
+    #[cfg(not(feature = "online"))]
+    #[test]
+    fn creates_a_contest_without_statements() {
+        for (language, main) in [
+            (Language::Rust, "src/main.rs"),
+            (Language::Cpp, "main.cpp"),
+            (Language::Python, "main.py"),
+        ] {
+            let root = TempDir::new(&format!("local-{}", language.extension()));
+            let app = TempDir::new(&format!("local-template-{}", language.extension()));
+            let template = load_template(&app.0, language).unwrap();
+            let created = create_local_contest(&root.0, "abc480", 7, &template).unwrap();
+            assert_eq!((created.total, created.stopped), (7, false));
+            let names: Vec<_> = created.packages.iter().map(|p| p.task.as_str()).collect();
+            assert_eq!(
+                names,
+                [
+                    "abc480_a", "abc480_b", "abc480_c", "abc480_d", "abc480_e", "abc480_f",
+                    "abc480_g"
+                ]
+            );
+            for package in &created.packages {
+                assert_eq!((&package.error, &package.generator), (&None, &None));
+                assert!(package.existed.is_empty());
+                let dir = root.0.join(&package.path);
+                assert!(language.is_package(&dir));
+                assert_eq!(package.main, format!("{}/{main}", package.path));
+                assert_eq!(read(&dir.join("test/input.txt")), "");
+                assert!(!dir.join("test/sample-1.in").exists());
+                let compare: serde_json::Value =
+                    serde_json::from_str(&read(&dir.join("test/compare.json"))).unwrap();
+                assert_eq!(compare["mode"], "whitespace");
+                assert_eq!(compare["timeLimitMs"], compare::DEFAULT_TIME_LIMIT_MS);
+                let extension = language.extension();
+                assert!(dir.join(format!("examples/gen.{extension}")).is_file());
+                assert!(dir.join(format!("examples/naive.{extension}")).is_file());
+            }
+
+            // もう一度、数を増やして作る。書いたものは変えず、足りない問題だけを作る
+            let solved = root.0.join("abc480/abc480_a").join(main);
+            std::fs::write(&solved, "自分の解答").unwrap();
+            let again = create_local_contest(&root.0, "abc480", 8, &template).unwrap();
+            assert!(again.config_created.is_empty());
+            assert!(again.packages[..7].iter().all(|p| p.created.is_empty()));
+            assert!(!again.packages[7].created.is_empty());
+            assert_eq!(read(&solved), "自分の解答");
+        }
+    }
+
+    // 使えない ID・数なら、理由を返して何も作らない（AC47-06）
+    #[cfg(not(feature = "online"))]
+    #[test]
+    fn refuses_bad_contest_ids_and_counts() {
+        let root = TempDir::new("local-refuse");
+        let template = default_template();
+        let long = "a".repeat(63);
+        for id in ["", "ABC480", "../x", "a/b", "abc 480", "あ", long.as_str()] {
+            let error = create_local_contest(&root.0, id, 7, &template).unwrap_err();
+            assert!(error.contains("コンテスト ID"), "{id}：{error}");
+        }
+        for count in [-1, 0, 27] {
+            let error = create_local_contest(&root.0, "abc480", count, &template).unwrap_err();
+            assert!(error.contains("1〜26"), "{count}：{error}");
+        }
+        assert_eq!(std::fs::read_dir(&root.0).unwrap().count(), 0);
+        // 端の値は作れる
+        let longest = "a".repeat(62);
+        let created = create_local_contest(&root.0, &longest, 1, &template).unwrap();
+        assert_eq!(created.packages[0].error, None);
+        let created = create_local_contest(&root.0, "x", 26, &template).unwrap();
+        assert_eq!(created.packages[25].task, "x_z");
     }
 }

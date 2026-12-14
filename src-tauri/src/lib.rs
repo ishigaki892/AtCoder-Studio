@@ -1,3 +1,7 @@
+// ローカル版（D-280）は、通信するモジュール・関数を #[cfg(feature = "online")] で外す。それらだけが使う、
+// 通信しない補助の関数（読み取り・組み立て）はソースに残し、使われない警告だけを止める（通常版では今までどおり警告が出る）
+#![cfg_attr(not(feature = "online"), allow(dead_code))]
+
 mod app_files;
 mod atcoder_problems;
 mod commands;
@@ -8,6 +12,7 @@ mod cpp_expand;
 mod debug;
 mod gen_template;
 mod history;
+#[cfg(feature = "online")]
 mod images;
 mod input_cpp;
 mod input_gen;
@@ -17,6 +22,7 @@ mod language;
 mod library;
 mod lsp;
 mod menu;
+#[cfg(feature = "online")]
 mod notify;
 mod problem;
 mod problem_marks;
@@ -25,24 +31,31 @@ mod process;
 mod py_bundle;
 mod python;
 mod random;
+#[cfg(feature = "online")]
 mod reserve;
 mod ruff;
 mod run;
 mod rust_bundle;
+#[cfg(feature = "online")]
 mod rust_check;
 mod rust_expand;
 mod rust_lex;
+#[cfg(feature = "online")]
 mod sanitize;
 mod scaffold;
 mod search;
+#[cfg(feature = "online")]
 mod session;
 mod snippets;
 mod sources;
+#[cfg(feature = "online")]
 mod standings;
 mod storage;
+#[cfg(feature = "online")]
 mod submit;
 mod toolchain;
 mod trust;
+#[cfg(feature = "online")]
 mod virtual_contest;
 mod workspace;
 
@@ -72,18 +85,22 @@ fn request_close<R: tauri::Runtime>(app: &tauri::AppHandle<R>) -> bool {
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
-    tauri::Builder::default()
-        // フォルダ選択の画面を Rust 側から開くために使う。WebView には dialog の権限を与えない（capability に入れない）
-        .plugin(tauri_plugin_dialog::init())
+    let builder = tauri::Builder::default();
+    // 通信に関わるもの。ローカル版にはない（D-280）
+    #[cfg(feature = "online")]
+    let builder = builder
         // 通知（Phase 22 作業 2。D-235）。Rust 側だけで使い、WebView には権限を与えない
         .plugin(tauri_plugin_notification::init())
+        .manage(session::SessionState::default())
+        .manage(submit::SubmitState::default());
+    builder
+        // フォルダ選択の画面を Rust 側から開くために使う。WebView には dialog の権限を与えない（capability に入れない）
+        .plugin(tauri_plugin_dialog::init())
         .manage(commands::Workspace::default())
         .manage(Closing::default())
         .manage(run::RunControl::default())
         .manage(lsp::LspControl::default())
         .manage(debug::DebugControl::default())
-        .manage(session::SessionState::default())
-        .manage(submit::SubmitState::default())
         .manage(scaffold::ScaffoldControl::default())
         .manage(commands::SettingsStamp::default())
         .manage(search::SearchControl::default())
@@ -125,9 +142,10 @@ pub fn run() {
                         let _ = window.hide();
                     }
                     let handle = app.handle().clone();
+                    let name = app.package_info().name.clone();
                     app.dialog()
-                        .message("AtCoder Studio はすでに起動しています。")
-                        .title("AtCoder Studio")
+                        .message(format!("{name} はすでに起動しています。"))
+                        .title(name)
                         .kind(MessageDialogKind::Info)
                         .show(move |_| handle.exit(0));
                 }
@@ -166,8 +184,11 @@ pub fn run() {
             commands::plan_library_insert,
             commands::add_library_dependency,
             commands::copy_source,
+            #[cfg(feature = "online")]
             commands::make_input,
+            #[cfg(feature = "online")]
             commands::fill_cpp_input,
+            #[cfg(feature = "online")]
             commands::fill_python_input,
             commands::reload_settings,
             commands::save_settings,
@@ -191,9 +212,13 @@ pub fn run() {
             commands::debug_evaluate,
             commands::load_history,
             commands::clear_history,
+            #[cfg(feature = "online")]
             commands::load_problem,
+            #[cfg(feature = "online")]
             commands::load_problem_images,
+            #[cfg(feature = "online")]
             commands::problem_difficulties,
+            #[cfg(feature = "online")]
             commands::past_problems,
             commands::problem_marks,
             commands::set_problem_mark,
@@ -209,34 +234,63 @@ pub fn run() {
             commands::create_random_programs,
             commands::ask_restart_package,
             commands::restart_package,
+            #[cfg(feature = "online")]
             commands::load_task_list,
+            #[cfg(feature = "online")]
             commands::open_problem_page,
+            #[cfg(feature = "online")]
             commands::open_editorial_page,
             commands::add_test_case,
+            #[cfg(feature = "online")]
             commands::atcoder_login,
+            #[cfg(feature = "online")]
             commands::atcoder_session,
+            #[cfg(feature = "online")]
             commands::atcoder_logout,
+            #[cfg(feature = "online")]
             commands::atcoder_submit,
+            #[cfg(feature = "online")]
             commands::atcoder_submissions,
+            #[cfg(feature = "online")]
             commands::contest_status,
+            #[cfg(feature = "online")]
             commands::contest_standings,
+            #[cfg(feature = "online")]
             commands::contest_period,
+            #[cfg(feature = "online")]
             commands::watch_contest_start,
+            #[cfg(feature = "online")]
             commands::atcoder_refresh_submission,
+            #[cfg(feature = "online")]
             commands::open_submit_page,
+            #[cfg(feature = "online")]
             commands::open_submission_page,
+            #[cfg(feature = "online")]
             commands::create_problem_package,
+            #[cfg(feature = "online")]
             commands::create_contest_packages,
+            #[cfg(not(feature = "online"))]
+            commands::create_local_contest,
+            #[cfg(feature = "online")]
             commands::stop_scaffold,
+            #[cfg(feature = "online")]
             commands::reserve_contest,
+            #[cfg(feature = "online")]
             commands::cancel_reservation,
+            #[cfg(feature = "online")]
             commands::virtual_state,
+            #[cfg(feature = "online")]
             commands::start_virtual,
+            #[cfg(feature = "online")]
             commands::finish_virtual,
+            #[cfg(feature = "online")]
             commands::cancel_virtual,
+            #[cfg(feature = "online")]
             commands::problem_choice,
             commands::package_problem,
+            #[cfg(feature = "online")]
             commands::set_problem_choice,
+            #[cfg(feature = "online")]
             commands::save_samples,
             commands::lsp_start,
             commands::lsp_send,
@@ -280,63 +334,97 @@ mod tests {
         set
     }
 
+    // generate_handler! の項目を、コマンドの名前と、前の行の cfg（通常版だけなら Some(true)、ローカル版だけなら
+    // Some(false)、どちらにもあるなら None）にする
+    fn handlers() -> Vec<(String, Option<bool>)> {
+        let mut only = None;
+        let mut list = Vec::new();
+        for item in items(include_str!("lib.rs"), "generate_handler![", "])") {
+            if item == "#[cfg(feature = \"online\")]" {
+                only = Some(true);
+                continue;
+            }
+            if item == "#[cfg(not(feature = \"online\"))]" {
+                only = Some(false);
+                continue;
+            }
+            let name = item
+                .strip_prefix("commands::")
+                .unwrap_or_else(|| panic!("commands:: でない項目：{item}"));
+            list.push((name.to_string(), only));
+            only = None;
+        }
+        list
+    }
+
+    // build.rs の一覧（const の名前から）
+    fn manifest(name: &str) -> Vec<String> {
+        items(
+            include_str!("../build.rs"),
+            &format!("const {name}: &[&str] = &["),
+            "];",
+        )
+        .into_iter()
+        .map(|item| item.trim_matches('"').to_string())
+        .collect()
+    }
+
+    fn allowed(capability: &str) -> Vec<String> {
+        let capability: serde_json::Value = serde_json::from_str(capability).unwrap();
+        capability["permissions"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter_map(|permission| permission.as_str()?.strip_prefix("allow-"))
+            .map(|name| name.replace('-', "_"))
+            .collect()
+    }
+
     // 画面から呼ぶコマンドは、ここで登録し、`build.rs` の一覧と capability の許可にも足す（D-055）。
-    // どれかが抜けると画面からの呼び出しが拒まれるので、3 つがそろっているかを確かめる（Phase 22 作業 1 の漏れ）
+    // どれかが抜けると画面からの呼び出しが拒まれるので、3 つがそろっているかを確かめる（Phase 22 作業 1 の漏れ）。
+    // 通常版とローカル版（D-280）の両方を、どちらのビルドのテストでも確かめる
     #[test]
     fn registered_commands_are_listed_and_allowed() {
-        let handler = unique(
-            items(include_str!("lib.rs"), "generate_handler![", "])")
-                .into_iter()
-                .map(|item| {
-                    item.strip_prefix("commands::")
-                        .unwrap_or_else(|| panic!("commands:: でない項目：{item}"))
-                        .to_string()
-                })
-                .collect(),
-            "lib.rs の generate_handler!",
-        );
-        let manifest = unique(
-            items(include_str!("../build.rs"), ".commands(&[", "])")
-                .into_iter()
-                .map(|item| item.trim_matches('"').to_string())
-                .collect(),
-            "build.rs の一覧",
-        );
-        let capability: serde_json::Value =
-            serde_json::from_str(include_str!("../capabilities/default.json")).unwrap();
-        let allowed = unique(
-            capability["permissions"]
-                .as_array()
-                .unwrap()
-                .iter()
-                .filter_map(|permission| permission.as_str()?.strip_prefix("allow-"))
-                .map(|name| name.replace('-', "_"))
-                .collect(),
-            "capabilities/default.json の許可",
-        );
-        assert!(handler.len() > 50, "読み方が違う：{handler:?}");
-        let missing = |from: &BTreeSet<String>, to: &BTreeSet<String>| -> Vec<String> {
-            from.difference(to).cloned().collect()
-        };
-        assert_eq!(
-            missing(&handler, &manifest),
-            Vec::<String>::new(),
-            "build.rs の一覧にない"
-        );
-        assert_eq!(
-            missing(&manifest, &handler),
-            Vec::<String>::new(),
-            "lib.rs で登録していない"
-        );
-        assert_eq!(
-            missing(&handler, &allowed),
-            Vec::<String>::new(),
-            "capability で許可していない"
-        );
-        assert_eq!(
-            missing(&allowed, &handler),
-            Vec::<String>::new(),
-            "lib.rs で登録していない（許可だけある）"
-        );
+        for (edition, with_online, capability) in [
+            ("通常版", true, include_str!("../capabilities/default.json")),
+            (
+                "ローカル版",
+                false,
+                include_str!("../capabilities-local/default.json"),
+            ),
+        ] {
+            let handler = unique(
+                handlers()
+                    .into_iter()
+                    .filter(|(_, only)| only.is_none_or(|online| online == with_online))
+                    .map(|(name, _)| name)
+                    .collect(),
+                "lib.rs の generate_handler!",
+            );
+            let mut listed = manifest("COMMANDS");
+            listed.extend(manifest(if with_online {
+                "ONLINE_COMMANDS"
+            } else {
+                "LOCAL_COMMANDS"
+            }));
+            let listed = unique(listed, "build.rs の一覧");
+            let allowed = unique(allowed(capability), "capability の許可");
+            assert!(handler.len() > 50, "読み方が違う：{handler:?}");
+            let missing = |from: &BTreeSet<String>, to: &BTreeSet<String>| -> Vec<String> {
+                from.difference(to).cloned().collect()
+            };
+            for (from, to, what) in [
+                (&handler, &listed, "build.rs の一覧にない"),
+                (&listed, &handler, "lib.rs で登録していない"),
+                (&handler, &allowed, "capability で許可していない"),
+                (
+                    &allowed,
+                    &handler,
+                    "lib.rs で登録していない（許可だけある）",
+                ),
+            ] {
+                assert_eq!(missing(from, to), Vec::<String>::new(), "{edition}：{what}");
+            }
+        }
     }
 }

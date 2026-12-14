@@ -3,6 +3,7 @@
 // 下は、メモのある問題の一覧（最後に書いた日の新しい順）。押すと、その問題を問題文の欄に出す。
 // 記録は Rust 側（problem_marks.rs の memo・memoOn）。一覧の場所・diff は、保存してある AtCoder Problems のデータだけで出す
 import { useEffect, useRef, useState } from "react";
+import { ONLINE } from "../edition";
 import type { ProblemId } from "../ipc/problem";
 import { memoProblems, MEMO_LIMIT, type ProblemMarks, type RetryRow } from "../ipc/problemMarks";
 
@@ -32,16 +33,25 @@ export function firstLine(memo: string | undefined): string {
   return (memo ?? "").split("\n").find((line) => line.trim() !== "")?.trim() ?? "";
 }
 
-function MemoPanel({ current, marks, visible, onSave, onSelect }: Props) {
-  const task = current?.task ?? null;
+// 1 問のメモの欄。通常版ではサイドバーの「メモ」の上に、ローカル版では右の欄に出す（D-280。同じメモの欄を 2 つ
+// 置かないように、ローカル版のサイドバーの「メモ」は一覧だけ）。listError は一覧を読めなかった理由（自分の誤りがなければ出す）
+export function MemoEditor({
+  task,
+  marks,
+  onSave,
+  listError = null,
+}: {
+  task: string | null;
+  marks: ProblemMarks;
+  onSave: (id: string, memo: string) => Promise<void>;
+  listError?: string | null;
+}) {
   const [text, setText] = useState("");
   const [error, setError] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
-  const [rows, setRows] = useState<RetryRow[]>([]);
   // まだ保存していない書きかけ（問題 ID と中身）。問題を切り替える・閉じるときに先に保存する
   const pending = useRef<{ id: string; memo: string } | null>(null);
   const timer = useRef<number | null>(null);
-  const seq = useRef(0);
   // 送っている保存（保存は 1 つずつ、書いた順に送る。古い中身が後から書かれないように。B-9）
   const inflight = useRef<Promise<void>>(Promise.resolve());
 
@@ -91,6 +101,44 @@ function MemoPanel({ current, marks, visible, onSave, onSelect }: Props) {
     timer.current = window.setTimeout(() => void flush(), SAVE_DELAY);
   }
 
+  const count = [...text].length;
+  const shownError = error ?? listError;
+  return (
+    <div className="memo-editor">
+      <div className="memo-title">
+        {task ? <span title={task}>{task} のメモ</span> : <span>メモ</span>}
+        <span className={`memo-count ${count > MEMO_LIMIT ? "over" : ""}`}>
+          {saving ? "保存しています… " : ""}
+          {count.toLocaleString()} / {MEMO_LIMIT.toLocaleString()}
+        </span>
+      </div>
+      {task ? (
+        <textarea
+          className="memo-text"
+          aria-label={`${task} のメモ`}
+          placeholder="解き方の要点・はまった所・学んだことなど（書くのが止まってから 1 秒で保存します）"
+          value={text}
+          onChange={(e) => change(e.target.value)}
+          onBlur={() => void flush()}
+        />
+      ) : (
+        <p className="contest-note">問題を表示すると、その問題のメモを書けます</p>
+      )}
+      {shownError && (
+        <p className="contest-error" role="alert">
+          {shownError}
+        </p>
+      )}
+    </div>
+  );
+}
+
+function MemoPanel({ current, marks, visible, onSave, onSelect }: Props) {
+  const task = current?.task ?? null;
+  const [listError, setListError] = useState<string | null>(null);
+  const [rows, setRows] = useState<RetryRow[]>([]);
+  const seq = useRef(0);
+
   // 一覧：出したとき・記録が変わったとき
   useEffect(() => {
     if (!visible) {
@@ -101,48 +149,31 @@ function MemoPanel({ current, marks, visible, onSave, onSelect }: Props) {
       .then((view) => {
         if (mine === seq.current) {
           setRows(view.rows);
+          setListError(null);
         }
       })
       .catch((e) => {
         if (mine === seq.current) {
-          setError(String(e));
+          setListError(String(e));
         }
       });
   }, [visible, marks]);
 
-  const count = [...text].length;
   return (
     <div className="memo-panel">
-      <div className="memo-editor">
-        <div className="memo-title">
-          {task ? <span title={task}>{task} のメモ</span> : <span>メモ</span>}
-          <span className={`memo-count ${count > MEMO_LIMIT ? "over" : ""}`}>
-            {saving ? "保存しています… " : ""}
-            {count.toLocaleString()} / {MEMO_LIMIT.toLocaleString()}
-          </span>
-        </div>
-        {task ? (
-          <textarea
-            className="memo-text"
-            aria-label={`${task} のメモ`}
-            placeholder="解き方の要点・はまった所・学んだことなど（書くのが止まってから 1 秒で保存します）"
-            value={text}
-            onChange={(e) => change(e.target.value)}
-            onBlur={() => void flush()}
-          />
-        ) : (
-          <p className="contest-note">問題を表示すると、その問題のメモを書けます</p>
-        )}
-        {error && (
+      {ONLINE ? (
+        <MemoEditor task={task} marks={marks} onSave={onSave} listError={listError} />
+      ) : (
+        listError && (
           <p className="contest-error" role="alert">
-            {error}
+            {listError}
           </p>
-        )}
-      </div>
+        )
+      )}
       <div className="memo-list">
         <div className="memo-title">メモのある問題（{rows.length}）</div>
         {rows.length === 0 ? (
-          <p className="contest-note">まだメモはありません</p>
+          <p className="contest-note">{ONLINE ? "まだメモはありません" : "まだメモはありません。メモは右の欄に書きます"}</p>
         ) : (
           <ul>
             {rows.map((row) => (

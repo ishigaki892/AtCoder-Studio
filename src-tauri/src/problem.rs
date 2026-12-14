@@ -11,20 +11,27 @@
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
+#[cfg(feature = "online")]
 use std::process::Command;
+#[cfg(feature = "online")]
 use std::sync::Mutex;
+#[cfg(feature = "online")]
 use std::time::{Duration, Instant};
 
 use dom_query::{Document, Selection};
 use serde::{Deserialize, Serialize};
 
+#[cfg(feature = "online")]
 use crate::session::{Client, NOT_LOGGED_IN};
 use crate::storage;
 
 // 続けて取得するときの間隔（D-111）
+#[cfg(feature = "online")]
 const MIN_INTERVAL: Duration = Duration::from_secs(1);
 // 1 回の取得の時間の上限と、大きさの上限（問題ページは数十 KB ほど。推測）
+#[cfg(feature = "online")]
 const FETCH_TIMEOUT_SECS: &str = "20";
+#[cfg(feature = "online")]
 const MAX_PAGE_BYTES: &str = "5000000";
 
 // 問題の ID（例：コンテスト abc430、問題 abc430_a）
@@ -47,6 +54,7 @@ impl ProblemId {
     }
 
     // 公式の問題ページ（取得できないときに、利用者が開く先でもある）
+    #[cfg(feature = "online")]
     pub fn url(&self) -> String {
         format!(
             "https://atcoder.jp/contests/{}/tasks/{}",
@@ -78,6 +86,20 @@ pub struct Problem {
     pub samples: Vec<Sample>,
 }
 
+impl Problem {
+    // 問題文のない問題（ローカル版。D-281）。題名は問題 ID だけで、制限は IDE の既定（compare.json）に任せる
+    #[cfg(not(feature = "online"))]
+    pub fn empty(id: &ProblemId) -> Self {
+        Problem {
+            title: id.task.clone(),
+            time_limit: String::new(),
+            memory_limit: String::new(),
+            statement_html: String::new(),
+            samples: Vec::new(),
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Sample {
     pub input: String,
@@ -85,9 +107,11 @@ pub struct Sample {
 }
 
 // 前回の取得の時刻（アプリ全体で 1 つ）
+#[cfg(feature = "online")]
 static LAST_FETCH: Mutex<Option<Instant>> = Mutex::new(None);
 
 // 前回の取得から MIN_INTERVAL たつまで待つ（問題文の画像の取得も同じ間隔。D-240）
+#[cfg(feature = "online")]
 pub(crate) fn wait_for_interval() {
     let mut last = LAST_FETCH
         .lock()
@@ -102,6 +126,7 @@ pub(crate) fn wait_for_interval() {
 }
 
 // ログインなしで読んだときの失敗
+#[cfg(feature = "online")]
 #[derive(Debug, PartialEq, Eq)]
 enum FetchError {
     // 404（開催中のコンテストの問題は、ログインしていないとこうなる。2026-10-24 に ABC481 の開催中に確かめた）
@@ -111,17 +136,21 @@ enum FetchError {
 
 // curl の --fail の失敗のうち、404 か。macOS の curl は、このとき終了コード 56 で
 // 「curl: (56) The requested URL returned error: 404」を出す（2026-10-24 に確かめた）ので、終了コードではなく文で見る
+#[cfg(feature = "online")]
 fn is_not_found(stderr: &str) -> bool {
     stderr.contains("returned error: 404")
 }
 
+#[cfg(feature = "online")]
 const NOT_FOUND_LOGGED_OUT: &str = "ページが見つかりません（404）。開催中のコンテストの問題は、AtCoder にログインしていないと読めません。「提出結果」タブの「ログイン」からログインしてください";
 
 // 公開されているページを取得する。ログインなしで 404 なら、ログインしているときだけセッションを付けてもう 1 回読む（D-149）
+#[cfg(feature = "online")]
 fn fetch(url: &str) -> Result<String, String> {
     with_session_fallback(url, fetch_public(url), &Client::app())
 }
 
+#[cfg(feature = "online")]
 fn with_session_fallback(
     url: &str,
     first: Result<String, FetchError>,
@@ -156,6 +185,7 @@ fn with_session_fallback(
 }
 
 // 公開されているページを、ログインなしで curl で取得する。https だけを許し、リダイレクトの先も https に限る
+#[cfg(feature = "online")]
 fn fetch_public(url: &str) -> Result<String, FetchError> {
     wait_for_interval();
     let output = crate::session::curl()
@@ -393,6 +423,7 @@ fn cache_path(app_dir: &Path, id: &ProblemId) -> PathBuf {
 }
 
 // 問題を返す。保存してあればそれを使い、refresh が true（「再取得」）か保存がなければ取得する（D-111）
+#[cfg(feature = "online")]
 pub fn load_problem(app_dir: &Path, id: &ProblemId, refresh: bool) -> Result<Problem, String> {
     let path = cache_path(app_dir, id);
     if !refresh
@@ -412,6 +443,7 @@ pub fn load_problem(app_dir: &Path, id: &ProblemId, refresh: bool) -> Result<Pro
 // 印刷用のページ（`/contests/<ID>/tasks_print`。D-262）から、問題の一覧（tasks）にある問題を取り出す。
 // ページには問題 ID がないので、問題ごとの区画（span.h2 の親）の見出しの頭「<記号> - 」を、一覧の記号と突き合わせる。
 // 同じ記号が一覧かページに 2 つ以上ある問題と、読めない区画は使わない（1 問ずつ問題ページを読む）
+#[cfg(feature = "online")]
 pub fn parse_print_page(html: &str, tasks: &[TaskEntry]) -> Vec<(String, Problem)> {
     let document = Document::from(html);
     let headings: Vec<Selection> = document.select("span.h2").iter().collect();
@@ -445,6 +477,7 @@ pub fn parse_print_page(html: &str, tasks: &[TaskEntry]) -> Vec<(String, Problem
 
 // 「コンテストを作る」の前に、保存していない問題が 2 問以上あれば、印刷用のページを 1 回読み、取り出せた問題を保存する（D-262）。
 // 保存した問題の数を返す。読めなかったとき・取り出せなかった問題は何もしない（あとで load_problem が 1 問ずつ読む）
+#[cfg(feature = "online")]
 pub fn prefetch_contest(app_dir: &Path, contest: &str, tasks: &[TaskEntry]) -> usize {
     let unsaved: Vec<ProblemId> = tasks
         .iter()
@@ -467,6 +500,7 @@ pub fn prefetch_contest(app_dir: &Path, contest: &str, tasks: &[TaskEntry]) -> u
 }
 
 // 取り出した問題のうち、保存していなかったものを保存する。保存した数を返す
+#[cfg(feature = "online")]
 fn save_printed(app_dir: &Path, unsaved: &[ProblemId], problems: Vec<(String, Problem)>) -> usize {
     problems
         .into_iter()
@@ -616,6 +650,7 @@ pub fn add_case(folder: &Path, input: &str, expected: &str) -> Result<String, St
 }
 
 // 問題の解説の一覧のページ（Phase 25 作業 2。D-244）
+#[cfg(feature = "online")]
 pub fn editorial_url(id: &ProblemId) -> String {
     format!(
         "https://atcoder.jp/contests/{}/tasks/{}/editorial?lang=ja",
@@ -636,6 +671,7 @@ pub struct TaskEntry {
 
 // コンテストの問題の一覧のページ（`/contests/<ID>/tasks`）から、問題を読み取る。
 // 表の各行の 1 列目のリンク（`/contests/<ID>/tasks/<問題 ID>`）と 2 列目の問題名を使う
+#[cfg(feature = "online")]
 pub fn parse_task_list(html: &str, contest: &str) -> Result<Vec<TaskEntry>, String> {
     let document = Document::from(html);
     let prefix = format!("/contests/{contest}/tasks/");
@@ -700,6 +736,7 @@ pub fn package_problem(app_dir: &Path, package: &str) -> Option<ProblemId> {
 
 // コンテストの問題の一覧を返す。保存してあればそれを使い、refresh のときか保存がなければ取得する（D-111・D-117）。
 // 保存先はアプリのフォルダの task-lists/<コンテスト>.json
+#[cfg(feature = "online")]
 pub fn load_task_list(
     app_dir: &Path,
     contest: &str,
@@ -724,15 +761,18 @@ pub fn load_task_list(
 
 // 公式の問題ページを、macOS の open コマンドで既定のブラウザで開く（D-110 の代替手段）。
 // URL は ID を確かめてから IDE が組み立てたもの
+#[cfg(feature = "online")]
 pub fn open_in_browser(id: &ProblemId) -> Result<(), String> {
     open_url(&id.url())
 }
 
 // 解説の一覧を既定のブラウザで開く（D-244。IDE は読まない）
+#[cfg(feature = "online")]
 pub fn open_editorial(id: &ProblemId) -> Result<(), String> {
     open_url(&editorial_url(id))
 }
 
+#[cfg(feature = "online")]
 fn open_url(url: &str) -> Result<(), String> {
     let status = Command::new("/usr/bin/open")
         .arg(url)
@@ -770,7 +810,8 @@ pub fn set_choice(app_dir: &Path, package_dir: &Path, id: ProblemId) -> Result<(
     storage::write_atomic(&choices_path(app_dir), &json)
 }
 
-#[cfg(test)]
+// 取得するところのテストと混ざっているので、通常版だけで動かす（ローカル版に残る関数は同じコード。D-280）
+#[cfg(all(test, feature = "online"))]
 mod tests {
     use super::*;
     use crate::session::tests::{TestKeychain, serve_once};

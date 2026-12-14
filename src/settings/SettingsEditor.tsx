@@ -3,6 +3,7 @@
 // 変えたらすぐ画面に出し（色・表示の試し見）、変えるのが止まってから 0.5 秒後に settings.json に書く（順番に 1 つずつ）。
 // 提出の確認を省く設定の OS の確認（D-162）でキャンセルしたら、元に戻す。外で settings.json が変わったら読み直す（D-159）
 import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { ONLINE } from "../edition";
 import { applyAppearance, COLOR_GROUPS, defaultColor, splitColor } from "../appearance";
 import {
   INTERPRETERS,
@@ -36,6 +37,8 @@ import {
   KeysSection,
   MAX_FONT_SIZE,
   MIN_FONT_SIZE,
+  PROBLEM_SECTION_LABEL,
+  PROBLEM_SIZE_LABEL,
   refusal,
   SizeField,
   SnippetsSection,
@@ -419,26 +422,27 @@ function SettingsEditor(props: Props) {
     [],
   );
 
+  // ローカル版にない機能の設定は、検索でも出さない（D-280）
   const show = {
     rainbow: hit("インデントの色分け", "インデントの段に色を付ける", "editor.indentRainbow", "表示"),
     lens: hit("診断のある行", "診断のある行に色とメッセージを出す", "editor.errorLens", "エラー", "表示"),
     crumbs: hit("パンくずリスト", "エディタの上にパンくずリスト（ファイルの場所）を出す", "editor.breadcrumbs", "表示"),
     editorSize: hit("エディタの文字の大きさ", "editor.fontSize", "font", "フォント", "文字"),
-    problemSize: hit("問題文の文字の大きさ", "problem.fontSize", "font", "フォント", "文字"),
+    problemSize: hit(PROBLEM_SIZE_LABEL, "problem.fontSize", "font", "フォント", "文字"),
     ui: hit("設定の画面", "editor.settingsUi", "設定1", "設定2", "VS Code", "ダイアログ", "表示"),
     keys: COMMANDS.some(commandShown),
-    buttons: hit("見出しに並べるボタン", "problem.buttons", "問題文", ...PROBLEM_BUTTONS.map((b) => b.label)),
-    language: hit("問題を作るときの言語", "problem.language", "Rust", "C++", "Python", "問題文"),
-    fillInput: hit("input! を入れておく", "problem.fillInput", "入力のコード", "問題文"),
-    mainLoop: hit("main() に for も書く", "problem.mainLoop", "テストケースが複数", "問題文"),
-    pythonLowercase: hit("Python の変数を小文字にする", "problem.pythonLowercase", "入力のコード", "小文字", "Python", "問題文"),
-    timer: hit("経過時間を出す", "problem.timer", "経過時間", "時間", "問題文"),
-    testFirst: hit("提出の前のサンプルテスト", "submit.testBeforeSubmit", "提出"),
-    confirm: hit("提出の確認のダイアログ", "submit.confirmDialog", "提出"),
-    judge: hit("判定の通知", "notify.judge", "通知", "提出の判定が決まったときに知らせる"),
-    start: hit("コンテストの開始の通知", "notify.contestStart", "通知", "残り時間"),
-    user: hit("AtCoder の ID", "atcoderProblems.user", "過去問", "AtCoder Problems", "AC 状況"),
-    follow: hit("追跡するユーザー", "standings.follow", "追跡", "ユーザー", "順位表", "AC 状況", "ライバル"),
+    buttons: ONLINE && hit("見出しに並べるボタン", "problem.buttons", "問題文", ...PROBLEM_BUTTONS.map((b) => b.label)),
+    language: hit("問題を作るときの言語", "problem.language", "Rust", "C++", "Python", PROBLEM_SECTION_LABEL),
+    fillInput: ONLINE && hit("input! を入れておく", "problem.fillInput", "入力のコード", "問題文"),
+    mainLoop: ONLINE && hit("main() に for も書く", "problem.mainLoop", "テストケースが複数", "問題文"),
+    pythonLowercase: ONLINE && hit("Python の変数を小文字にする", "problem.pythonLowercase", "入力のコード", "小文字", "Python", "問題文"),
+    timer: hit("経過時間を出す", "problem.timer", "経過時間", "時間", PROBLEM_SECTION_LABEL),
+    testFirst: ONLINE && hit("提出の前のサンプルテスト", "submit.testBeforeSubmit", "提出"),
+    confirm: ONLINE && hit("提出の確認のダイアログ", "submit.confirmDialog", "提出"),
+    judge: ONLINE && hit("判定の通知", "notify.judge", "通知", "提出の判定が決まったときに知らせる"),
+    start: ONLINE && hit("コンテストの開始の通知", "notify.contestStart", "通知", "残り時間"),
+    user: ONLINE && hit("AtCoder の ID", "atcoderProblems.user", "過去問", "AtCoder Problems", "AC 状況"),
+    follow: ONLINE && hit("追跡するユーザー", "standings.follow", "追跡", "ユーザー", "順位表", "AC 状況", "ライバル"),
     python: hit("Python の処理系", "python.interpreter", "CPython", "PyPy", "言語", "⌘S で整形する", "python.formatOnSave", "ruff", "整形"),
     snippets: LANGUAGES.filter(({ value, label }) => hit("スニペット", label, snippetsFile(value), "snippets")),
     templates: hit(
@@ -487,7 +491,7 @@ function SettingsEditor(props: Props) {
       id: "cat-problem",
       label: "問題とテスト",
       children: [
-        { id: "problem", label: "問題文" },
+        { id: "problem", label: PROBLEM_SECTION_LABEL },
         { id: "submit", label: "提出" },
       ],
     },
@@ -648,9 +652,13 @@ function SettingsEditor(props: Props) {
             </Item>
           )}
           {show.problemSize && (
-            <Item title="問題文の文字の大きさ" jsonKey="problem.fontSize" description="問題文の欄の文字の大きさ（px）。">
+            <Item
+              title={PROBLEM_SIZE_LABEL}
+              jsonKey="problem.fontSize"
+              description={ONLINE ? "問題文の欄の文字の大きさ（px）。" : "右の欄（経過時間・記録・メモ）の文字の大きさ（px）。"}
+            >
               <SizeField
-                label="問題文の文字の大きさ"
+                label={PROBLEM_SIZE_LABEL}
                 size={draft.problemFontSize}
                 onChange={(size) => setFontSize("problemFontSize", size)}
               />
@@ -714,8 +722,8 @@ function SettingsEditor(props: Props) {
           )}
 
           {(sections.problem || sections.submit) && heading("cat-problem", "問題とテスト", 2)}
-          {sections.problem && heading("problem", "問題文", 3)}
-          {show.buttons && (
+          {sections.problem && heading("problem", PROBLEM_SECTION_LABEL, 3)}
+          {ONLINE && show.buttons && (
             <Item
               title="見出しに並べるボタン"
               jsonKey="problem.buttons"
@@ -743,7 +751,9 @@ function SettingsEditor(props: Props) {
             <Item
               title="問題を作るときの言語"
               jsonKey="problem.language"
-              description="「コンテストを作る」「この問題を作る」は、この言語で作ります。"
+              description={
+                ONLINE ? "「コンテストを作る」「この問題を作る」は、この言語で作ります。" : "問題のフォルダを、この言語で作ります。"
+              }
             >
               <select
                 className="settings-select"
@@ -761,7 +771,7 @@ function SettingsEditor(props: Props) {
               </select>
             </Item>
           )}
-          {show.fillInput && (
+          {ONLINE && show.fillInput && (
             <CheckItem
               title="input! を入れておく"
               jsonKey="problem.fillInput"
@@ -770,7 +780,7 @@ function SettingsEditor(props: Props) {
               onChange={(on) => change(setProblemDraft, (c) => ({ ...c, fillInput: on }))}
             />
           )}
-          {show.mainLoop && (
+          {ONLINE && show.mainLoop && (
             <CheckItem
               title="テストケースが複数のとき"
               jsonKey="problem.mainLoop"
@@ -779,7 +789,7 @@ function SettingsEditor(props: Props) {
               onChange={(on) => change(setProblemDraft, (c) => ({ ...c, mainLoop: on }))}
             />
           )}
-          {show.pythonLowercase && (
+          {ONLINE && show.pythonLowercase && (
             <CheckItem
               title="Python の変数の名前"
               jsonKey="problem.pythonLowercase"
@@ -792,13 +802,17 @@ function SettingsEditor(props: Props) {
             <CheckItem
               title="経過時間"
               jsonKey="problem.timer"
-              label="問題文の欄に、その問題を出していた時間を出す（AC が分かったら止まる。オフなら数えない）"
+              label={
+                ONLINE
+                  ? "問題文の欄に、その問題を出していた時間を出す（AC が分かったら止まる。オフなら数えない）"
+                  : "右の欄に、その問題のファイルを開いていた時間を出す（オフなら数えない）"
+              }
               checked={problemDraft.timer}
               onChange={(on) => change(setProblemDraft, (c) => ({ ...c, timer: on }))}
             />
           )}
-          {sections.submit && heading("submit", "提出", 3)}
-          {show.testFirst && (
+          {ONLINE && sections.submit && heading("submit", "提出", 3)}
+          {ONLINE && show.testFirst && (
             <CheckItem
               title="提出の前のサンプルテスト"
               jsonKey="submit.testBeforeSubmit"
@@ -807,7 +821,7 @@ function SettingsEditor(props: Props) {
               onChange={(on) => change(setSubmitDraft, (c) => ({ ...c, testBeforeSubmit: on }))}
             />
           )}
-          {show.confirm && (
+          {ONLINE && show.confirm && (
             <CheckItem
               title="提出の確認のダイアログ"
               jsonKey="submit.confirmDialog"
@@ -818,8 +832,8 @@ function SettingsEditor(props: Props) {
             />
           )}
 
-          {sections.notify && heading("notify", "通知", 2)}
-          {show.judge && (
+          {ONLINE && sections.notify && heading("notify", "通知", 2)}
+          {ONLINE && show.judge && (
             <CheckItem
               title="判定の通知"
               jsonKey="notify.judge"
@@ -828,7 +842,7 @@ function SettingsEditor(props: Props) {
               onChange={(on) => change(setNotifyDraft, (c) => ({ ...c, judge: on }))}
             />
           )}
-          {show.start && (
+          {ONLINE && show.start && (
             <CheckItem
               title="コンテストの開始の通知"
               jsonKey="notify.contestStart"
@@ -839,8 +853,8 @@ function SettingsEditor(props: Props) {
             />
           )}
 
-          {sections.past && heading("past", "過去問", 2)}
-          {show.user && (
+          {ONLINE && sections.past && heading("past", "過去問", 2)}
+          {ONLINE && show.user && (
             <Item
               title="AtCoder の ID"
               jsonKey="atcoderProblems.user"
@@ -860,8 +874,8 @@ function SettingsEditor(props: Props) {
             </Item>
           )}
 
-          {sections.follow && heading("follow", "追跡", 2)}
-          {show.follow && (
+          {ONLINE && sections.follow && heading("follow", "追跡", 2)}
+          {ONLINE && show.follow && (
             <Item title="追跡するユーザー" jsonKey="standings.follow" description={FOLLOW_NOTE}>
               <FollowUsersField
                 follow={followDraft.follow}

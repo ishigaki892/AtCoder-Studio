@@ -17,17 +17,24 @@ use crate::debug::{
     SourceBreakpoints, StepAction, VariableView,
 };
 use crate::history;
+#[cfg(feature = "online")]
 use crate::images;
+#[cfg(feature = "online")]
 use crate::input_cpp;
+#[cfg(feature = "online")]
 use crate::input_gen;
+#[cfg(feature = "online")]
 use crate::input_py;
 use crate::language::{LangSettings, Language};
 use crate::lsp::{self, LspControl, LspEvent, Started};
 use crate::problem::{self, ProblemId};
 use crate::python::{Interpreter, PythonSettings};
 use crate::run::{self, LogKind, RunControl, RunEvent};
-use crate::scaffold::{self, ContestCreated, ProblemCreated, ScaffoldControl, ScaffoldEvent};
+use crate::scaffold::{self, ContestCreated, ScaffoldControl};
+#[cfg(feature = "online")]
+use crate::scaffold::{ProblemCreated, ScaffoldEvent};
 use crate::search;
+#[cfg(feature = "online")]
 use crate::session::{self, Keychain, SessionState, SessionView};
 use crate::snippets;
 use crate::sources::{self, ReadOnlySource};
@@ -35,6 +42,7 @@ use crate::storage::{
     self, Appearance, AtcoderProblemsSettings, KeyBinding, Layout, Loaded, LoadedSettings,
     NotifySettings, ProblemSettings, SavedState, SubmitSettings,
 };
+#[cfg(feature = "online")]
 use crate::submit::{self, SubmissionView, SubmitOutcome};
 use crate::toolchain::{self, Target};
 use crate::trust;
@@ -1160,6 +1168,7 @@ pub async fn lsp_stop(app: AppHandle) -> Result<(), String> {
 }
 
 // 画面に渡す問題（Phase 3a 作業 3）。問題文は無害化してから渡す（D-113・D-118）
+#[cfg(feature = "online")]
 #[derive(serde::Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ProblemView {
@@ -1177,6 +1186,7 @@ pub struct ProblemView {
 
 // 問題を返す。保存してあればそれを使い、なければ（または refresh のとき）取得する（D-110〜D-112）。
 // 取得は curl を起動して待つので、メインスレッドの外で動かす
+#[cfg(feature = "online")]
 #[tauri::command]
 pub async fn load_problem(
     contest: String,
@@ -1209,6 +1219,7 @@ pub async fn load_problem(
 
 // 保存してある問題の、まだ保存していない画像を取得して、問題文（無害化したもの）を返す（Phase 23。D-240）。
 // 読み込めなかった画像は文で知らせる（覚えないので、次に表示したときにまた読む）
+#[cfg(feature = "online")]
 #[tauri::command]
 pub async fn load_problem_images(
     contest: String,
@@ -1228,6 +1239,7 @@ pub async fn load_problem_images(
 
 // 問題ごとの AtCoder Problems の diff（Phase 24 作業 1。D-241）。ないものは入れない。
 // 難易度のデータは保存してあればそれを使い、保存から 24 時間たっていたら読み直す（読めなければ古いものを使う）
+#[cfg(feature = "online")]
 #[tauri::command]
 pub async fn problem_difficulties(
     ids: Vec<String>,
@@ -1249,6 +1261,7 @@ pub async fn problem_difficulties(
 // 過去問の表の AC 状況に使う、ログインしているアカウントの ID（2026-11-02、ユーザーの選択）。
 // ログインしていなければ None。ID はログインのとき・提出のときに覚える（アプリを開き直すと分からない）ので、
 // 分からないときだけ、AtCoder のトップページをセッション付きで 1 回読んで覚える（アプリを開いている間は読み直さない）
+#[cfg(feature = "online")]
 fn logged_in_user(app: &AppHandle) -> Option<String> {
     let keychain = Keychain::app();
     if !keychain.exists().unwrap_or(false) {
@@ -1271,6 +1284,7 @@ fn logged_in_user(app: &AppHandle) -> Option<String> {
 // refresh（「更新」）なら、データのファイルも 24 時間を待たずに読み直し、提出の続きを読む。
 // 開いたときは、提出は前回から 1 分たっていれば続きを読む。AtCoder の ID は設定から読み、
 // 空ならログインしているアカウントの ID を使う
+#[cfg(feature = "online")]
 #[tauri::command]
 pub async fn past_problems(
     category: String,
@@ -1369,6 +1383,23 @@ pub async fn set_problem_retry(
     .map_err(|_| "解き直しの印を保存できません".to_string())?
 }
 
+// 「解き直し」「解説 AC」の一覧の AC 状況に使う ID：設定の ID か、分かっていればログインしているアカウントの ID
+#[cfg(feature = "online")]
+fn marks_user(app: &AppHandle, dir: &Path) -> Option<String> {
+    let user = storage::atcoder_problems_settings(dir).user;
+    if user.is_empty() {
+        app.state::<SessionState>().user()
+    } else {
+        Some(user)
+    }
+}
+
+// ローカル版は AC 状況を読まないので、ID もない（D-280）
+#[cfg(not(feature = "online"))]
+fn marks_user(_app: &AppHandle, _dir: &Path) -> Option<String> {
+    None
+}
+
 // 「過去問」の「解き直し」の一覧（D-258）。AtCoder Problems のデータと AC 状況は保存してあるものだけを使う
 // （新しく読まない）。AC 状況の ID は、設定の ID か、分かっていればログインしているアカウントの ID（ここでは調べない）
 #[tauri::command]
@@ -1378,12 +1409,7 @@ pub async fn retry_problems(app: AppHandle) -> Result<crate::atcoder_problems::R
     tauri::async_runtime::spawn_blocking(move || {
         let (marks, backup) = crate::problem_marks::load(&dir)?;
         notify_broken_marks(&app, backup);
-        let user = storage::atcoder_problems_settings(&dir).user;
-        let user = if user.is_empty() {
-            app.state::<SessionState>().user()
-        } else {
-            Some(user)
-        };
+        let user = marks_user(&app, &dir);
         Ok(crate::atcoder_problems::retry_view(
             &dir,
             &marks,
@@ -1476,6 +1502,7 @@ pub async fn reset_problem_time(
 
 // ---- バーチャル参加（Phase 44。D-268） ----
 
+#[cfg(feature = "online")]
 fn notify_broken_virtual(app: &AppHandle, backup: Option<PathBuf>) {
     if let Some(backup) = backup {
         app.dialog()
@@ -1497,6 +1524,7 @@ fn now_unix_secs() -> i64 {
 }
 
 // 今のバーチャル参加と、終えた結果
+#[cfg(feature = "online")]
 #[tauri::command]
 pub async fn virtual_state(app: AppHandle) -> Result<crate::virtual_contest::VirtualFile, String> {
     let dir = app_dir(&app)?;
@@ -1511,6 +1539,7 @@ pub async fn virtual_state(app: AppHandle) -> Result<crate::virtual_contest::Vir
 
 // バーチャル参加を始める。開催期間（トップページ。覚えてあれば読まない）から本番の長さを決め、確かめてから、
 // 「始める」を押した時刻を開始にする。終わったコンテストだけ。始めなければ null
+#[cfg(feature = "online")]
 #[tauri::command]
 pub async fn start_virtual(
     contest: String,
@@ -1567,6 +1596,7 @@ pub async fn start_virtual(
 
 // バーチャル参加を終えて結果を出す。時間が残っていれば、確かめてから（やめた時刻までの提出で）出す。
 // 「自分の提出」と順位表を読む。読めなければ、バーチャル参加はそのまま（もう一度押せる）。終えなければ null
+#[cfg(feature = "online")]
 #[tauri::command]
 pub async fn finish_virtual(
     app: AppHandle,
@@ -1607,6 +1637,7 @@ pub async fn finish_virtual(
 }
 
 // バーチャル参加を、結果を残さずにやめる（確かめてから）。やめなければ null
+#[cfg(feature = "online")]
 #[tauri::command]
 pub async fn cancel_virtual(
     app: AppHandle,
@@ -1712,12 +1743,7 @@ pub async fn editorial_problems(
     tauri::async_runtime::spawn_blocking(move || {
         let (marks, backup) = crate::problem_marks::load(&dir)?;
         notify_broken_marks(&app, backup);
-        let user = storage::atcoder_problems_settings(&dir).user;
-        let user = if user.is_empty() {
-            app.state::<SessionState>().user()
-        } else {
-            Some(user)
-        };
+        let user = marks_user(&app, &dir);
         Ok(crate::atcoder_problems::marks_view(
             &dir,
             &marks,
@@ -1747,7 +1773,11 @@ pub async fn create_random_programs(
         let package = package_dir(&root, &target)?;
         scaffold::restart_main(&package, target.language)?;
         let template = template_for_language(&dir, target.language)?;
+        // ローカル版は問題文がないので、入力の形式を読めないときと同じ雛形になる（D-280・D-281）
+        #[cfg(feature = "online")]
         let problem = problem::load_saved(&dir, &id)?;
+        #[cfg(not(feature = "online"))]
+        let problem = problem::Problem::empty(&id);
         scaffold::write_random_programs(&root, &package, &problem, &template)
     })
     .await
@@ -1821,6 +1851,7 @@ pub async fn restart_package(
 }
 
 // コンテストの問題の一覧（選択欄。D-117）。保存してあればそれを使う（D-111）
+#[cfg(feature = "online")]
 #[tauri::command]
 pub async fn load_task_list(
     contest: String,
@@ -1835,12 +1866,14 @@ pub async fn load_task_list(
 
 // AtCoder のログインの窓を開く（Phase 6 作業 1。D-147・D-148）。開いていれば前に出す。
 // ログインが済んだか・失敗したかは、イベント atcoder-session で main の窓に知らせる
+#[cfg(feature = "online")]
 #[tauri::command]
 pub fn atcoder_login(app: AppHandle) -> Result<(), String> {
     session::open_login_window(&app)
 }
 
 // ログインの状態（Keychain に置いてあるか。値は読まない）と、確かめたユーザー名
+#[cfg(feature = "online")]
 #[tauri::command]
 pub async fn atcoder_session(app: AppHandle) -> Result<SessionView, String> {
     tauri::async_runtime::spawn_blocking(move || app.state::<SessionState>().view(&Keychain::app()))
@@ -1849,6 +1882,7 @@ pub async fn atcoder_session(app: AppHandle) -> Result<SessionView, String> {
 }
 
 // ログアウト：Keychain の値を消す（サーバーには何も送らない。D-148）
+#[cfg(feature = "online")]
 #[tauri::command]
 pub async fn atcoder_logout(app: AppHandle) -> Result<SessionView, String> {
     tauri::async_runtime::spawn_blocking(move || {
@@ -1862,6 +1896,7 @@ pub async fn atcoder_logout(app: AppHandle) -> Result<SessionView, String> {
 // Rust 側の確認のダイアログで「提出する」が選ばれたときだけ送る（画面からは、ダイアログを通らずに送れない）。
 // 送ったら、判定は別のスレッドで追い、イベント atcoder-submission で知らせる。
 // 提出するのは bin のソースそのまま（D-148）。ソースを読むのに cargo metadata を動かすので、信頼していない作業領域では拒否する（D-128）
+#[cfg(feature = "online")]
 #[tauri::command]
 pub async fn atcoder_submit(
     target: Target,
@@ -1989,12 +2024,14 @@ pub async fn atcoder_submit(
 }
 
 // このアプリを起動してから IDE で出した提出（新しい順。保存しない）
+#[cfg(feature = "online")]
 #[tauri::command]
 pub fn atcoder_submissions(state: State<'_, submit::SubmitState>) -> Vec<SubmissionView> {
     state.views()
 }
 
 // 「更新」：その提出の判定を読み直す（まだ判定中なら、また追う）
+#[cfg(feature = "online")]
 #[tauri::command]
 pub fn atcoder_refresh_submission(key: u64, app: AppHandle) -> Result<SubmissionView, String> {
     submit::refresh(&app, key)
@@ -2002,12 +2039,14 @@ pub fn atcoder_refresh_submission(key: u64, app: AppHandle) -> Result<Submission
 
 // 公式の提出のページを既定のブラウザで開く（期間の外・送れなかったときの「コードをコピーして公式の提出ページを開く」。
 // コードのコピーは画面が行う）。ログインは要らない
+#[cfg(feature = "online")]
 #[tauri::command]
 pub fn open_submit_page(contest: String, task: String) -> Result<(), String> {
     submit::open_submit_page(&contest, &task)
 }
 
 // 提出の詳細（submission_id があるとき）か、自分の提出の一覧を、既定のブラウザで開く
+#[cfg(feature = "online")]
 #[tauri::command]
 pub fn open_submission_page(contest: String, submission_id: Option<u64>) -> Result<(), String> {
     submit::open_submission_page(&contest, submission_id)
@@ -2017,6 +2056,7 @@ pub fn open_submission_page(contest: String, submission_id: Option<u64>) -> Resu
 // 「自分の提出」のページを、セッションを付けて読む（読むのは画面が頼んだときだけ）。
 // 順位表から、追跡するユーザー（settings.json の standings.follow）の行も取り出す（Phase 31。D-253）。
 // 「自分の提出」のページでログインしているユーザーが分かったら覚えて、画面に知らせる（「追跡」の自分の行に使う）
+#[cfg(feature = "online")]
 #[tauri::command]
 pub async fn contest_status(
     contest: String,
@@ -2036,6 +2076,7 @@ pub async fn contest_status(
 }
 
 // 分かったユーザー名を覚えて、変わっていれば画面に知らせる
+#[cfg(feature = "online")]
 fn remember_user(app: &AppHandle, user: Option<String>) {
     let state = app.state::<SessionState>();
     if user.is_some() && user != state.user() {
@@ -2053,6 +2094,7 @@ fn remember_user(app: &AppHandle, user: Option<String>) {
 
 // 右下の「追跡」の「更新」（Phase 31。D-253）：順位表だけを読み、自分と追跡するユーザーの行を返す。
 // 自分の ID が分からなければ、過去問の表と同じく AtCoder のトップページを 1 回読んで覚える（logged_in_user）
+#[cfg(feature = "online")]
 #[tauri::command]
 pub async fn contest_standings(
     contest: String,
@@ -2071,6 +2113,7 @@ pub async fn contest_standings(
 // ツールバーの残り時間：コンテストの開始・終了の時刻（Phase 22 作業 1。D-238）。
 // コンテストのトップページをログインなしで読み、アプリを開いている間は覚えておく。
 // refresh なら読み直す（覚えている終了時刻を過ぎたとき。延長に追いつくため。C-3）
+#[cfg(feature = "online")]
 #[tauri::command]
 pub async fn contest_period(
     contest: String,
@@ -2084,18 +2127,21 @@ pub async fn contest_period(
 }
 
 // 残り時間を出しているコンテストを伝える（出していなければ null）。始まったときに通知する（Phase 22 作業 2。D-239）
+#[cfg(feature = "online")]
 #[tauri::command]
 pub fn watch_contest_start(contest: Option<String>, app: AppHandle) -> Result<(), String> {
     crate::notify::watch_contest_start(&app, contest)
 }
 
 // 問題の解説の一覧を既定のブラウザで開く（Phase 25 作業 2。D-244）。IDE は AtCoder を読まない
+#[cfg(feature = "online")]
 #[tauri::command]
 pub fn open_editorial_page(contest: String, task: String) -> Result<(), String> {
     problem::open_editorial(&ProblemId::new(&contest, &task)?)
 }
 
 // 公式の問題ページをブラウザで開く（取得・読み取りに失敗したときの代替手段。D-110）
+#[cfg(feature = "online")]
 #[tauri::command]
 pub fn open_problem_page(contest: String, task: String) -> Result<(), String> {
     problem::open_in_browser(&ProblemId::new(&contest, &task)?)
@@ -2105,6 +2151,7 @@ pub fn open_problem_page(contest: String, task: String) -> Result<(), String> {
 // フォルダは test/<バイナリ名>/ があればそれ、なければバイナリが 1 つなら test/、複数なら test/<バイナリ名>/ を作る。
 // 戻り値の folder は、パッケージのディレクトリからの相対パス。
 // cargo metadata を動かすので、信頼していない作業領域では拒否する（D-128。Phase 4a 作業 3 で、検査の抜けを直した）
+#[cfg(feature = "online")]
 #[derive(serde::Serialize)]
 pub struct SavedSamplesView {
     folder: String,
@@ -2112,6 +2159,7 @@ pub struct SavedSamplesView {
     saved: problem::SavedSamples,
 }
 
+#[cfg(feature = "online")]
 #[tauri::command]
 pub async fn save_samples(
     target: Target,
@@ -2213,6 +2261,7 @@ fn samples_folder(root: &Path, dir: &Path, target: &Target) -> Result<PathBuf, S
 // 選択欄で選んだ問題のパッケージ（`<コンテスト>/<問題 ID>/`）を、作業領域の直下に作る（Phase 7a。D-151）。
 // 問題は保存してあればそれを使い、なければ取得する（D-111・D-149）。すでにあるファイルは変えない。
 // ファイルを書くだけで、コードは動かさないので、信頼は問わない
+#[cfg(feature = "online")]
 #[tauri::command]
 pub async fn create_problem_package(
     contest: String,
@@ -2263,6 +2312,7 @@ fn template_for_language(dir: &Path, language: Language) -> Result<scaffold::Tem
 
 // コンテストの問題をすべて、作業領域の直下の `<コンテスト>/` に作る（Phase 7a。D-151）。
 // 問題の一覧を読み、問題のページを 1 問ずつ取る（1 秒あける・保存してあれば使う）。経過は on_event で送る。止めるのは stop_scaffold
+#[cfg(feature = "online")]
 #[tauri::command]
 pub async fn create_contest_packages(
     contest: String,
@@ -2295,13 +2345,37 @@ pub async fn create_contest_packages(
     .map_err(|_| "コンテストの問題を作れません".to_string())?
 }
 
+// 問題文なしで、コンテストの問題のフォルダを count 問ぶん作る（ローカル版。D-281）。
+// すでにあるファイルは変えない。ファイルを書くだけなので、信頼は問わない
+#[cfg(not(feature = "online"))]
+#[tauri::command]
+pub async fn create_local_contest(
+    contest: String,
+    count: i64,
+    app: AppHandle,
+    workspace: State<'_, Workspace>,
+) -> Result<ContestCreated, String> {
+    let root = workspace.root()?;
+    let dir = app_dir(&app)?;
+    tauri::async_runtime::spawn_blocking(move || {
+        let control = app.state::<ScaffoldControl>();
+        let _running = control.begin()?;
+        let template = template_for(&dir)?;
+        scaffold::create_local_contest(&root, &contest, count, &template)
+    })
+    .await
+    .map_err(|_| "問題のフォルダを作れません".to_string())?
+}
+
 // コンテストの問題を作るのを止める（今の問題を取り終えたところで止まる）
+#[cfg(feature = "online")]
 #[tauri::command]
 pub fn stop_scaffold(control: State<'_, ScaffoldControl>) {
     control.stop();
 }
 
 // 予約の間の知らせ（Phase 43。D-267）。作り始めたあとの経過は ScaffoldEvent で送る
+#[cfg(feature = "online")]
 #[derive(Debug, Clone, serde::Serialize)]
 #[serde(
     rename_all = "camelCase",
@@ -2327,6 +2401,7 @@ pub enum ReserveEvent {
 
 // 開始前のコンテストを予約し、開始の 1 秒後に「コンテストを作る」と同じに作る（Phase 43。D-267。D-111 を広げた）。
 // 開始を待つ間も返らない。取り消したら null。作り終えたら、窓が手前になければ通知で知らせる
+#[cfg(feature = "online")]
 #[tauri::command]
 pub async fn reserve_contest(
     contest: String,
@@ -2446,6 +2521,7 @@ pub async fn reserve_contest(
 }
 
 // 番号 token の予約を取り消す。作っている途中なら、作るのを止める。まだ始まっていなければ、始めない（B-2）
+#[cfg(feature = "online")]
 #[tauri::command]
 pub fn cancel_reservation(token: u64, control: State<'_, ScaffoldControl>) {
     if crate::reserve::cancel(token) == Some(true) {
@@ -2454,6 +2530,7 @@ pub fn cancel_reservation(token: u64, control: State<'_, ScaffoldControl>) {
 }
 
 // パッケージ（作業領域のルートからの相対パス）で選んだ問題。なければ null（D-117）
+#[cfg(feature = "online")]
 #[tauri::command]
 pub fn problem_choice(
     package: String,
@@ -2472,6 +2549,7 @@ pub fn package_problem(package: String, app: AppHandle) -> Result<Option<Problem
 }
 
 // パッケージで選んだ問題を覚える（D-117）
+#[cfg(feature = "online")]
 #[tauri::command]
 pub fn set_problem_choice(
     package: String,
@@ -2496,7 +2574,10 @@ fn app_dir(app: &AppHandle) -> Result<PathBuf, String> {
 // その間に settings.json・state.json を読み書き・退避しないようにする
 fn ensure_primary(app: &AppHandle) -> Result<(), String> {
     if app.try_state::<crate::InstanceLock>().is_none() {
-        return Err("AtCoder Studio はすでに起動しています".to_string());
+        return Err(format!(
+            "{} はすでに起動しています",
+            app.package_info().name
+        ));
     }
     Ok(())
 }
@@ -2609,6 +2690,7 @@ pub fn template_files(app: AppHandle) -> Result<scaffold::TemplateFiles, String>
 // ファイルを書かないので、信頼は要らない。
 // 言語は、作業領域の `<コンテスト>/<問題>/` がパッケージならその言語、なければ設定の「問題を作るときの言語」
 // （C++ なら宣言と cin の行。Phase 17 作業 8。D-213）
+#[cfg(feature = "online")]
 #[tauri::command]
 pub async fn make_input(
     contest: String,
@@ -2641,6 +2723,7 @@ pub async fn make_input(
 
 // 作った C++ の入力のコードを、text（エディタの C++ のファイルの中身）の solve()（なければ main()）に書いた結果を返す
 // （「solve() の入力を置き換える」。Phase 17 作業 8。D-213）。画面がエディタの文書を置き換える。ファイルは読み書きしない
+#[cfg(feature = "online")]
 #[tauri::command]
 pub fn fill_cpp_input(
     text: String,
@@ -2656,6 +2739,7 @@ pub fn fill_cpp_input(
 
 // 作った Python の入力のコードを、text（エディタの .py の中身）の solve()（なければ main()）に書いた結果を返す
 // （「solve() の入力を置き換える」。Phase 20 作業 7。D-227）。画面がエディタの文書を置き換える。ファイルは読み書きしない
+#[cfg(feature = "online")]
 #[tauri::command]
 pub fn fill_python_input(
     text: String,
@@ -3221,6 +3305,7 @@ pub async fn save_settings(
             return Ok(SaveSettingsOutcome::ChangedOutside);
         }
     }
+    #[cfg(feature = "online")]
     let notify_before = storage::notify_settings(&dir);
     storage::write_settings(
         &dir,
@@ -3236,6 +3321,7 @@ pub async fn save_settings(
     )?;
     stamp.update(&dir)?;
     // 通知をオンにしたら、テストの通知を 1 回出す（初めてなら、ここで macOS が許可の確認を出す。D-239）
+    #[cfg(feature = "online")]
     if crate::notify::turned_on(notify_before, notify) {
         crate::notify::show_test(&app);
     }

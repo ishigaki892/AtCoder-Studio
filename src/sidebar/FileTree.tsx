@@ -8,6 +8,7 @@ import {
   type KeyboardEvent,
   type ReactNode,
 } from "react";
+import { ONLINE } from "../edition";
 import FileIcon from "./FileIcon";
 import { isImeKey } from "../keybindings";
 import {
@@ -18,6 +19,9 @@ import {
   renameExistingFile,
   type DirEntry,
 } from "../ipc/workspace";
+
+// ローカル版は、問題文を取らずにフォルダだけを作る（D-281）
+const CREATE_CONTEST_LABEL = ONLINE ? "コンテストを作る" : "問題のフォルダを作る";
 
 type Props = {
   // 作業領域の名前（一覧の上端に表示する）
@@ -41,7 +45,7 @@ type Props = {
   onDeletedFolder: (path: string) => void;
   onRefresh: () => void;
   onError: (message: string) => void;
-  // 「コンテストを作る」（Phase 7a。D-151）：見出しのボタンで開け閉めし、中身は見出しと一覧の間に出す
+  // 「コンテストを作る」（Phase 7a。D-151。ローカル版は「問題のフォルダを作る」。D-281）：見出しのボタンで開け閉めし、中身は見出しと一覧の間に出す
   onToggleContest: () => void;
   contestPanel: ReactNode;
 };
@@ -383,8 +387,8 @@ function FileTree(props: Props) {
         <button
           type="button"
           className="file-tree-action"
-          title="コンテストを作る"
-          aria-label="コンテストを作る"
+          title={CREATE_CONTEST_LABEL}
+          aria-label={CREATE_CONTEST_LABEL}
           onClick={props.onToggleContest}
         >
           ⤓

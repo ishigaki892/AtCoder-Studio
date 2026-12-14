@@ -671,10 +671,13 @@ fn parenthesize(expr: &str) -> String {
 
 // 頭のコメント
 fn header(comment: &str, shape: Option<&Shape>, missing: Option<&str>) -> Vec<String> {
+    let origin = if cfg!(feature = "online") {
+        "AtCoder Studio が問題文の「入力」の形式と制約から作りました"
+    } else {
+        "AtCoder Studio for local が作りました"
+    };
     let mut lines = vec![
-        format!(
-            "{comment} ランダムテストの生成器の雛形（AtCoder Studio が問題文の「入力」の形式と制約から作りました）"
-        ),
+        format!("{comment} ランダムテストの生成器の雛形（{origin}）"),
         format!("{comment} - seed（1 つ目の引数）から小さな入力を 1 つ作り、標準出力に書きます"),
         format!(
             "{comment} - 2 つ目の引数（0 より大きく 1 以下の割合）があれば、計算量を測るための大きな入力を作ります（AtCoder Studio の「計算量」が渡します）。長さ・個数と 1 つで書かれた整数は *_LIMIT（制約の上限）× 割合、配列などのほかの値は *_LOW〜*_LIMIT です"
@@ -831,7 +834,12 @@ def rword(chars, lo, hi):
 
 // 生成器のソースと、知らせ（読めなかったところ・満たしていない制約があるとき）
 pub fn generate(problem: &Problem, language: Language) -> (String, Option<String>) {
-    let shape = input_gen::read_shape(&problem.statement_html, &problem.samples);
+    // 問題文のない問題（ローカル版。D-281）は、読めなかったのではなく、形式が分からない
+    let shape = if problem.statement_html.is_empty() {
+        Err("問題文がないので、入力の形式は分かりません".to_string())
+    } else {
+        input_gen::read_shape(&problem.statement_html, &problem.samples)
+    };
     let comment = match language {
         Language::Python => "#",
         Language::Rust | Language::Cpp => "//",
@@ -907,6 +915,15 @@ pub fn generate(problem: &Problem, language: Language) -> (String, Option<String
     } else {
         format!("\n{}\n", constants.join("\n"))
     };
+    let mut body = body;
+    // Python は、コメントだけの関数を書けない
+    if language == Language::Python
+        && body
+            .iter()
+            .all(|line| line.trim().is_empty() || line.trim_start().starts_with('#'))
+    {
+        body.push("    pass".to_string());
+    }
     let body = body.join("\n");
     match language {
         Language::Rust => {
@@ -1313,6 +1330,28 @@ mod tests {
         assert!(note.unwrap().contains("「入力」の形式が見つかりません"));
         assert!(source.contains("// ここで入力を書き出してください"));
         assert_eq!(run_rust(&dir.0, &source, 1), [""]);
+        // 問題文がない（ローカル版。D-281）
+        let (source, note) = generate(&problem("", ""), Language::Rust);
+        assert!(note.unwrap().contains("問題文がないので"));
+        assert_eq!(run_rust(&dir.0, &source, 1), [""]);
+        // Python も、書き足す前から動く（コメントだけの main() は構文の誤りになる）
+        for html in ["<p>問題文</p>", ""] {
+            let (source, _) = generate(&problem(html, ""), Language::Python);
+            assert!(
+                source.contains("\n    # ここで入力を書き出してください\n    pass\n"),
+                "{source}"
+            );
+            let src = dir.0.join("empty.py");
+            std::fs::write(&src, &source).unwrap();
+            if Path::new("/usr/bin/python3").is_file() {
+                let output = Command::new("/usr/bin/python3")
+                    .arg(&src)
+                    .arg("1")
+                    .output()
+                    .unwrap();
+                assert!(output.status.success() && output.stdout.is_empty());
+            }
+        }
     }
 
     // C++・Python でも同じ形の出力になる（g++・python3 がなければ確かめない）

@@ -149,10 +149,16 @@ pub fn confirmation_message(name: &str, inspection: &Inspection) -> String {
     if inspection.incomplete {
         list.push_str("調べる数・深さの上限に達した（または読めないフォルダがあった）ので、すべては調べていません。\n");
     }
+    // ローカル版には提出がない（D-280）
+    let submit = if cfg!(feature = "online") {
+        "・提出"
+    } else {
+        ""
+    };
     format!(
         "「{name}」のコードの実行を許可しますか。\n\
          \n\
-         信頼すると、言語サーバー（rust-analyzer・clangd・basedpyright）・実行・テスト・デバッグ・提出が使えるようになります。\
+         信頼すると、言語サーバー（rust-analyzer・clangd・basedpyright）・実行・テスト・デバッグ{submit}が使えるようになります。\
          これらは、このフォルダのコードや、build.rs、依存クレートのビルドスクリプトと手続きマクロ、設定ファイルで指定されたプログラムを、\
          あなたの権限で実行します。Rust では、ファイルを開いただけで、保存の前にも実行されます。\n\
          \n\

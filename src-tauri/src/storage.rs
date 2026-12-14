@@ -96,6 +96,14 @@ pub struct KeyBinding {
 
 // 初期のキー割り当て（D-022・D-051）。フロントエンドの src/keybindings.ts の既定と同じ内容
 pub fn default_key_bindings() -> Vec<KeyBinding> {
+    let mut bindings = all_default_key_bindings();
+    if !cfg!(feature = "online") {
+        bindings.retain(|binding| !ONLINE_COMMANDS.contains(&binding.command.as_str()));
+    }
+    bindings
+}
+
+fn all_default_key_bindings() -> Vec<KeyBinding> {
     // modifiers は (⌘, ⌥, ⇧)
     let binding = |command: &str, key: &str, (meta, alt, shift): (bool, bool, bool)| KeyBinding {
         command: command.to_string(),
@@ -156,6 +164,35 @@ pub struct Appearance {
     pub problem_font_size: u32,
     // 設定の画面の形（Phase 26。D-246）：dialog（窓に重ねる今の形）か editor（中央のタブの VS Code 風）
     pub settings_ui: String,
+}
+
+// 通信する機能の設定（D-280）。ローカル版では、settings.json にあっても使わず、読めない値でも知らせず、書かない。
+// 欄ごと・problem の欄の項目・キー割り当てのコマンド
+const ONLINE_SECTIONS: [&str; 4] = ["submit", "notify", "atcoderProblems", "standings"];
+const ONLINE_PROBLEM_KEYS: [&str; 4] = ["buttons", "mainLoop", "fillInput", "pythonLowercase"];
+const ONLINE_COMMANDS: [&str; 1] = ["showContest"];
+
+// 通信する機能の設定を除いたもの（ローカル版の読み書きに使う）
+fn without_online_settings(mut value: Value) -> Value {
+    if let Some(object) = value.as_object_mut() {
+        for name in ONLINE_SECTIONS {
+            object.remove(name);
+        }
+        if let Some(problem) = object.get_mut("problem").and_then(Value::as_object_mut) {
+            for key in ONLINE_PROBLEM_KEYS {
+                problem.remove(key);
+            }
+        }
+        if let Some(bindings) = object.get_mut("keyBindings").and_then(Value::as_array_mut) {
+            bindings.retain(|binding| {
+                binding
+                    .get("command")
+                    .and_then(Value::as_str)
+                    .is_none_or(|command| !ONLINE_COMMANDS.contains(&command))
+            });
+        }
+    }
+    value
 }
 
 // 設定の画面の形の値
@@ -838,6 +875,11 @@ pub struct LoadedSettings {
 
 // keyBindings はなくてもよい（書いていないコマンドは既定の割り当て）。あるのに一覧でなければ、読めないファイルとする
 fn parse_settings(value: Value) -> Option<LoadedSettings> {
+    let value = if cfg!(feature = "online") {
+        value
+    } else {
+        without_online_settings(value)
+    };
     let items = match value.get("keyBindings") {
         None => Vec::new(),
         Some(items) => items.as_array()?.clone(),
@@ -977,38 +1019,29 @@ pub fn write_settings(
         serde_json::to_value(&appearance.colors).map_err(|_| "設定を保存できません".to_string())?,
     );
     merge_section(object, "editor", editor);
-    merge_section(object, "problem", problem);
-    merge_section(
-        object,
-        "submit",
-        serde_json::json!({
+    // ローカル版では、通信する機能の項目は書かない（ファイルにあれば、そのまま残す。D-280）
+    let mut sections = serde_json::json!({
+        "problem": problem,
+        "submit": {
             "testBeforeSubmit": submit.test_before_submit,
             "confirmDialog": submit.confirm_dialog,
-        }),
-    );
-    merge_section(
-        object,
-        "notify",
-        serde_json::json!({
+        },
+        "notify": {
             "judge": notify.judge,
             "contestStart": notify.contest_start,
-        }),
-    );
-    merge_section(
-        object,
-        "atcoderProblems",
-        serde_json::json!({ "user": atcoder_problems.user.trim() }),
-    );
-    merge_section(
-        object,
-        "standings",
-        serde_json::json!({ "follow": standings.follow }),
-    );
-    merge_section(
-        object,
-        "python",
-        serde_json::json!({ "interpreter": interpreter, "formatOnSave": format_on_save }),
-    );
+        },
+        "atcoderProblems": { "user": atcoder_problems.user.trim() },
+        "standings": { "follow": standings.follow },
+        "python": { "interpreter": interpreter, "formatOnSave": format_on_save },
+    });
+    if !cfg!(feature = "online") {
+        sections = without_online_settings(sections);
+    }
+    if let Value::Object(sections) = sections {
+        for (name, items) in sections {
+            merge_section(object, &name, items);
+        }
+    }
     let bytes =
         serde_json::to_vec_pretty(&value).map_err(|_| "設定を保存できません".to_string())?;
     write_atomic(&path, &bytes)
@@ -1030,7 +1063,7 @@ fn merge_section(object: &mut serde_json::Map<String, Value>, name: &str, items:
 
 // 初めての起動のときに、既定の内容の settings.json を作る（利用者が書き換えられるように）
 pub fn write_default_settings(dir: &Path) -> Result<(), String> {
-    let value = serde_json::json!({
+    let mut value = serde_json::json!({
         "version": VERSION,
         "keyBindings": default_key_bindings(),
         "colors": {},
@@ -1050,6 +1083,9 @@ pub fn write_default_settings(dir: &Path) -> Result<(), String> {
         "cpp": { "compiler": "" },
         "python": { "interpreter": "cpython", "cpython": "", "pypy": "", "formatOnSave": true, "ruff": "" },
     });
+    if !cfg!(feature = "online") {
+        value = without_online_settings(value);
+    }
     let bytes =
         serde_json::to_vec_pretty(&value).map_err(|_| "設定を保存できません".to_string())?;
     write_atomic(&dir.join(SETTINGS_FILE), &bytes)
@@ -1598,6 +1634,7 @@ mod tests {
         assert!(matches!(load_settings(&dir.0), Ok(Loaded::Ok(_))));
     }
 
+    #[cfg(feature = "online")]
     #[test]
     fn reads_and_writes_submit_settings() {
         let dir = TempDir::new("submit");
@@ -1656,6 +1693,7 @@ mod tests {
         assert_eq!(notify_settings(&dir.0), NotifySettings::default());
     }
 
+    #[cfg(feature = "online")]
     #[test]
     fn reads_atcoder_problems_settings() {
         let read = |text: &str| parse_settings(serde_json::from_str(text).unwrap()).unwrap();
@@ -1693,6 +1731,7 @@ mod tests {
         assert_eq!(atcoder_problems_settings(&dir.0).user, "user_1");
     }
 
+    #[cfg(feature = "online")]
     #[test]
     fn reads_standings_settings() {
         let read = |text: &str| parse_settings(serde_json::from_str(text).unwrap()).unwrap();
@@ -1755,6 +1794,7 @@ mod tests {
         assert!(standings_settings(&dir.0).follow.is_empty());
     }
 
+    #[cfg(feature = "online")]
     #[test]
     fn reads_notify_settings() {
         let dir = TempDir::new("notify");
@@ -1898,6 +1938,7 @@ mod tests {
         );
     }
 
+    #[cfg(feature = "online")]
     #[test]
     fn reads_and_writes_problem_settings() {
         let dir = TempDir::new("problem-settings");
@@ -2008,6 +2049,89 @@ mod tests {
         // 初めての起動で作る settings.json にも書く
         write_default_settings(&dir.0).unwrap();
         assert_eq!(load().problem, ProblemSettings::default());
+    }
+
+    // ローカル版：通信する機能の設定は、使わず、読めない値でも知らせず、書かない（D-280）
+    #[cfg(not(feature = "online"))]
+    #[test]
+    fn ignores_the_settings_of_online_features() {
+        let dir = TempDir::new("local-settings");
+        ensure_dir(&dir.0).unwrap();
+        let path = dir.0.join(SETTINGS_FILE);
+        let text = r#"{
+            "version": 1,
+            "keyBindings": [
+                {"command": "showContest", "key": 5},
+                {"command": "run", "key": "g", "meta": true}
+            ],
+            "submit": {"testBeforeSubmit": false, "confirmDialog": false},
+            "notify": {"judge": "yes"},
+            "atcoderProblems": {"user": "a/b"},
+            "standings": {"follow": "x"},
+            "problem": {"buttons": ["nope"], "mainLoop": 1, "fillInput": true, "pythonLowercase": true, "language": "cpp", "timer": "no"}
+        }"#;
+        fs::write(&path, text).unwrap();
+        let Ok(Loaded::Ok(loaded)) = load_settings(&dir.0) else {
+            panic!("読めるはず");
+        };
+        assert!(loaded.invalid.is_empty());
+        assert_eq!(loaded.key_bindings.len(), 1);
+        assert_eq!(loaded.submit, SubmitSettings::default());
+        assert_eq!(loaded.notify, NotifySettings::default());
+        assert_eq!(loaded.atcoder_problems, AtcoderProblemsSettings::default());
+        assert_eq!(loaded.standings, StandingsSettings::default());
+        // 残す機能の設定は使い、読めない値は知らせる
+        assert_eq!(
+            loaded.problem,
+            ProblemSettings {
+                language: Language::Cpp,
+                ..ProblemSettings::default()
+            }
+        );
+        assert_eq!(
+            loaded.appearance_problems,
+            ["problem.timer（true か false にしてください）"]
+        );
+        // 保存しても、ファイルにあるものは変えない（problem は残す項目だけを書く）
+        write_settings(
+            &dir.0,
+            &loaded.key_bindings,
+            &loaded.appearance,
+            &loaded.submit,
+            &loaded.notify,
+            &loaded.atcoder_problems,
+            &loaded.problem,
+            Interpreter::Pypy,
+            true,
+            &loaded.standings,
+        )
+        .unwrap();
+        let value: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+        assert_eq!(value["submit"]["confirmDialog"], false);
+        assert_eq!(value["notify"]["judge"], "yes");
+        assert_eq!(value["atcoderProblems"]["user"], "a/b");
+        assert_eq!(value["standings"]["follow"], "x");
+        assert_eq!(value["problem"]["buttons"][0], "nope");
+        assert_eq!(value["problem"]["fillInput"], true);
+        assert_eq!(value["problem"]["timer"], true);
+        assert_eq!(value["python"]["interpreter"], "pypy");
+        // 初めての起動で作る settings.json には書かない
+        write_default_settings(&dir.0).unwrap();
+        let value: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+        for name in ONLINE_SECTIONS {
+            assert!(value.get(name).is_none(), "{name}");
+        }
+        for key in ONLINE_PROBLEM_KEYS {
+            assert!(value["problem"].get(key).is_none(), "{key}");
+        }
+        assert_eq!(value["problem"]["language"], "rust");
+        assert!(
+            !value["keyBindings"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|binding| binding["command"] == "showContest")
+        );
     }
 
     #[test]

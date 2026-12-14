@@ -5,6 +5,7 @@
 // どちらも、行を押すとその問題を問題文の欄に出す。作るのは Rust 側（atcoder_problems.rs の marks_view）で、
 // AtCoder Problems のデータと AC 状況は保存してあるものだけを使う（新しく読まない）
 import { useEffect, useRef, useState, type ReactNode } from "react";
+import { ONLINE } from "../edition";
 import type { ProblemId } from "../ipc/problem";
 import { difficultyHint } from "../ipc/atcoderProblems";
 import {
@@ -123,9 +124,11 @@ function RetryList({ mode, tabs, user, loggedIn, current, onSelect, marks, onRet
   }
 
   const rows = view ? (editorial ? sortRows(view.rows, sort) : view.rows) : [];
+  // ローカル版には問題文の欄がなく、印は右の欄で付ける。diff・AC 状況のデータはないので、その列も出さない（D-280）
+  const pane = ONLINE ? "問題文の欄" : "右の欄";
   const empty = editorial
-    ? "解説 AC の問題はありません。問題文の欄の「解説」で記録すると、ここに出ます"
-    : "解き直す問題はありません。問題文の欄の「解き直す」で印を付けると、ここに出ます";
+    ? `解説 AC の問題はありません。${pane}の「解説」で記録すると、ここに出ます`
+    : `解き直す問題はありません。${pane}の「解き直す」で印を付けると、ここに出ます`;
   const count = editorial ? `${rows.length} 問` : `${rows.length} 問（印を付けた日の新しい順）`;
 
   return (
@@ -153,8 +156,8 @@ function RetryList({ mode, tabs, user, loggedIn, current, onSelect, marks, onRet
             <thead>
               <tr>
                 {sortHeader("id", "問題")}
-                {sortHeader("diff", "diff")}
-                <th>AC 状況</th>
+                {ONLINE && sortHeader("diff", "diff")}
+                {ONLINE && <th>AC 状況</th>}
                 {!editorial && <th>自力・解説</th>}
                 {sortHeader("since", "付けた日")}
                 <th>メモ</th>
@@ -175,25 +178,27 @@ function RetryList({ mode, tabs, user, loggedIn, current, onSelect, marks, onRet
                     <td className="retry-problem">
                       <button
                         type="button"
-                        title={`${row.problem}\n押すと問題文の欄に出します`}
+                        title={`${row.problem}\n${ONLINE ? "押すと問題文の欄に出します" : "押すと、その問題のファイルを開きます（なければ右の欄に出します）"}`}
                         onClick={() => onSelect({ contest: row.contest, task: row.problem })}
                       >
                         {placeText(row)}
                       </button>
                     </td>
-                    <td>
-                      {row.difficulty ? (
-                        <span className={ratingClass(row.difficulty.value)} title={difficultyHint(row.difficulty)}>
-                          {row.difficulty.value}
-                          {row.difficulty.experimental ? "?" : ""}
-                        </span>
-                      ) : (
-                        <span className="past-no-diff">—</span>
-                      )}
-                    </td>
-                    <td className={background}>{solvedText(row)}</td>
+                    {ONLINE && (
+                      <td>
+                        {row.difficulty ? (
+                          <span className={ratingClass(row.difficulty.value)} title={difficultyHint(row.difficulty)}>
+                            {row.difficulty.value}
+                            {row.difficulty.experimental ? "?" : ""}
+                          </span>
+                        ) : (
+                          <span className="past-no-diff">—</span>
+                        )}
+                      </td>
+                    )}
+                    {ONLINE && <td className={background}>{solvedText(row)}</td>}
                     {!editorial && <td>{row.solvedBy ? SOLVED_LABELS[row.solvedBy] : "—"}</td>}
-                    <td title={editorial && !row.since ? "付けた日を記録する前（0.2.1 まで）に付けた記録です" : undefined}>
+                    <td title={ONLINE && editorial && !row.since ? "付けた日を記録する前（0.2.1 まで）に付けた記録です" : undefined}>
                       {row.since ?? "—"}
                     </td>
                     {/* メモの 1 行目（D-263）。マウスを乗せると全部 */}
@@ -228,7 +233,7 @@ function RetryList({ mode, tabs, user, loggedIn, current, onSelect, marks, onRet
           </table>
         </div>
       )}
-      {view && rows.length > 0 && !view.user && (
+      {ONLINE && view && rows.length > 0 && !view.user && (
         <p className="contest-note">AC 状況は、「ABC」などの表で AC 状況を読んだあとに出ます</p>
       )}
     </div>

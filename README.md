@@ -2,6 +2,8 @@
 
 AtCoder の問題を Rust・C++・Python で解くための macOS 向けデスクトップ IDE です。問題の取得からサンプルテスト、デバッグ、提出までをひとつのウィンドウで完結できます。
 
+通信する機能（問題の取得・ログイン・提出など）を取り除いた「AtCoder Studio for local」（ローカル版）もあります。準備が済めば、ネットワークにつながっていなくても使えます（[違いと使い方](docs/usage.md#ローカル版通信しない版)）。
+
 > [!IMPORTANT]
 > 本アプリは AtCoder の非公式ツールです。AtCoder 株式会社とは一切関係ありません。
 >
@@ -92,7 +94,18 @@ AtCoder の問題を Rust・C++・Python で解くための macOS 向けデス�
 
 ### .dmg からインストールする場合
 
-1. Releases から `AtCoder.Studio_<バージョン>_aarch64.dmg` をダウンロードして開きます。
+`.dmg` は 2 種類あります。迷ったら通常版を選んでください。別々のアプリなので、両方を入れることもできます。
+
+| | 通常版 | ローカル版 |
+|---|---|---|
+| ファイル | `AtCoder.Studio_<バージョン>_aarch64.dmg` | `AtCoder.Studio.for.local_<バージョン>_aarch64.dmg` |
+| アプリの名前 | AtCoder Studio | AtCoder Studio for local |
+| 問題の取得・ログイン・提出・過去問の表 | あり | なし（フォルダは手で作り、提出はコードをコピーしてブラウザで行います） |
+| ネットワーク | 必要 | 準備のときだけ必要（言語の環境を入れるときと、Rust のクレートを `cargo fetch` で取得するとき。[準備](docs/usage.md#準備)） |
+
+以下は通常版の手順です。ローカル版では、「AtCoder Studio」を「AtCoder Studio for local」に読み替えてください（コマンドの中のアプリの名前も同じです）。
+
+1. Releases から使う方の `.dmg` をダウンロードして開きます。
 2. 表示されたウィンドウで、AtCoder Studio を「Applications」フォルダにドラッグ＆ドロップします。
 3. Finder の「アプリケーション」から AtCoder Studio を起動します。
 
@@ -138,6 +151,19 @@ AtCoder の問題を Rust・C++・Python で解くための macOS 向けデス�
 
 新しいソースコードで再ビルドした際は、AtCoder Studio を終了して `/Applications/AtCoder Studio.app` を削除してから、手順 3 のコピーをやり直してください。
 
+#### ローカル版をビルドする
+
+ローカル版の「AtCoder Studio for local」は、次のようにビルドします。
+
+```sh
+nvm use
+npm install
+npm run tauri build -- --bundles app --config src-tauri/tauri.local.conf.json -- --no-default-features
+cp -R "src-tauri/target/release/bundle/macos/AtCoder Studio for local.app" /Applications/
+```
+
+ビルドにはネットワークが必要です。再ビルドしたときは、先に `/Applications/AtCoder Studio for local.app` を削除してください。使い方と通常版との違いは[ローカル版](docs/usage.md#ローカル版通信しない版)を見てください。
+
 ## 使い方
 
 1. **フォルダを開く**
@@ -170,7 +196,7 @@ AtCoder の問題を Rust・C++・Python で解くための macOS 向けデス�
 - 開発用の主なコマンド：
   - `npm run tauri dev`（開発モードでの起動）
   - `npm run build`（フロントエンドの型チェックとビルド）
-  - `src-tauri/` ディレクトリでの `cargo test`、`cargo clippy --all-targets`、`cargo fmt`
+  - `src-tauri/` ディレクトリでの `cargo test`、`cargo clippy --all-targets`、`cargo fmt`（ローカル版は `cargo test`・`cargo clippy` に `--no-default-features` を付けます）
 - Windows 環境には対応していません。
 - 本ツールの開発には Claude Code が使用されています。
 

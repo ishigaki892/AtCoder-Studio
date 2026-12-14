@@ -7,6 +7,7 @@
 // - キーは「変更」を押してから押したキーを割り当てる。ぶつかるキー・修飾キーのないキー・決まったキーは断る
 // - 画面を開いている間に settings.json が外で変わったら（App が読み直したら resetSeq が進む）、中身を読み直して知らせる
 import { useEffect, useState } from "react";
+import { ONLINE } from "../edition";
 import { applyAppearance, defaultColor, splitColor } from "../appearance";
 import {
   INTERPRETERS,
@@ -39,6 +40,8 @@ import {
   KeysSection,
   MAX_FONT_SIZE,
   MIN_FONT_SIZE,
+  PROBLEM_SECTION_LABEL,
+  PROBLEM_SIZE_LABEL,
   refusal,
   SizeField,
   SnippetsSection,
@@ -62,6 +65,9 @@ type Section =
   | "python"
   | "snippets"
   | "templates";
+
+// ローカル版にない機能の設定（D-280）
+const ONLINE_SECTIONS: Section[] = ["submit", "notify", "past", "follow"];
 
 type Props = {
   // 今使っている見た目（開いたとき・キャンセルしたときに戻すもの）
@@ -303,7 +309,7 @@ function SettingsDialog({
                 ["keys", "キー"],
                 ["colors", "色"],
                 ["view", "表示"],
-                ["problem", "問題文"],
+                ["problem", PROBLEM_SECTION_LABEL],
                 ["submit", "提出"],
                 ["notify", "通知"],
                 ["past", "過去問"],
@@ -312,7 +318,7 @@ function SettingsDialog({
                 ["snippets", "スニペット"],
                 ["templates", "テンプレート"],
               ] as const
-            ).map(([id, label]) => (
+            ).filter(([id]) => ONLINE || !ONLINE_SECTIONS.includes(id)).map(([id, label]) => (
               <button
                 key={id}
                 type="button"
@@ -358,19 +364,19 @@ function SettingsDialog({
           )}
           {section === "colors" && <ColorsSection colors={draft.colors} onSet={setColor} />}
           {section === "problem" && <ProblemSection draft={problemDraft} onChange={setProblemDraft} />}
-          {section === "submit" && (
+          {ONLINE && section === "submit" && (
             <SubmitSection
               draft={submitDraft}
               onToggle={(which, on) => setSubmitDraft((current) => ({ ...current, [which]: on }))}
             />
           )}
-          {section === "notify" && (
+          {ONLINE && section === "notify" && (
             <NotifySection
               draft={notifyDraft}
               onToggle={(which, on) => setNotifyDraft((current) => ({ ...current, [which]: on }))}
             />
           )}
-          {section === "past" && (
+          {ONLINE && section === "past" && (
             <div className="settings-view">
               <label className="settings-field">
                 AtCoder の ID
@@ -390,7 +396,7 @@ function SettingsDialog({
               </p>
             </div>
           )}
-          {section === "follow" && (
+          {ONLINE && section === "follow" && (
             <div className="settings-view">
               <label className="settings-field settings-field-column">
                 追跡するユーザー（AtCoder の ID）
@@ -472,7 +478,7 @@ function ViewSection({
 }) {
   const sizes = [
     ["editorFontSize", "エディタの文字の大きさ"],
-    ["problemFontSize", "問題文の文字の大きさ"],
+    ["problemFontSize", PROBLEM_SIZE_LABEL],
   ] as const;
   return (
     <div className="settings-view">
@@ -654,6 +660,7 @@ function ProblemSection({
   }
   return (
     <div className="settings-view">
+      {ONLINE && <>
       <p className="settings-note">問題文の欄の見出しの行に出すボタン（出さないものは「…」の一覧に入ります）</p>
       {PROBLEM_BUTTONS.map(({ name, label }) => (
         <label key={name} className="settings-check">
@@ -668,6 +675,7 @@ function ProblemSection({
       <p className="settings-note">
         「この問題を作る」は、選択欄で選んだ問題のときだけ出ます。すべてを見出しの行に出すと、「…」は出ません。
       </p>
+      </>}
       <label className="settings-check">
         問題を作るときの言語
         <select
@@ -683,8 +691,9 @@ function ProblemSection({
         </select>
       </label>
       <p className="settings-note">
-        「コンテストを作る」「この問題を作る」は、この言語で作ります。
+        {ONLINE ? "「コンテストを作る」「この問題を作る」は、この言語で作ります。" : "問題のフォルダを、この言語で作ります。"}
       </p>
+      {ONLINE && <>
       <label className="settings-check">
         <input
           type="checkbox"
@@ -725,6 +734,7 @@ function ProblemSection({
         Python の入力のコードで、変数の名前を問題文の N・A ではなく n・a にします（S_X は s_x）。小文字にすると予約語や
         組み込みと同じになる名前（in・list など）は、末尾に _ を付けます。Rust はもともと小文字、C++ は問題文のままです。
       </p>
+      </>}
       {/* 問題ごとの経過時間（Phase 42。D-266） */}
       <label className="settings-check">
         <input
@@ -735,7 +745,9 @@ function ProblemSection({
         経過時間を出す
       </label>
       <p className="settings-note">
-        問題文の欄の制限の行に、その問題を出していた時間（⏱）を出します。AC が分かったら止まります。オフにすると、出さず、数えません。
+        {ONLINE
+          ? "問題文の欄の制限の行に、その問題を出していた時間（⏱）を出します。AC が分かったら止まります。オフにすると、出さず、数えません。"
+          : "右の欄に、その問題のファイルを開いていた時間（⏱）を出します。オフにすると、出さず、数えません。"}
       </p>
     </div>
   );

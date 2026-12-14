@@ -112,6 +112,18 @@ export function submitButton(
   return { label: "提出", disabledReason: reason };
 }
 
+// ローカル版の「コードをコピー」ボタン（「提出」の場所。D-280）。押せる条件：エディタで作業領域の .rs・.cpp・.py を
+// 開いていて、ほかの処理の間でない（結果を実行ログに出すので、動いている処理のログと混ざらないように）
+export function copyButton(state: RunState, hasSource: boolean, copying: boolean): ButtonView {
+  const reason =
+    state !== "idle" || copying
+      ? BUSY
+      : hasSource
+        ? null
+        : "コピーするファイル（.rs・.cpp・.py）をエディタで開いてください";
+  return { label: "コードをコピー", disabledReason: reason };
+}
+
 const NOT_STOPPED = "プログラムが止まっているときだけ使えます";
 const STARTING = "デバッグを始めているところです";
 

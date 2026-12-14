@@ -1,0 +1,20 @@
+{
+  "$schema": "https://schema.tauri.app/config/2",
+  "productName": "AtCoder Studio for local",
+  "identifier": "io.github.ishigaki892.acdstudio.local",
+  "build": {
+    "beforeDevCommand": "npm run dev:local",
+    "beforeBuildCommand": "npm run build:local"
+  },
+  "app": {
+    "windows": [
+      {
+        "title": "AtCoder Studio for local",
+        "width": 1280,
+        "height": 800,
+        "minWidth": 800,
+        "minHeight": 500
+      }
+    ]
+  }
+}

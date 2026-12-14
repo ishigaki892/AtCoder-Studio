@@ -49,6 +49,9 @@ type Props = {
   // 時刻が分からない AC は 0）。AC がなければ null
   acceptedAt: number | null;
   onError: (message: string) => void;
+  // ローカル版（D-280）：AC が分からないので、止めるボタンを出す。止めた時間は acSeconds に残す。
+  // counting が false の間（この問題のファイルを開いていない）は数えない
+  manual?: { counting: boolean };
 };
 
 // 止める AC があるか：数え始めた時刻より後の AC（数え始めた時刻のない記録は、どの AC でも）
@@ -58,13 +61,15 @@ function acceptedSinceStart(time: ProblemTime, acceptedAt: number | null): boole
 
 type Current = { task: string; time: ProblemTime; dirty: boolean; savedAt: number };
 
-function ProblemClock({ task, enabled, acceptedAt, onError }: Props) {
+function ProblemClock({ task, enabled, acceptedAt, onError, manual }: Props) {
   const [ready, setReady] = useState(false);
   const [, setTick] = useState(0);
   const current = useRef<Current | null>(null);
   const last = useRef(Date.now());
   const acceptedRef = useRef(acceptedAt);
   acceptedRef.current = acceptedAt;
+  const countingRef = useRef(true);
+  countingRef.current = manual?.counting ?? true;
   const onErrorRef = useRef(onError);
   onErrorRef.current = onError;
   // 「⟲」の確かめから 0 に戻すまでの間は、保存を送らない（0 に戻したあとに、前の時間が書かれないように。B-9）
@@ -111,7 +116,12 @@ function ProblemClock({ task, enabled, acceptedAt, onError }: Props) {
       const gap = now - last.current;
       last.current = now;
       const c = current.current;
-      if (!c || c.time.acSeconds !== undefined || acceptedSinceStart(c.time, acceptedRef.current)) {
+      if (
+        !c ||
+        !countingRef.current ||
+        c.time.acSeconds !== undefined ||
+        acceptedSinceStart(c.time, acceptedRef.current)
+      ) {
         return;
       }
       if (gap > 0 && gap <= MAX_GAP_MS) {
@@ -174,6 +184,24 @@ function ProblemClock({ task, enabled, acceptedAt, onError }: Props) {
     setTick((n) => n + 1);
   }
 
+  // ローカル版の「止める」「続ける」（D-280）
+  function toggleStop() {
+    const c = current.current;
+    if (!c) {
+      return;
+    }
+    if (c.time.acSeconds === undefined) {
+      c.time.seconds = Math.floor(c.time.seconds);
+      c.time.acSeconds = c.time.seconds;
+    } else {
+      delete c.time.acSeconds;
+      last.current = Date.now();
+    }
+    c.dirty = true;
+    save();
+    setTick((n) => n + 1);
+  }
+
   const c = current.current;
   if (!enabled || !ready || !c || c.task !== task) {
     return null;
@@ -181,6 +209,27 @@ function ProblemClock({ task, enabled, acceptedAt, onError }: Props) {
   const stopped = c.time.acSeconds !== undefined;
   // 前に AC していて、時間を数えていない問題は「⏱ —」（「⟲」で数え始める）
   const before = !stopped && acceptedSinceStart(c.time, acceptedAt) && c.time.seconds < 1;
+  if (manual) {
+    return (
+      <span className="problem-clock">
+        <span title="この問題のファイルを開いていた時間">
+          ⏱ {formatElapsed(c.time.seconds)}
+          {stopped ? "（停止中）" : ""}
+        </span>
+        {manual.counting && <button
+          type="button"
+          className="problem-clock-reset"
+          title={stopped ? "続きから数えます" : "数えるのを止めます（アプリを開き直しても止まったままです）"}
+          onClick={toggleStop}
+        >
+          {stopped ? "続ける" : "止める"}
+        </button>}
+        <button type="button" className="problem-clock-reset" title="経過時間を 0 に戻して数え直す" aria-label="経過時間を数え直す" onClick={() => void reset()}>
+          ⟲
+        </button>
+      </span>
+    );
+  }
   return (
     <span className="problem-clock">
       {stopped ? (

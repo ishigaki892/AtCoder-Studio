@@ -2,10 +2,11 @@
 //
 // - 色・文字の大きさは、tokens.css の :root の変数を body で上書きする（:root の既定の値は残るので、外せば既定に戻る）
 // - 表示の入切は、body に印のクラスを付け、App.css で消す（エディタの状態は作り直さない）
+import { ONLINE } from "./edition";
 import type { Appearance } from "./ipc/state";
 
 // 変えられる色の変数（tokens.css の色の変数。先頭の -- を除く）と、設定の画面（作業 6b）で見せる名前・分類
-export const COLOR_GROUPS: { title: string; items: { name: string; label: string }[] }[] = [
+const ALL_COLOR_GROUPS: { title: string; items: { name: string; label: string }[] }[] = [
   {
     title: "画面",
     items: [
@@ -124,7 +125,11 @@ export const COLOR_GROUPS: { title: string; items: { name: string; label: string
   },
 ];
 
-const COLOR_NAMES = new Set(COLOR_GROUPS.flatMap((group) => group.items.map((item) => item.name)));
+// 設定の画面に出すもの。ローカル版には問題文の欄と過去問の表がないので、「問題文」は出さない（D-280）。
+// settings.json に書いてあっても知らせないように、下の COLOR_NAMES は両方の版で同じにする
+export const COLOR_GROUPS = ALL_COLOR_GROUPS.filter((group) => ONLINE || group.title !== "問題文");
+
+const COLOR_NAMES = new Set(ALL_COLOR_GROUPS.flatMap((group) => group.items.map((item) => item.name)));
 
 // 既定の色（tokens.css の :root の値。上書きは body にあるので、:root を見れば既定が分かる）
 export function defaultColor(name: string): string {
