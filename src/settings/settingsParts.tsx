@@ -2,7 +2,7 @@
 // キーの割り当ての確かめ、キーの表・色の表（検索で行を絞れる）・スニペット・テンプレート・文字の大きさの欄
 import { useEffect, useMemo, useState } from "react";
 import { ONLINE } from "../edition";
-import { COLOR_GROUPS, defaultColor, joinColor, splitColor } from "../appearance";
+import { baseColor, COLOR_GROUPS, joinColor, splitColor } from "../appearance";
 import { snippetsFile, type LoadedSnippets } from "../ipc/snippets";
 import type { Language } from "../ipc/workspace";
 import {
@@ -160,13 +160,14 @@ export function ColorsSection({
   // 分類の見出しに付ける印（data-nav。VS Code 風の画面の左の木から移るため）
   groupIds?: (group: string) => string;
 }) {
-  // 既定の色は、開いている間は変わらないので、一度だけ読む
+  // 書いていないときの色。変わるのは「AC 以外をまとめて」を変えたときだけなので、そのときだけ読み直す
+  const ng = colors["verdict-ng"];
   const defaults = useMemo(
     () =>
       Object.fromEntries(
-        COLOR_GROUPS.flatMap((group) => group.items.map((item) => [item.name, defaultColor(item.name)])),
+        COLOR_GROUPS.flatMap((group) => group.items.map((item) => [item.name, baseColor(item.name, ng === undefined ? {} : { "verdict-ng": ng })])),
       ),
-    [],
+    [ng],
   );
   return (
     <div>

@@ -4,6 +4,7 @@ import { useState } from "react";
 import type { CaseResult, Interaction, Verdict } from "../ipc/run";
 import { failedNames } from "./testCases";
 import { isDebuggableCase } from "./debugView";
+import { verdictClass } from "./verdict";
 
 // テスト結果のタブ（Phase 2 作業 5）。ローカルの比較であることを常に示す（D-094）
 
@@ -24,18 +25,18 @@ export type TestState = {
   progress: { index: number; total: number; seed: number } | null;
 };
 
-// 判定の表示（D-140。ユーザーの判断、2026-10-23）。AC は緑、WA・RE・TLE・MLE・OLE・CE は黄の略語で示し、
-// 補足を後ろに付ける。目視確認・出力の全体を得られなかった・中断・未実行は、これまでの文言のまま
-type VerdictView = { code: string | null; tone: "ac" | "ng" | null; text: string };
+// 判定の表示（D-140。ユーザーの判断、2026-10-23）。AC・WA・RE・TLE・MLE・OLE・CE は略語で示し
+//（色は判定ごと。D-284）、補足を後ろに付ける。目視確認・出力の全体を得られなかった・中断・未実行は、これまでの文言のまま
+type VerdictView = { code: string | null; text: string };
 
 function verdictView(verdict: Verdict): VerdictView {
   switch (verdict.kind) {
     case "accepted":
-      return { code: "AC", tone: "ac", text: "" };
+      return { code: "AC", text: "" };
     case "wrongAnswer":
-      return { code: "WA", tone: "ng", text: "" };
+      return { code: "WA", text: "" };
     case "unjudged":
-      return { code: null, tone: null, text: "比較不可・目視確認" };
+      return { code: null, text: "比較不可・目視確認" };
     case "runtimeError": {
       const outcome = verdict.outcome;
       const text =
@@ -46,32 +47,32 @@ function verdictView(verdict: Verdict): VerdictView {
           : outcome.kind === "signaled"
             ? `シグナル ${outcome.signal}`
             : "";
-      return { code: "RE", tone: "ng", text };
+      return { code: "RE", text };
     }
     case "timedOut":
-      return { code: "TLE", tone: "ng", text: "時間の制限を超えたので止めました" };
+      return { code: "TLE", text: "時間の制限を超えたので止めました" };
     case "memoryLimit":
-      return { code: "MLE", tone: "ng", text: "メモリの制限を超えました" };
+      return { code: "MLE", text: "メモリの制限を超えました" };
     case "outputLimit":
-      return { code: "OLE", tone: "ng", text: "出力が上限を超えた（比較していません）" };
+      return { code: "OLE", text: "出力が上限を超えた（比較していません）" };
     case "outputIncomplete":
-      return { code: null, tone: null, text: "出力の全体を得られなかった（比較していません）" };
+      return { code: null, text: "出力の全体を得られなかった（比較していません）" };
     case "interrupted":
-      return { code: null, tone: null, text: "中断" };
+      return { code: null, text: "中断" };
     case "notRun":
-      return { code: null, tone: null, text: "未実行" };
+      return { code: null, text: "未実行" };
   }
 }
 
-export function VerdictBadge({ code, tone }: { code: string; tone: "ac" | "ng" }) {
-  return <span className={`verdict-badge verdict-${tone}`}>{code}</span>;
+function VerdictBadge({ code }: { code: string }) {
+  return <span className={`verdict-badge ${verdictClass(code)}`}>{code}</span>;
 }
 
 function VerdictText({ verdict }: { verdict: Verdict }) {
   const view = verdictView(verdict);
   return (
     <span className="case-verdict">
-      {view.code && view.tone && <VerdictBadge code={view.code} tone={view.tone} />}
+      {view.code && <VerdictBadge code={view.code} />}
       {view.text && <span className="case-verdict-text">{view.text}</span>}
     </span>
   );
@@ -150,6 +151,8 @@ type RunProps = {
   onDebugCase: (name: string) => void;
   // このケースの実際の出力を期待出力として保存する（Phase 4a 作業 3。D-137）
   onSaveExpected: (result: CaseResult) => void;
+  // このケースの入力を、中央の「グラフ」のタブに描く（Phase 49）
+  onShowGraph: (result: CaseResult) => void;
 };
 
 // 期待出力と実際の出力を行ごとに並べる。違う行に印を付ける（AC2-03 の差分の表示）。
@@ -226,6 +229,7 @@ function CaseView({
   onRunCases,
   onDebugCase,
   onSaveExpected,
+  onShowGraph,
 }: { result: CaseResult; running: boolean } & RunProps) {
   const failed = !["accepted", "unjudged", "notRun"].includes(result.verdict.kind);
   const [open, setOpen] = useState(failed || result.verdict.kind === "unjudged");
@@ -281,6 +285,17 @@ function CaseView({
             このケースをデバッグ
           </button>
         )}
+        {/* 入力を見るだけなので、実行中・実行できないときも押せる。グラフの問題かどうかは決めず、いつも出す */}
+        {result.input.trim() !== "" && (
+          <button
+            type="button"
+            className="case-action"
+            title="このケースの入力を、頂点と辺の図にします（中央の「グラフ」のタブ）"
+            onClick={() => onShowGraph(result)}
+          >
+            グラフで見る
+          </button>
+        )}
       </div>
       {open && canOpen && (
         <div className="case-body">
@@ -325,11 +340,14 @@ function CaseView({
 export function AddCase({
   blocked,
   onAdd,
+  onOpenGraph,
 }: {
   // 押せない理由。押せるなら null
   blocked: string | null;
   // 足せたら true（欄を閉じる）
   onAdd: (input: string, expected: string) => Promise<boolean>;
+  // 「グラフ」のタブを、入力を貼り付けるために開く（Phase 49）
+  onOpenGraph: () => void;
 }) {
   const [open, setOpen] = useState(false);
   const [input, setInput] = useState("");
@@ -350,6 +368,14 @@ export function AddCase({
           }}
         >
           テストケースを足す
+        </button>
+        <button
+          type="button"
+          className="case-action"
+          title="貼り付けた入力を、頂点と辺の図にします（中央の「グラフ」のタブ）"
+          onClick={onOpenGraph}
+        >
+          グラフを描く
         </button>
         {blocked && <span className="test-note">{blocked}</span>}
       </div>
@@ -414,6 +440,7 @@ function TestResults({
   onRunCases,
   onDebugCase,
   onSaveExpected,
+  onShowGraph,
   notice,
 }: { state: TestState; notice: string | null } & RunProps) {
   if (state.mode === "complexity") {
@@ -421,7 +448,7 @@ function TestResults({
       <div className="test-results">
         {state.compileError ? (
           <div className="test-summary">
-            <VerdictBadge code="CE" tone="ng" />
+            <VerdictBadge code="CE" />
             <span className="case-verdict-text">コンパイルエラー（実行していません。エラー一覧を見てください）</span>
           </div>
         ) : (
@@ -454,7 +481,7 @@ function TestResults({
       </div>
       {state.compileError ? (
         <div className="test-summary">
-          <VerdictBadge code="CE" tone="ng" />
+          <VerdictBadge code="CE" />
           <span className="case-verdict-text">コンパイルエラー（実行していません。エラー一覧を見てください）</span>
         </div>
       ) : (
@@ -496,6 +523,7 @@ function TestResults({
             onRunCases={onRunCases}
             onDebugCase={onDebugCase}
             onSaveExpected={onSaveExpected}
+            onShowGraph={onShowGraph}
           />
         ))}
         {state.running && !state.cases.some((result) => result.name === state.running) && (

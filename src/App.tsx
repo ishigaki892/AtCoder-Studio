@@ -114,6 +114,7 @@ import {
   type LspStatus,
 } from "./editor/lsp";
 import type { TestState } from "./panels/TestResults";
+import GraphView, { type GraphRequest } from "./panels/GraphView";
 import {
   startComplexity,
   startInteractive,
@@ -329,11 +330,11 @@ const LSP_STATUS_TEXT: Record<Exclude<LspStatus, "none">, string> = {
   failed: "起動に失敗",
 };
 
-// 中央のファイルでないタブの種類（D-242・D-246）と、タブの名前
-type ExtraKind = "past" | "settings";
-const EXTRA_KINDS: ExtraKind[] = ["past", "settings"];
+// 中央のファイルでないタブの種類（D-242・D-246・Phase 49）と、タブの名前
+type ExtraKind = "past" | "settings" | "graph";
+const EXTRA_KINDS: ExtraKind[] = ["past", "settings", "graph"];
 // ローカル版の past は「記録」（「解き直し」「解説 AC」の一覧だけ。D-280）
-const EXTRA_LABELS: Record<ExtraKind, string> = { past: ONLINE ? "過去問" : "記録", settings: "設定" };
+const EXTRA_LABELS: Record<ExtraKind, string> = { past: ONLINE ? "過去問" : "記録", settings: "設定", graph: "グラフ" };
 
 // 横幅を変えられる列（ファイル一覧・右列）の状態
 type ColumnState = { width: number; visible: boolean };
@@ -1495,7 +1496,11 @@ function App() {
   const [extraOpen, setExtraOpen] = useState<ExtraKind[]>([]);
   const [extraActive, setExtraActive] = useState<ExtraKind | null>(null);
   // state.json から読んだもの（起動のときの読み戻しに使う）
-  const savedExtraRef = useRef<Record<ExtraKind, string>>({ past: "closed", settings: "closed" });
+  const savedExtraRef = useRef<Record<ExtraKind, string>>({
+    past: "closed",
+    settings: "closed",
+    graph: "closed",
+  });
   // 「過去問」の「JOI」で選んでいる小分け（D-260）。過去問のタブを閉じても、アプリを開き直しても残す
   const [pastJoi, setPastJoi] = useState<JoiKind>("joi-yo1");
   // ファイルのタブが替わったら（開いた・選んだ・デバッグで止まった行へ移ったなど）、ファイルでないタブから離れる。
@@ -1529,6 +1534,17 @@ function App() {
   function closeExtra(kind: ExtraKind) {
     setExtraOpen((current) => current.filter((item) => item !== kind));
     setExtraActive((current) => (current === kind ? null : current));
+  }
+  // 中央の「グラフ」のタブ（Phase 49）。result が null なら、入力を貼り付けるために開く（開いていれば、手前に出すだけ）
+  const [graphRequest, setGraphRequest] = useState<GraphRequest | null>(null);
+  function showGraph(result: CaseResult | null) {
+    if (result !== null) {
+      const source = testTarget ? `${testTarget.package}:${testTarget.bin}` : null;
+      setGraphRequest({ text: result.input, name: result.name, source });
+    } else if (!extraOpen.includes("graph")) {
+      setGraphRequest({ text: "", name: null, source: null });
+    }
+    openExtra("graph");
   }
   const extraState = (kind: ExtraKind) =>
     extraOpen.includes(kind) ? (extraActive === kind ? "active" : "open") : "closed";
@@ -1571,7 +1587,12 @@ function App() {
           const l = startup.layout;
           setSidebar({ width: l.sidebarWidth, visible: l.sidebarVisible });
           setSidebarView(sidebarViewOf(l.sidebarView));
-          savedExtraRef.current = { past: l.pastProblems ?? "closed", settings: l.settingsTab ?? "closed" };
+          savedExtraRef.current = {
+            past: l.pastProblems ?? "closed",
+            settings: l.settingsTab ?? "closed",
+            // 「グラフ」のタブは、再起動では戻さない（元の入力を保存していない）
+            graph: "closed",
+          };
           setPastJoi(joiKindOf(l.pastJoi ?? ""));
           setRightColumn({ width: l.rightWidth, visible: l.rightVisible });
           setBottomPanel({ ratio: l.bottomRatio, visible: l.bottomVisible });
@@ -2476,6 +2497,10 @@ function App() {
               }}
             />
           )}
+          {/* 貼り付けた入力と、直した読み方を残すため、開いている間は置いたままにする */}
+          {extraOpen.includes("graph") && graphRequest && (
+            <GraphView request={graphRequest} hidden={extraActive !== "graph"} />
+          )}
           {!ONLINE && extraActive === "past" && (
             <RecordsView
               current={currentProblem}
@@ -2553,6 +2578,7 @@ function App() {
             onSaveExpected={(result) => void handleSaveExpected(result)}
             addCaseBlocked={untrusted ? UNTRUSTED : target ? null : "実行の対象のファイルを開いてください"}
             onAddCase={handleAddCase}
+            onShowGraph={showGraph}
             testNotice={testNotice}
             history={workspaceName === null ? null : history}
             onClearHistory={() => void handleClearHistory()}

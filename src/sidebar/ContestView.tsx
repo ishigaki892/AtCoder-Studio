@@ -29,6 +29,7 @@ import {
 import { formatSpan } from "../panels/ContestClock";
 import { formatElapsed } from "../panels/ProblemClock";
 import { useNowSeconds } from "../panels/VirtualClock";
+import { verdictClass } from "../panels/verdict";
 
 // 開き直したときに読み直すまでの間
 const STALE_MS = 60_000;
@@ -439,7 +440,7 @@ function ContestView({
       <ul className="contest-tasks">
         {tasks.map((task) => {
           const mark = task.accepted ? "✓" : task.count > 0 ? "✗" : "・";
-          const state = task.accepted ? "accepted" : task.count > 0 ? "tried" : "none";
+          const state = task.accepted ? "verdict-ac" : task.count > 0 ? verdictClass(task.last ?? "") : "contest-task-none";
           const verdict = task.accepted ? "AC" : task.last ? `${task.last}（${task.count} 回）` : "未提出";
           const apDiff = apDiffs[task.task] ?? null;
           // AtCoder Problems の diff がなければ（開催中・直後など）、順位表からの予想 diff
@@ -448,7 +449,7 @@ function ContestView({
             <li key={task.task}>
               <button
                 type="button"
-                className={`contest-task contest-task-${state} ${task.task === currentTask ? "current" : ""}`}
+                className={`contest-task ${state} ${task.task === currentTask ? "current" : ""}`}
                 title={`${task.label ? `${task.label} - ` : ""}${task.title}${apDiff ? `\n${difficultyText(apDiff)}：${difficultyHint(apDiff)}` : ""}${difficulty !== null ? `\n予想 diff ${difficulty}：${DIFFICULTY_HINT}` : ""}`}
                 onClick={() => onSelectTask({ contest, task: task.task })}
               >

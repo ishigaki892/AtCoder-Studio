@@ -889,14 +889,10 @@ body.dragging-horizontal * {
   text-align: center;
 }
 
-.contest-task-accepted .contest-mark,
-.contest-task-accepted .contest-verdict {
-  color: var(--verdict-ac);
-}
-
-.contest-task-tried .contest-mark,
-.contest-task-tried .contest-verdict {
-  color: var(--verdict-ng);
+/* 提出のある問題は、判定の色（下の .verdict-ac など）にする */
+.contest-mark,
+.contest-verdict {
+  color: var(--verdict-color);
 }
 
 .contest-task-none .contest-mark,
@@ -1785,10 +1781,12 @@ button.breadcrumb:focus-visible {
   border-bottom: 1px solid var(--border);
 }
 
+/* 幅が足りなければ、ボタンを次の段に送る（判定と時間をつぶさない） */
 .case-row {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
-  gap: 8px;
+  gap: 2px 8px;
 }
 
 .case-head {
@@ -1813,7 +1811,40 @@ button.breadcrumb:focus-visible {
   min-width: 80px;
 }
 
-/* 判定の印（D-140）。AC は緑、WA・RE・TLE・MLE・OLE・CE は黄。補足の文字は後ろに並べる */
+/* 判定の色（D-284。クラスは panels/verdict.ts が選ぶ） */
+.verdict-ac {
+  --verdict-color: var(--verdict-ac);
+}
+
+.verdict-wa {
+  --verdict-color: var(--verdict-wa);
+}
+
+.verdict-tle {
+  --verdict-color: var(--verdict-tle);
+}
+
+.verdict-mle {
+  --verdict-color: var(--verdict-mle);
+}
+
+.verdict-re {
+  --verdict-color: var(--verdict-re);
+}
+
+.verdict-ce {
+  --verdict-color: var(--verdict-ce);
+}
+
+.verdict-other {
+  --verdict-color: var(--verdict-other);
+}
+
+.verdict-wj {
+  --verdict-color: var(--verdict-wj);
+}
+
+/* 判定の印（D-140）。補足の文字は後ろに並べる */
 .case-verdict {
   display: inline-flex;
   align-items: center;
@@ -1825,17 +1856,10 @@ button.breadcrumb:focus-visible {
   min-width: 34px;
   padding: 0 6px;
   border-radius: 4px;
+  background: var(--verdict-color);
   color: var(--bg-base);
   font-weight: bold;
   text-align: center;
-}
-
-.verdict-ac {
-  background: var(--verdict-ac);
-}
-
-.verdict-ng {
-  background: var(--verdict-ng);
 }
 
 .verdict-badge + .case-verdict-text {
@@ -2803,11 +2827,6 @@ button.breadcrumb:focus-visible {
   text-align: left !important;
 }
 
-/* 判定中の印（灰） */
-.verdict-wait {
-  background: var(--fg-muted);
-}
-
 /* 表示の入切（Phase 8 作業 6。D-159。パンくずリストは Phase 18 作業 1、D-216）。settings.json の editor.indentRainbow・
    editor.errorLens・editor.breadcrumbs が false のとき、
    appearance.ts が body に付ける。エディタのテーマの規則より詳しいセレクターで消す */
@@ -3646,6 +3665,181 @@ body.hide-breadcrumbs .breadcrumbs {
   color: var(--fg-default);
   font-family: var(--font-code);
   resize: vertical;
+}
+
+/* 中央の「グラフ」のタブ（Phase 49）。上に読み方、左に入力、右に絵 */
+.graph-view {
+  display: flex;
+  flex: 1 1 0;
+  flex-direction: column;
+  min-height: 0;
+  padding: 8px 12px;
+  gap: 8px;
+}
+
+.graph-options {
+  display: flex;
+  flex: none;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px 16px;
+  color: var(--fg-secondary);
+}
+
+.graph-options label {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+}
+
+.graph-line {
+  box-sizing: border-box;
+  width: 60px;
+  height: 24px;
+  margin-left: 4px;
+  border: 1px solid var(--border);
+  border-radius: 4px;
+  background: var(--bg-base);
+  color: var(--fg-default);
+  font: inherit;
+}
+
+.graph-body {
+  display: flex;
+  flex: 1 1 0;
+  gap: 12px;
+  min-height: 0;
+}
+
+.graph-input {
+  display: flex;
+  flex: none;
+  flex-direction: column;
+  width: 160px;
+  gap: 4px;
+  color: var(--fg-secondary);
+}
+
+.graph-input .add-case-text {
+  flex: 1 1 0;
+  min-height: 0;
+  resize: none;
+  white-space: pre;
+}
+
+.graph-main {
+  display: flex;
+  flex: 1 1 0;
+  flex-direction: column;
+  min-width: 0;
+  min-height: 0;
+  gap: 4px;
+}
+
+.graph-error {
+  color: var(--verdict-ng);
+}
+
+/* 絵の上の段。左に頂点・辺の数、右に拡大のボタン */
+.graph-bar {
+  display: flex;
+  flex: none;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 8px;
+}
+
+.graph-bar .test-note {
+  flex: 1 1 auto;
+}
+
+/* 絵は、欄いっぱいに置く（大きさと位置は GraphPicture.tsx が決める）。何もないところをつかむと、全体が動く */
+.graph-picture {
+  flex: 1 1 0;
+  width: 100%;
+  min-height: 0;
+  cursor: grab;
+  touch-action: none;
+  -webkit-user-select: none;
+  user-select: none;
+}
+
+.graph-picture:active {
+  cursor: grabbing;
+}
+
+.graph-vertex {
+  cursor: move;
+}
+
+.graph-edge {
+  fill: none;
+  stroke: var(--fg-muted);
+  stroke-width: 1.5;
+}
+
+.graph-arrow {
+  fill: var(--fg-secondary);
+}
+
+.graph-node {
+  fill: var(--bg-list-selected);
+  stroke: var(--accent-focus);
+  stroke-width: 1.5;
+}
+
+.graph-node-label {
+  fill: var(--fg-strong);
+  font-size: 13px;
+}
+
+/* 連結成分の色（大きい順）。5〜8 個目は、同じ 4 色で塗りつぶす。残りは灰色 */
+.graph-group-0,
+.graph-group-4 {
+  --graph-color: var(--graph-blue);
+}
+
+.graph-group-1,
+.graph-group-5 {
+  --graph-color: var(--graph-yellow);
+}
+
+.graph-group-2,
+.graph-group-6 {
+  --graph-color: var(--graph-aqua);
+}
+
+.graph-group-3,
+.graph-group-7 {
+  --graph-color: var(--graph-magenta);
+}
+
+.graph-group-rest {
+  --graph-color: var(--fg-muted);
+}
+
+[class*="graph-group-"] .graph-node {
+  fill: color-mix(in srgb, var(--graph-color) 22%, var(--bg-base));
+  stroke: var(--graph-color);
+  stroke-width: 2;
+}
+
+.graph-group-filled .graph-node {
+  fill: var(--graph-color);
+}
+
+.graph-group-filled .graph-node-label {
+  fill: var(--bg-base);
+  font-weight: 600;
+}
+
+/* 重みは、線の上でも読めるように、背景の色で縁取る */
+.graph-edge-label {
+  fill: var(--syntax-number);
+  stroke: var(--bg-base);
+  stroke-width: 4;
+  paint-order: stroke;
+  font-size: 13px;
 }
 
 /* VS Code 風の設定の画面（Phase 26。D-246）。中央の「設定」のタブ。上に検索、左に分類の木、右に項目の一覧 */

@@ -47,10 +47,17 @@ const ALL_COLOR_GROUPS: { title: string; items: { name: string; label: string }[
     ],
   },
   {
-    title: "テストの判定",
+    title: "判定",
     items: [
       { name: "verdict-ac", label: "AC" },
-      { name: "verdict-ng", label: "AC 以外" },
+      { name: "verdict-wa", label: "WA" },
+      { name: "verdict-tle", label: "TLE" },
+      { name: "verdict-mle", label: "MLE" },
+      { name: "verdict-re", label: "RE" },
+      { name: "verdict-ce", label: "CE" },
+      { name: "verdict-wj", label: "WJ（判定中）" },
+      { name: "verdict-other", label: "そのほか（OLE など）" },
+      { name: "verdict-ng", label: "AC 以外をまとめて（注意の文字にも使う）" },
     ],
   },
   {
@@ -136,6 +143,16 @@ export function defaultColor(name: string): string {
   return getComputedStyle(document.documentElement).getPropertyValue(`--${name}`).trim();
 }
 
+// 「AC 以外をまとめて」（verdict-ng）に従う判定の色（Phase 48。D-284）。判定ごとに分ける前に verdict-ng を変えた
+// 利用者の色を引き継ぐため、個別に書いていない判定は、verdict-ng が書いてあればその色にする。判定中（WJ）は従わない
+const FOLLOWS_NG = ["verdict-wa", "verdict-tle", "verdict-mle", "verdict-re", "verdict-ce", "verdict-other"];
+
+// その色を settings.json の colors に書いていないときの色
+export function baseColor(name: string, colors: Record<string, string>): string {
+  const ng = colors["verdict-ng"];
+  return FOLLOWS_NG.includes(name) && ng !== undefined && CSS.supports("color", ng) ? ng : defaultColor(name);
+}
+
 // 色を、色を選ぶ欄の #rrggbb と、濃さ（0〜100）に分ける。読めなければ null。
 // 読むのは canvas に任せる（CSS の色の書き方を、#rrggbb か rgba(…) にそろえて返す）
 let colorContext: CanvasRenderingContext2D | null = null;
@@ -185,6 +202,12 @@ export function applyAppearance(appearance: Appearance): string[] {
       problems.push(`colors の「${name}」（色として読めない値）`);
     } else {
       style.setProperty(`--${name}`, value);
+      next.add(name);
+    }
+  }
+  if (next.has("verdict-ng")) {
+    for (const name of FOLLOWS_NG.filter((item) => !next.has(item))) {
+      style.setProperty(`--${name}`, appearance.colors["verdict-ng"]);
       next.add(name);
     }
   }

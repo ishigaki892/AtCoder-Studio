@@ -8,7 +8,7 @@
 // - 画面を開いている間に settings.json が外で変わったら（App が読み直したら resetSeq が進む）、中身を読み直して知らせる
 import { useEffect, useState } from "react";
 import { ONLINE } from "../edition";
-import { applyAppearance, defaultColor, splitColor } from "../appearance";
+import { applyAppearance, baseColor, splitColor } from "../appearance";
 import {
   INTERPRETERS,
   LANGUAGES,
@@ -225,7 +225,7 @@ function SettingsDialog({
     setDraft((current) => {
       const colors = { ...current.colors };
       // 既定と同じ色は書かない（colors には変えたものだけを書く）
-      const base = splitColor(defaultColor(name));
+      const base = splitColor(baseColor(name, current.colors));
       const next = value === null ? null : splitColor(value);
       if (value === null || (base && next && base.hex === next.hex && base.alpha === next.alpha)) {
         delete colors[name];

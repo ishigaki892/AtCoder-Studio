@@ -3,6 +3,7 @@
 // その下に、このアプリを起動してから IDE で出した提出を新しい順に並べる（保存しない。履歴は「履歴」タブ）
 import type { ProblemId } from "../ipc/problem";
 import type { SessionView, SubmissionView, SubmitOutcome } from "../ipc/submit";
+import { verdictClass } from "./verdict";
 
 // 送らなかったときの知らせ。problem は「コードをコピーして公式の提出ページを開く」に使う
 export type SubmitNotice =
@@ -50,15 +51,15 @@ function sessionText(session: SessionView | null): string {
     : "ログインしています（ユーザー名は、提出のときに確かめます）";
 }
 
-// 判定の印。確定した AC は緑、確定したそれ以外は黄（D-140 と同じ）、判定中は灰
+// 判定の印。決まるまでは灰、決まったら判定ごとの色（D-284）
 function JudgeBadge({ submission }: { submission: SubmissionView }) {
   const judge = submission.judge;
   if (!judge) {
     return null;
   }
-  const tone = !judge.waiting ? (judge.label === "AC" ? "ac" : "ng") : "wait";
+  const color = judge.waiting ? "verdict-wj" : verdictClass(judge.label);
   return (
-    <span className={`verdict-badge verdict-${tone}`} title={judge.title ?? undefined}>
+    <span className={`verdict-badge ${color}`} title={judge.title ?? undefined}>
       {judge.label}
     </span>
   );

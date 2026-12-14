@@ -4,7 +4,7 @@
 // 提出の確認を省く設定の OS の確認（D-162）でキャンセルしたら、元に戻す。外で settings.json が変わったら読み直す（D-159）
 import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { ONLINE } from "../edition";
-import { applyAppearance, COLOR_GROUPS, defaultColor, splitColor } from "../appearance";
+import { applyAppearance, baseColor, COLOR_GROUPS, splitColor } from "../appearance";
 import {
   INTERPRETERS,
   LANGUAGES,
@@ -371,7 +371,7 @@ function SettingsEditor(props: Props) {
   function setColor(name: string, value: string | null) {
     change(setDraft, (current) => {
       const colors = { ...current.colors };
-      const base = splitColor(defaultColor(name));
+      const base = splitColor(baseColor(name, current.colors));
       const next = value === null ? null : splitColor(value);
       if (value === null || (base && next && base.hex === next.hex && base.alpha === next.alpha)) {
         delete colors[name];

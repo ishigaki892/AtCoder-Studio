@@ -53,6 +53,8 @@ type Props = {
   // 「テストケースを足す」（Phase 25 作業 1。D-243）。addCaseBlocked は押せない理由。足せたら true
   addCaseBlocked: string | null;
   onAddCase: (input: string, expected: string) => Promise<boolean>;
+  // ケースの入力（null なら、貼り付けるための空の欄）を、中央の「グラフ」のタブに描く（Phase 49）
+  onShowGraph: (result: CaseResult | null) => void;
   // 実行履歴（Phase 4a 作業 4）。null なら作業領域を開いていない
   history: HistoryEntry[] | null;
   onClearHistory: () => void;
@@ -210,6 +212,7 @@ function BottomPanel({
   onSaveExpected,
   addCaseBlocked,
   onAddCase,
+  onShowGraph,
   testNotice,
   history,
   onClearHistory,
@@ -326,7 +329,7 @@ function BottomPanel({
           <DiagnosticsView diagnostics={diagnostics} onOpen={onOpenLocation} />
         ) : selected === "results" ? (
           <>
-            <AddCase blocked={addCaseBlocked} onAdd={onAddCase} />
+            <AddCase blocked={addCaseBlocked} onAdd={onAddCase} onOpenGraph={() => onShowGraph(null)} />
             {testState ? (
               <TestResults
                 state={testState}
@@ -334,6 +337,7 @@ function BottomPanel({
                 onRunCases={onRunCases}
                 onDebugCase={onDebugCase}
                 onSaveExpected={onSaveExpected}
+                onShowGraph={onShowGraph}
                 notice={testNotice}
               />
             ) : (
