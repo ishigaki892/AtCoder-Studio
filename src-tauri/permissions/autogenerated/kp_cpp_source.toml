@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-kp-cpp-source"
+description = "Enables the kp_cpp_source command without any pre-configured scope."
+commands.allow = ["kp_cpp_source"]
+
+[[permission]]
+identifier = "deny-kp-cpp-source"
+description = "Denies the kp_cpp_source command without any pre-configured scope."
+commands.deny = ["kp_cpp_source"]

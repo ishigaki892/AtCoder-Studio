@@ -409,8 +409,8 @@ function SettingsDialog({
             <div className="settings-view">
               <p className="settings-note">
                 アプリのフォルダの言語ごとのファイルに、VS Code と同じ書き方で書きます。その言語のファイル（Rust は .rs、C++ は
-                .cpp・.hpp・.h など、Python は .py）で、呼び出す文字を打つと補完に出ます。「ファイルを開く」で IDE のタブに開き、保存するとすぐ使います。「VS
-                Code から取り込む」は、VS Code のその言語のスニペット（rust.json・cpp.json・python.json）を写します（今のファイルは退避します）。
+                .cpp・.hpp・.h など、Python は .py、kp は .kp）で、呼び出す文字を打つと補完に出ます。「ファイルを開く」で IDE のタブに開き、保存するとすぐ使います。「VS
+                Code から取り込む」は、VS Code のその言語のスニペット（rust.json・cpp.json・python.json・kp.json）を写します（今のファイルは退避します）。
               </p>
               {LANGUAGES.map(({ value: language, label }) => (
                 <SnippetsSection
@@ -700,12 +700,13 @@ function ProblemSection({
           checked={draft.fillInput}
           onChange={(event) => onChange({ ...draft, fillInput: event.target.checked })}
         />
-        問題を作るときに input! を入れておく（C++・Python は入力のコード）
+        問題を作るときに input! を入れておく（C++・Python・kp は入力のコード）
       </label>
       <p className="settings-note">
         「コンテストを作る」「この問題を作る」で main.rs を書くときに、テンプレートの solve() の input!
         を、問題文から作ったものにしておきます（テストケースが複数なら、下の設定に従います）。すでにある main.rs は変えません。
         C++ では main.cpp の、Python では main.py の solve()（なければ main()）に、目印のコメントで囲んで入れます。
+        kp では main.kp の fn main() の中に入れます（テストケースが複数なら testcases の中）。
       </p>
       <label className="settings-check">
         <input
@@ -733,6 +734,18 @@ function ProblemSection({
       <p className="settings-note">
         Python の入力のコードで、変数の名前を問題文の N・A ではなく n・a にします（S_X は s_x）。小文字にすると予約語や
         組み込みと同じになる名前（in・list など）は、末尾に _ を付けます。Rust はもともと小文字、C++ は問題文のままです。
+      </p>
+      {/* kp の入力のコードの名前（D-288） */}
+      <label className="settings-check">
+        <input
+          type="checkbox"
+          checked={draft.kpLowercase}
+          onChange={(event) => onChange({ ...draft, kpLowercase: event.target.checked })}
+        />
+        kp の入力のコードの変数を小文字にする
+      </label>
+      <p className="settings-note">
+        kp の入力のコードで、read N: int を read n: int のように書きます。名前の決まりは Python と同じです。
       </p>
       </>}
       {/* 問題ごとの経過時間（Phase 42。D-266） */}

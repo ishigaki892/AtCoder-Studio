@@ -7,6 +7,7 @@ export type IconKind =
   | "rust"
   | "cpp"
   | "python"
+  | "kp"
   | "header"
   | "cargo"
   | "config"
@@ -40,6 +41,8 @@ export function iconKind(name: string, isDir: boolean, open: boolean): IconKind 
       return "cpp";
     case "py":
       return "python";
+    case "kp":
+      return "kp";
     case "h":
     case "hpp":
     case "hh":
@@ -103,6 +106,18 @@ function Shape({ kind }: { kind: IconKind }) {
           <circle cx="4.6" cy="4.4" r="0.9" fill="currentColor" />
           <circle cx="11.4" cy="11.6" r="0.9" fill="currentColor" />
         </>
+      );
+    case "kp":
+      // k と p（競プロ専用言語。D-287）
+      return (
+        <path
+          d="M2.5 3v8M6.5 5.8L2.7 8.6M4.2 7.6L6.7 11M9.5 5.8v7.7M9.5 8.4a2.2 2.6 0 1 1 0 .1"
+          fill="none"
+          stroke="currentColor"
+          strokeWidth="1.6"
+          strokeLinecap="round"
+          strokeLinejoin="round"
+        />
       );
     case "header":
       // 紙に h（ヘッダー）

@@ -120,7 +120,7 @@ export function copyButton(state: RunState, hasSource: boolean, copying: boolean
       ? BUSY
       : hasSource
         ? null
-        : "コピーするファイル（.rs・.cpp・.py）をエディタで開いてください";
+        : "コピーするファイル（.rs・.cpp・.py・.kp）をエディタで開いてください";
   return { label: "コードをコピー", disabledReason: reason };
 }
 

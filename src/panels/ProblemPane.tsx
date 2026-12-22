@@ -6,6 +6,7 @@ import renderMathInElement from "katex/contrib/auto-render";
 import "katex/dist/katex.min.css";
 import {
   fillCppInput,
+  fillKpInput,
   fillPythonInput,
   loadProblem,
   loadProblemImages,
@@ -29,7 +30,7 @@ import type { ProblemMarks, SolvedBy } from "../ipc/problemMarks";
 import MarkButtons from "./MarkButtons";
 import { activeEditorTarget } from "../editor/Editor";
 import { replaceDocument, replaceInputMacros } from "../editor/inputMacro";
-import { isCppPath, isPythonPath } from "../editor/language";
+import { isCppPath, isKpPath, isPythonPath } from "../editor/language";
 import type { Language } from "../ipc/workspace";
 import { isReadOnlyKey } from "../editor/readOnlyKey";
 import { firstLine } from "./MemoPanel";
@@ -162,6 +163,11 @@ function inputName(language: Language) {
 }
 
 function inputText(generated: GeneratedInput) {
+  // kp：read は fn main() か testcases の中に書く（D-289）。テストケースの数は testcases が自動で読む（D-287）
+  if (generated.language === "kp") {
+    const code = [generated.main ? "testcases {" : "fn main() {", ...generated.solve.map((line) => `    ${line}`), "}"];
+    return (generated.settings.length > 0 ? [...generated.settings, "", ...code] : code).join("\n");
+  }
   if (generated.language === "python") {
     if (!generated.main) {
       return generated.solve.join("\n");
@@ -433,19 +439,23 @@ function ProblemPane({
   // C++・Python：開いているタブの solve()（なければ main()）の、目印で囲んだ入力のコードを置き換える（なければ入れる。
   // D-213・D-227）
   async function replaceMarkedInEditor(generated: GeneratedInput) {
-    const python = generated.language === "python";
+    const { language } = generated;
     const editor = activeEditorTarget();
-    const fits = editor && (python ? isPythonPath(editor.key) : isCppPath(editor.key));
+    const fits =
+      editor &&
+      (language === "python" ? isPythonPath : language === "kp" ? isKpPath : isCppPath)(editor.key);
     if (!editor || !fits || isReadOnlyKey(editor.key)) {
       setMade({
         generated,
-        message: python ? "置き換える .py のファイルをエディタで開いてください" : "置き換える C++ のファイルをエディタで開いてください",
+        message: `置き換える${language === "python" ? " .py " : language === "kp" ? " .kp " : " C++ "}のファイルをエディタで開いてください`,
       });
       return;
     }
     const before = editor.view.state.doc.toString();
     try {
-      const filled = await (python ? fillPythonInput : fillCppInput)(before, generated, settings.mainLoop);
+      const filled = await (language === "kp"
+        ? fillKpInput(before, generated)
+        : (language === "python" ? fillPythonInput : fillCppInput)(before, generated, settings.mainLoop));
       // 待つ間に編集・タブの切り替えがあったら、古い文書への結果なので使わない
       const now = activeEditorTarget();
       if (now?.key !== editor.key || now.view.state.doc.toString() !== before) {
@@ -461,7 +471,7 @@ function ProblemPane({
 
   // 開いているタブの solve()（と main()）の input! を置き換える
   function replaceInEditor(generated: GeneratedInput) {
-    if (generated.language === "cpp" || generated.language === "python") {
+    if (generated.language !== "rust") {
       void replaceMarkedInEditor(generated);
       return;
     }
@@ -729,7 +739,13 @@ function ProblemPane({
               )}
               <div className="problem-actions">
                 <button type="button" className="run-button" onClick={() => replaceInEditor(made.generated)}>
-                  {made.generated.language === "rust" ? "solve() の input! を置き換える" : "solve() の入力を置き換える"}
+                  {made.generated.language === "rust"
+                    ? "solve() の input! を置き換える"
+                    : made.generated.language === "kp"
+                      ? "main.kp の入力を置き換える"
+                      : made.generated.language === "python"
+                        ? "main.py の入力を置き換える"
+                        : "solve() の入力を置き換える"}
                 </button>
                 <button type="button" className="run-button" onClick={() => void copyInput(made.generated)}>
                   コピー

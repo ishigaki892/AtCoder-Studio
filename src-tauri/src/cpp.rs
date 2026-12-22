@@ -226,8 +226,19 @@ pub fn build_args(release: bool, output: &Path, settings: &CppSettings) -> Vec<S
 }
 
 // example（source はパッケージからの相対パス。`examples/gen.cpp` など）を、提出用と同じ引数でビルドする（D-212）
-pub fn build_args_for(source: &str, output: &Path, settings: &CppSettings) -> Vec<String> {
-    build_args_with(true, output, source, sdk_path(), &settings.include_dirs())
+pub fn build_args_for(
+    release: bool,
+    source: &str,
+    output: &Path,
+    settings: &CppSettings,
+) -> Vec<String> {
+    build_args_with(
+        release,
+        output,
+        source,
+        sdk_path(),
+        &settings.include_dirs(),
+    )
 }
 
 fn build_args_with(
@@ -849,7 +860,12 @@ compilation terminated.
             example_output_path(&dir.0, "gen"),
             dir.0.join("target/examples/gen")
         );
-        let args = build_args_for("examples/gen.cpp", Path::new("/o"), &CppSettings::default());
+        let args = build_args_for(
+            true,
+            "examples/gen.cpp",
+            Path::new("/o"),
+            &CppSettings::default(),
+        );
         assert!(args.contains(&"-O2".to_string()));
         assert_eq!(args[args.len() - 3..], ["-o", "/o", "examples/gen.cpp"]);
     }

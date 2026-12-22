@@ -35,6 +35,7 @@
     "allow-add-library-dependency",
     "allow-open-python-library-folder",
     "allow-copy-source",
+    "allow-kp-cpp-source",
     "allow-reload-settings",
     "allow-save-settings",
     "allow-read-app-file",

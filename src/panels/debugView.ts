@@ -36,10 +36,10 @@ export function entriesFromViews(lines: number[], views: BreakpointView[]): Brea
   }));
 }
 
-// 「このケースをデバッグ」を置けるケース：テストのフォルダの `sample-N`・`random-N`（D-146 2.4）。
+// 「このケースをデバッグ」を置けるケース：テストのフォルダの `sample-N`・`kp-sample-N`・`random-N`（D-146 2.4。kp は作業 5。D-286）。
 // 対話テストのケース（ジャッジとつなげない）と、保存できなかったケースには置かない
 export function isDebuggableCase(name: string): boolean {
-  return /^(sample|random)-\d+$/.test(name);
+  return /^(sample|kp-sample|random)-\d+$/.test(name);
 }
 
 // デバッグコンソールの行の種類（D-146 2.8）：プログラムの出力（標準出力と標準エラーが混ざる）、LLDB の警告、

@@ -32,10 +32,11 @@ use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::sync::atomic::{AtomicBool, AtomicI64, Ordering};
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender, SyncSender};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, LazyLock, Mutex};
 use std::thread;
 use std::time::{Duration, Instant};
 
+use regex::Regex;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use tauri::ipc::Channel;
@@ -72,7 +73,7 @@ const PANIC_FUNCTION: &str = "rust_panic";
 const THROW_FUNCTION: &str = "__cxa_throw";
 const ABORT_FUNCTION: &str = "abort";
 // ブレークポイントを置けるファイルの拡張子
-const SOURCE_EXTENSIONS: &[&str] = &["rs", "cpp", "cc", "cxx", "hpp", "hh", "h", "py"];
+const SOURCE_EXTENSIONS: &[&str] = &["rs", "cpp", "cc", "cxx", "hpp", "hh", "h", "py", "kp"];
 
 const ADAPTER_MISSING: &str = "デバッグには Xcode の Command Line Tools の lldb-dap が必要です。ターミナルで xcode-select --install を実行して入れてください";
 const NOT_DEBUGGING: &str = "デバッグ中ではありません";
@@ -83,6 +84,8 @@ pub const PYTHON_DEBUG_NOTE: &str = "debugpy の中で動かすので、ふつ�
 const CONNECT_WAIT: Duration = Duration::from_secs(15);
 // debugpy を動かす小さな命令。1 つ目の引数（debugpy を入れた場所）を sys.path の先頭に足し、残りの引数で debugpy を動かす
 const DEBUGPY_BOOT: &str = "import sys, runpy; sys.path.insert(0, sys.argv.pop(1)); runpy.run_module('debugpy', run_name='__main__', alter_sys=True)";
+// kp のデバッグ（Phase 50 作業 5）。止まる行は main.kp の行（#line）。変数の名前は、kpc が付ける u_ を外して見せる（D-288）
+pub const KP_DEBUG_BUILD_NOTE: &str = "kp は kpc でデバッグ用の C++ にしてから、C++ のデバッグと同じビルド（-g -O0）で動かします。止まる行は main.kp の行です。ウォッチ式とデバッグコンソールの式は C++ の書き方で、変数は main.kp の名前で書けます。\n";
 pub const CPP_DEBUG_BUILD_NOTE: &str = "デバッグ用のビルド（-g -O0 -D_GLIBCXX_ASSERTIONS：最適化なし、vector の範囲外の読み書きなどで abort）で動かします。ジャッジ（-O2）とは速さや、範囲外の読み書きのときの動きが違います。\n";
 
 // ---- 画面とのやり取りの形 ----
@@ -407,6 +410,18 @@ fn init_commands(rustc: &RustcPaths) -> Vec<String> {
     commands
 }
 
+// 起動前のコマンド：Rust は標準ライブラリの表示、kp は kpc のデバッグ用の設定（step で kp の補助関数に入らない）
+fn lldb_init(language: Language, dir: &Path, rustc: Option<&RustcPaths>) -> Vec<String> {
+    match (language, rustc) {
+        (Language::Kp, _) => vec![format!(
+            "command source {}",
+            lldb_quote(&crate::kp::debug_settings(dir))
+        )],
+        (_, Some(rustc)) => init_commands(rustc),
+        (_, None) => Vec::new(),
+    }
+}
+
 fn initialize_arguments() -> Value {
     json!({
         "clientID": "atcoder-studio",
@@ -422,7 +437,7 @@ fn initialize_arguments() -> Value {
     })
 }
 
-fn launch_arguments(program: &Path, dir: &Path, input: &Path, rustc: Option<&RustcPaths>) -> Value {
+fn launch_arguments(program: &Path, dir: &Path, input: &Path, init: Vec<String>) -> Value {
     json!({
         "type": "lldb-dap",
         "request": "launch",
@@ -431,7 +446,7 @@ fn launch_arguments(program: &Path, dir: &Path, input: &Path, rustc: Option<&Rus
         "args": [],
         "cwd": dir,
         "stopOnEntry": false,
-        "initCommands": rustc.map(init_commands).unwrap_or_default(),
+        "initCommands": init,
         "preRunCommands": [
             // 標準入力（01 §4）
             format!("settings set target.input-path {}", lldb_quote(input)),
@@ -506,7 +521,8 @@ fn breakpoint_source(root: &Path, path: &str) -> Result<PathBuf, String> {
 fn stop_functions(language: Language) -> &'static [(&'static str, &'static str)] {
     match language {
         Language::Rust => &[(PANIC_FUNCTION, "panic")],
-        Language::Cpp => &[(THROW_FUNCTION, "throw"), (ABORT_FUNCTION, "abort")],
+        // kp は kpc で C++ にしてから動かすので、C++ と同じ（Phase 50 作業 5。D-286）
+        Language::Cpp | Language::Kp => &[(THROW_FUNCTION, "throw"), (ABORT_FUNCTION, "abort")],
         // Python は関数ではなく、捕まえていない例外で止める（setExceptionBreakpoints。D-226）
         Language::Python => &[],
     }
@@ -533,6 +549,61 @@ fn char_value(type_name: Option<&str>, value: &str) -> String {
         Some(ch) => format!("{ch:?}"),
         None => value.to_string(),
     }
+}
+
+// kpc が利用者の名前（変数・関数・構造体・メンバー）に付ける `u_` を外す（D-288）。`u_walk(std::vector<u_P> const&)` のように
+// 型や引数の中にあるものも外し、文字列（"…"）の中は変えない
+fn kp_shown(text: &str) -> String {
+    static NAME: LazyLock<Regex> =
+        LazyLock::new(|| Regex::new(r#"("(?:\\.|[^"\\])*")|\bu_([A-Za-z_]\w*)"#).unwrap());
+    NAME.replace_all(text, "$1$2").into_owned()
+}
+
+// main.kp の名前で書いた式の、利用者の名前に `u_` を付ける（`p.x + N` → `u_p.u_x + u_N`。D-288）。
+// 文字列・数・C++ の語・`::` の前後・メンバー関数の呼び出し（`A.size()`）・kpc の補助の名前（kp_）はそのまま
+fn kp_expression(expression: &str) -> String {
+    static TOKEN: LazyLock<Regex> = LazyLock::new(|| {
+        Regex::new(r#""(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|\$?\b\d[\w.]*|\$?[A-Za-z_]\w*"#).unwrap()
+    });
+    const CPP_WORDS: &[&str] = &[
+        "auto",
+        "bool",
+        "char",
+        "const",
+        "double",
+        "false",
+        "float",
+        "int",
+        "long",
+        "nullptr",
+        "short",
+        "signed",
+        "sizeof",
+        "static_cast",
+        "this",
+        "true",
+        "unsigned",
+    ];
+    TOKEN
+        .replace_all(expression, |found: &regex::Captures| {
+            let token = found.get(0).expect("全体");
+            let word = token.as_str();
+            let before = expression[..token.start()].trim_end();
+            let after = expression[token.end()..].trim_start();
+            let member = before.ends_with('.') || before.ends_with("->");
+            let keep = !word.starts_with(|c: char| c.is_ascii_alphabetic() || c == '_')
+                || word.starts_with("kp_")
+                || CPP_WORDS.contains(&word)
+                || before.ends_with("::")
+                || after.starts_with("::")
+                || (member && after.starts_with('('));
+            if keep {
+                word.to_string()
+            } else {
+                format!("u_{word}")
+            }
+        })
+        .into_owned()
 }
 
 // 関数の名前の末尾の `::h` と 16 桁の 16 進数（シンボルのハッシュ）を外す
@@ -593,6 +664,8 @@ struct State {
 struct Shared {
     // アダプターの名前（lldb-dap・debugpy。知らせの文に使う）
     adapter: &'static str,
+    // kp のデバッグか（名前の u_ を外して見せる。D-288）
+    kp: bool,
     // 要求の番号（読み取りのスレッドが SystemExit で続けるときにも使う）
     seq: AtomicI64,
     root: PathBuf,
@@ -871,6 +944,7 @@ impl Client {
         dir: &Path,
         root: &Path,
         home: Option<&Path>,
+        kp: bool,
         channel: &Channel<RunEvent>,
     ) -> Result<(Arc<Client>, Child, Receiver<Notice>), String> {
         let mut command = Command::new(adapter);
@@ -895,13 +969,14 @@ impl Client {
             "lldb-dap",
             channel.clone(),
         );
-        let (client, notices) = Client::connect("lldb-dap", stdin, stdout, root, channel);
+        let (client, notices) = Client::connect("lldb-dap", kp, stdin, stdout, root, channel);
         Ok((client, child, notices))
     }
 
     // 書き込み先と読み取り元から、クライアントを作る
     fn connect(
         adapter: &'static str,
+        kp: bool,
         writer: impl Write + Send + 'static,
         reader: impl Read + Send + 'static,
         root: &Path,
@@ -909,6 +984,7 @@ impl Client {
     ) -> (Arc<Client>, Receiver<Notice>) {
         let shared = Arc::new(Shared {
             adapter,
+            kp,
             seq: AtomicI64::new(1),
             root: root.to_path_buf(),
             pending: Mutex::new(HashMap::new()),
@@ -989,7 +1065,7 @@ impl Client {
         let writer = stream
             .try_clone()
             .map_err(|error| format!("debugpy につなげません：{error}"))?;
-        let (client, notices) = Client::connect("debugpy", writer, stream, root, channel);
+        let (client, notices) = Client::connect("debugpy", false, writer, stream, root, channel);
         // デバッグ対象の標準出力・標準エラーを、デバッグの出力として出す（redirectOutput は使わない。使うと、DAP の
         // output と、本来の出力の両方に出て二重になる）
         spawn_output_reader(stdout, "stdout", client.shared.clone());
@@ -1135,7 +1211,8 @@ impl Client {
                         let source = frame["source"]["path"].as_str().map(str::to_string);
                         FrameView {
                             id: frame["id"].as_i64().unwrap_or_default(),
-                            name: strip_hash(frame["name"].as_str().unwrap_or_default()),
+                            name: self
+                                .shown(&strip_hash(frame["name"].as_str().unwrap_or_default())),
                             workspace_path: source
                                 .as_deref()
                                 .and_then(|path| in_workspace(&self.shared.root, path)),
@@ -1183,12 +1260,12 @@ impl Client {
                     .iter()
                     .take(MAX_VARIABLES)
                     .map(|variable| VariableView {
-                        name: variable["name"].as_str().unwrap_or_default().to_string(),
-                        value: char_value(
+                        name: self.shown(variable["name"].as_str().unwrap_or_default()),
+                        value: self.shown_value(
                             variable["type"].as_str(),
                             variable["value"].as_str().unwrap_or_default(),
                         ),
-                        type_name: variable["type"].as_str().map(str::to_string),
+                        type_name: variable["type"].as_str().map(|name| self.shown(name)),
                         variables_reference: variable["variablesReference"]
                             .as_i64()
                             .unwrap_or_default(),
@@ -1198,8 +1275,43 @@ impl Client {
             .unwrap_or_default())
     }
 
-    // 式を評価する（デバッグコンソール・ウォッチ式。D-145 の 3）。止まっているときだけ
+    // 画面に出す名前（kp では u_ を外す。D-288）
+    fn shown(&self, name: &str) -> String {
+        if self.shared.kp {
+            kp_shown(name)
+        } else {
+            name.to_string()
+        }
+    }
+
+    // 画面に出す値。値にも `u_P @ 0x…`・`(u_P) $1 = …` のように名前が入るので、kp では u_ を外す
+    fn shown_value(&self, type_name: Option<&str>, value: &str) -> String {
+        self.shown(&char_value(type_name, value))
+    }
+
+    // 式を評価する（デバッグコンソール・ウォッチ式。D-145 の 3）。止まっているときだけ。
+    // kp では、main.kp の名前（u_ なし）として評価し、できなければ書いたとおりに評価する（u_N・LLDB のコマンド。D-288）
     pub fn evaluate(
+        &self,
+        expression: &str,
+        frame_id: Option<i64>,
+        context: EvaluateContext,
+    ) -> Result<EvaluateView, String> {
+        if self.shared.kp && !expression.trim_start().starts_with('`') {
+            let named = kp_expression(expression);
+            if named != expression {
+                return self
+                    .evaluate_as_written(&named, frame_id, context)
+                    .or_else(|error| {
+                        self.evaluate_as_written(expression, frame_id, context)
+                            .map_err(|_| kp_shown(&error))
+                    });
+            }
+        }
+        self.evaluate_as_written(expression, frame_id, context)
+    }
+
+    fn evaluate_as_written(
         &self,
         expression: &str,
         frame_id: Option<i64>,
@@ -1221,11 +1333,11 @@ impl Client {
         }
         let body = self.request("evaluate", arguments, REQUEST_WAIT)?;
         Ok(EvaluateView {
-            result: char_value(
+            result: self.shown_value(
                 body["type"].as_str(),
                 body["result"].as_str().unwrap_or_default(),
             ),
-            type_name: body["type"].as_str().map(str::to_string),
+            type_name: body["type"].as_str().map(|name| self.shown(name)),
             variables_reference: body["variablesReference"].as_i64().unwrap_or_default(),
         })
     }
@@ -1397,6 +1509,7 @@ pub fn debug_target(
             Language::Rust => DEV_BUILD_NOTE,
             Language::Cpp => CPP_DEBUG_BUILD_NOTE,
             Language::Python => PYTHON_DEBUG_NOTE,
+            Language::Kp => KP_DEBUG_BUILD_NOTE,
         },
     );
 
@@ -1434,7 +1547,7 @@ pub fn debug_target(
                 .ok_or_else(|| "cargo が見つかりません".to_string())
                 .and_then(|cargo| toolchain::rustc_paths(&cargo, dir)),
         ),
-        Language::Cpp | Language::Python => None,
+        Language::Cpp | Language::Python | Language::Kp => None,
     };
     let rustc = match rustc {
         None => None,
@@ -1452,7 +1565,14 @@ pub fn debug_target(
 
     info(channel, "\nデバッグを始めています…\n");
     let spawned = match &adapter {
-        Adapter::Lldb(path) => Client::spawn(path, dir, root, environment.home.as_deref(), channel),
+        Adapter::Lldb(path) => Client::spawn(
+            path,
+            dir,
+            root,
+            environment.home.as_deref(),
+            target.language == Language::Kp,
+            channel,
+        ),
         // debugpy では、実行の命令の処理系（executable.path）でデバッグ対象を起動する
         Adapter::Debugpy(debugpy) => {
             Client::spawn_debugpy(&executable, debugpy, dir, root, &input, cancel, channel)
@@ -1472,7 +1592,12 @@ pub fn debug_target(
         Adapter::Lldb(_) => SessionPlan {
             initialize: initialize_arguments(),
             start: "launch",
-            start_arguments: launch_arguments(&executable.path, dir, &input, rustc.as_ref()),
+            start_arguments: launch_arguments(
+                &executable.path,
+                dir,
+                &input,
+                lldb_init(target.language, dir, rustc.as_ref()),
+            ),
             stop_functions: stop_functions(target.language),
             uncaught_exceptions: false,
         },
@@ -1555,7 +1680,9 @@ fn find_session_adapter(
     environment: &Environment,
 ) -> Result<Adapter, String> {
     match language {
-        Language::Rust | Language::Cpp => find_adapter(&environment.xcrun).map(Adapter::Lldb),
+        Language::Rust | Language::Cpp | Language::Kp => {
+            find_adapter(&environment.xcrun).map(Adapter::Lldb)
+        }
         Language::Python => {
             let interpreter = python::find_interpreter(&langs.python)?;
             find_debugpy(
@@ -1892,7 +2019,7 @@ mod tests {
             Path::new("/p/target/debug/solution"),
             Path::new("/p"),
             Path::new("/p/test/a \"b\".in"),
-            Some(&rustc),
+            init_commands(&rustc),
         );
         assert_eq!(launch["program"], "/p/target/debug/solution");
         assert_eq!(launch["cwd"], "/p");
@@ -1937,7 +2064,7 @@ mod tests {
             Path::new("/a"),
             Path::new("/"),
             Path::new("/dev/null"),
-            None,
+            Vec::new(),
         );
         assert_eq!(launch["initCommands"], json!([]));
     }
@@ -2370,6 +2497,102 @@ int main() {
             }]
         };
         Session::start_target(pkg, root, case, breakpoints, None, target)
+    }
+
+    #[test]
+    fn hides_kpc_prefixes() {
+        assert_eq!(
+            kp_shown("u_walk(std::vector<u_P> const&, long)"),
+            "walk(std::vector<P> const&, long)"
+        );
+        // u_ で始まる名前は 1 つだけ外す。kpc の補助の名前と途中の u_ はそのまま
+        assert_eq!(kp_shown("u_u_z"), "u_z");
+        assert_eq!(kp_shown("kp_t1"), "kp_t1");
+        assert_eq!(kp_shown("menu_x"), "menu_x");
+        // 文字列の中身は変えない
+        assert_eq!(
+            kp_shown(r#"(u_P) $1 = (u_s = "u_x")"#),
+            r#"(P) $1 = (s = "u_x")"#
+        );
+        for (written, sent) in [
+            ("N", "u_N"),
+            ("p.x + A[i] * 2", "u_p.u_x + u_A[u_i] * 2"),
+            ("A.size()", "u_A.size()"),
+            ("p->x", "u_p->u_x"),
+            ("add(N, 1LL)", "u_add(u_N, 1LL)"),
+            ("std::max(N, 0x1fLL)", "std::max(u_N, 0x1fLL)"),
+            ("s == \"N\" && c == 'N'", "u_s == \"N\" && u_c == 'N'"),
+            ("(long)x + kp_t1 + true", "(long)u_x + kp_t1 + true"),
+        ] {
+            assert_eq!(kp_expression(written), sent);
+        }
+    }
+
+    // kp：main.kp の行で止まる（#line）。変数・式は main.kp の名前（u_ なし。D-288）。KPC_TEST_KPC（release の kpc）が要る
+    #[test]
+    fn debugs_kp_with_real_lldb_dap() {
+        if std::env::var_os("KPC_TEST_KPC").is_none()
+            || crate::cpp::find_compiler(&crate::cpp::CppSettings::default()).is_err()
+        {
+            eprintln!("KPC_TEST_KPC か g++ が無いので、kp のデバッグのテストを飛ばす");
+            return;
+        }
+        let ws = workspace("kp");
+        let pkg = ws.0.join("pkg");
+        write(
+            &pkg.join("main.kp"),
+            "read N: int, A: [int; N]\nlet s = sum(A)\nprint(s)\n",
+        );
+        write(&pkg.join("test/input.txt"), "3\n1 2 3\n");
+        let target = Target {
+            package: "pkg".to_string(),
+            bin: crate::kp::BIN.to_string(),
+            language: Language::Kp,
+        };
+        let mut langs = LangSettings::default();
+        langs.kp.kpc = std::env::var("KPC_TEST_KPC").unwrap();
+        let session = Session::start_with(
+            &pkg,
+            &ws.0,
+            None,
+            vec![SourceBreakpoints {
+                path: "pkg/main.kp".to_string(),
+                lines: vec![2],
+            }],
+            target,
+            langs,
+            Environment::real(None),
+        );
+        let (_, stopped) = session.wait_stopped(0);
+        assert_eq!(stopped["reason"], "breakpoint");
+        let log = session.log();
+        assert!(log.contains(KP_DEBUG_BUILD_NOTE), "{log}");
+        let client = session.client();
+        let stack = client.stack().unwrap();
+        assert_eq!(stack[0].workspace_path.as_deref(), Some("pkg/main.kp"));
+        assert_eq!(stack[0].line, 2);
+        let scopes = client.scopes(stack[0].id).unwrap();
+        let locals = client.variables(scopes[0].variables_reference).unwrap();
+        let find = |name: &str| locals.iter().find(|v| v.name == name).unwrap().clone();
+        assert_eq!(find("N").value, "3");
+        assert_eq!(find("A").value, "size=3");
+        for (expression, expected) in [("N + 1", "4"), ("u_N + 1", "4"), ("A.size()", "3")] {
+            for context in [EvaluateContext::Watch, EvaluateContext::Repl] {
+                let view = client
+                    .evaluate(expression, Some(stack[0].id), context)
+                    .unwrap();
+                // デバッグコンソールの結果は `(i64) $1 = 4` の形で届く
+                assert!(
+                    view.result == expected || view.result.ends_with(&format!("= {expected}")),
+                    "{expression}：{}",
+                    view.result
+                );
+            }
+        }
+        let error = client
+            .evaluate("missing + 1", Some(stack[0].id), EvaluateContext::Watch)
+            .unwrap_err();
+        assert!(!error.contains("u_missing"), "{error}");
     }
 
     // 止まる → 変数（vector・string）→ ステップ → 式 → 続行。例外・範囲外の読み書きで止まる

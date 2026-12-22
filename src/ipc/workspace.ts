@@ -121,7 +121,8 @@ export function deleteFile(path: string, unsaved: boolean): Promise<boolean> {
 }
 
 // 言語（D-204）。Rust 側の Language と同じ名前
-export type Language = "rust" | "cpp" | "python";
+// kp は Phase 50（D-286）。作業 1 では、作る・開くまで。実行・提出などは作業 2 以降
+export type Language = "rust" | "cpp" | "python" | "kp";
 
 // 実行の対象（D-088）。package は作業領域のルートからのパッケージのディレクトリ（ルートなら ""）
 export type Target = { package: string; bin: string; language: Language };

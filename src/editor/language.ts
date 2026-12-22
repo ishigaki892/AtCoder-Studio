@@ -12,3 +12,8 @@ export function isCppPath(path: string): boolean {
 export function isPythonPath(path: string): boolean {
   return path.toLowerCase().endsWith(".py");
 }
+
+// 競プロ専用言語（kp）のファイル（Phase 50 作業 6。D-286）
+export function isKpPath(path: string): boolean {
+  return path.toLowerCase().endsWith(".kp");
+}

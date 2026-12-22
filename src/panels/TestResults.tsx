@@ -88,11 +88,11 @@ function measured(result: CaseResult): string | null {
   return `${result.elapsedMs} ms${memory}（ローカルの計測）`;
 }
 
-// 名前を指定して実行できるケースか（テストのフォルダの `sample-N`・`random-N`・`interactive-N`、
+// 名前を指定して実行できるケースか（テストのフォルダの `sample-N`・`kp-sample-N`（kp の sample。D-286）・`random-N`・`interactive-N`、
 // 対話テストの入力のファイルがないときの `interactive`）。
 // ランダムテストで保存できなかったケース（`seed-N`）は、フォルダにないので実行できない
 function isRunnableCase(name: string): boolean {
-  return /^(sample|random|interactive)-\d+$/.test(name) || name === "interactive";
+  return /^(sample|kp-sample|random|interactive)-\d+$/.test(name) || name === "interactive";
 }
 
 // 対話テストのケースの中身：ジャッジに渡した入力、解答とジャッジのやり取り（時系列、向きの印付き）、補足、標準エラー（D-144）

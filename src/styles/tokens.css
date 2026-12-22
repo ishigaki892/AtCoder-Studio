@@ -38,6 +38,8 @@
   --syntax-string: #ce9178;
   /* 変数の色は、利用者が設定で選んだもの（Phase 11 作業 3。D-179） */
   --syntax-variable: #00c7fc;
+  /* 定数（kp の const と INF など。D-287）。変数より濃い青。背景（#1f1f1f）とのコントラスト比 4.9 */
+  --syntax-constant: #4488ff;
   /* 判定の色（D-140・D-284）。印の文字は背景の色（--bg-base）で、どれもコントラスト比 5.8 以上。
      verdict-ng は注意・失敗の文字の色。設定で変えると、個別に変えていない AC 以外の判定もこの色になる（appearance.ts） */
   --verdict-ac: #5cb85c;
@@ -90,6 +92,7 @@
   --icon-rust: #e3825a;
   --icon-cpp: #6c9fd8;
   --icon-python: #56b6a0;
+  --icon-kp: #e879a6;
   --icon-header: #a688d8;
   --icon-cargo: #c9925a;
   --icon-config: #8aa3bd;

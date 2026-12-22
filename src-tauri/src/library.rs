@@ -747,7 +747,7 @@ fn is_comment(trimmed: &str, language: Language) -> bool {
     trimmed.is_empty()
         || match language {
             Language::Python => trimmed.starts_with('#'),
-            Language::Rust | Language::Cpp => {
+            Language::Rust | Language::Cpp | Language::Kp => {
                 trimmed.starts_with("//") || trimmed.starts_with("/*") || trimmed.starts_with('*')
             }
         }
@@ -767,6 +767,8 @@ pub fn plan_insert(language: Language, text: &str, wanted: &str) -> InsertPlan {
         Language::Cpp => cpp_insert_line(&lines),
         Language::Rust => rust_insert_line(&lines),
         Language::Python => python_insert_line(&lines),
+        // kp のライブラリの挿入は対象外。画面からは plan_library_insert が止める（D-286）
+        Language::Kp => unreachable!("kp のライブラリの挿入は対象外（Phase 50 作業 1）"),
     };
     InsertPlan {
         already: false,

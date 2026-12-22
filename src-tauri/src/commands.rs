@@ -595,6 +595,7 @@ fn package_dir(root: &Path, target: &Target) -> Result<PathBuf, String> {
             Language::Rust => "Cargo パッケージが見つかりません".to_string(),
             Language::Cpp => "C++ のパッケージ（main.cpp）が見つかりません".to_string(),
             Language::Python => "Python のパッケージ（main.py）が見つかりません".to_string(),
+            Language::Kp => "kp のパッケージ（main.kp）が見つかりません".to_string(),
         });
     }
     Ok(dir)
@@ -1019,6 +1020,9 @@ fn cpp_settings_of(app: &AppHandle) -> CppSettings {
 fn lang_settings_of(app: &AppHandle) -> LangSettings {
     LangSettings {
         cpp: cpp_settings_of(app),
+        kp: app_dir(app)
+            .map(|dir| storage::kp_settings(&dir))
+            .unwrap_or_default(),
         python: app_dir(app)
             .map(|dir| PythonSettings {
                 library: crate::py_bundle::library_dir(&dir),
@@ -1055,7 +1059,8 @@ pub async fn lsp_start(
         .unwrap_or_default()
         .to_string();
     let cpp = cpp_settings_of(&app);
-    let python = lang_settings_of(&app).python;
+    let settings = lang_settings_of(&app);
+    let python = settings.python;
     // 止めるときに正式な終了を待ち、g++ に標準ヘッダーの場所を聞くので、メインスレッドの外で動かす
     tauri::async_runtime::spawn_blocking(move || {
         let launch = if extension == "rs" {
@@ -1073,6 +1078,14 @@ pub async fn lsp_start(
             let compiler = cpp::find_compiler(&cpp)?;
             let options = cpp::compilation_database(&compiler, &projects, &cpp);
             lsp::clangd(dir, projects, &compiler, options)?
+        } else if extension == "kp" {
+            // kp のパッケージ（main.kp）で kpc lsp を動かす（Phase 50 作業 6。D-286）
+            let Some((package, Language::Kp)) = toolchain::nearest_package(&root, &file) else {
+                return Ok(None);
+            };
+            let (dir, projects) = lsp::kpc_place(&root, package);
+            let kpc = crate::kp::find_kpc(&settings.kp)?;
+            lsp::kpc(dir, projects, &kpc)
         } else if extension == "py" {
             // Python のパッケージ（main.py）で basedpyright を動かす（Phase 20 作業 5。D-225）。
             // 処理系が見つからなくても動かす（標準ライブラリは basedpyright の typeshed で分かる）
@@ -1915,6 +1928,7 @@ pub async fn atcoder_submit(
     // C++ のコンパイラの設定（版の注意に使う。D-209）と、展開に使う自作のライブラリ・AC Library の場所（D-248）。
     // storage::cpp_settings はコンパイラの欄だけなので、場所も入る cpp_settings_of を使う（Phase 29 のときに直した）
     let cpp_settings = cpp_settings_of(&app);
+    let kp_settings = lang_settings_of(&app).kp;
     // 自作の Rust のライブラリの場所（Phase 29。D-251）
     let rust_libraries = crate::rust_bundle::library_dir(&app_dir(&app)?);
     // Python の処理系の設定（提出の言語と、import・版の注意に使う。D-224）と、自作のモジュールの場所（D-252）
@@ -1934,6 +1948,26 @@ pub async fn atcoder_submit(
     tauri::async_runtime::spawn_blocking(move || {
         // 提出するソースと、言語ごとの検査（Rust は D-148、C++ は D-209、Python は D-224）
         let (mut prepared, bins) = match target.language {
+            // kp の提出は作業 4 で作る（Phase 50。D-286）
+            Language::Kp => {
+                let compiler = cpp::find_compiler(&cpp_settings);
+                let version = compiler
+                    .as_ref()
+                    .ok()
+                    .and_then(|compiler| cpp::version(compiler).ok())
+                    .map(|(_, number)| number);
+                let acl: Vec<PathBuf> = cpp_settings.ac_library.iter().cloned().collect();
+                let kpc = crate::kp::find_kpc(&kp_settings)?;
+                (
+                    submit::prepare_kp(&root, &dir, &kpc, version.as_deref(), |source| {
+                        let compiler = compiler.as_ref().map_err(|error| {
+                            format!("変換した C++ を確かめられないので送りません：{error}")
+                        })?;
+                        cpp::check_syntax(compiler, source, &acl)
+                    })?,
+                    vec![crate::kp::BIN.to_string()],
+                )
+            }
             Language::Rust => {
                 let cargo =
                     toolchain::find_cargo().ok_or_else(|| "cargo が見つかりません".to_string())?;
@@ -2236,6 +2270,7 @@ fn samples_folder(root: &Path, dir: &Path, target: &Target) -> Result<PathBuf, S
         }
         Language::Cpp => vec![cpp::BIN.to_string()],
         Language::Python => vec![crate::python::BIN.to_string()],
+        Language::Kp => vec![crate::kp::BIN.to_string()],
     };
     if !bins.contains(&target.bin) {
         return Err(format!("バイナリ「{}」が見つかりません", target.bin));
@@ -2298,7 +2333,7 @@ fn template_for_language(dir: &Path, language: Language) -> Result<scaffold::Tem
     // 入力のコードを入れておく設定（D-198。C++ は Phase 17 作業 8。D-213）
     template.fill = settings.fill_input.then_some(scaffold::FillInput {
         main_loop: settings.main_loop,
-        python_lowercase: settings.python_lowercase,
+        lowercase: settings.lowercase(language),
     });
     if language == Language::Cpp {
         let includes: Vec<PathBuf> = [cpp::library_dir(dir), cpp::ac_library_dir(dir)]
@@ -2714,7 +2749,7 @@ pub async fn make_input(
             &problem.statement_html,
             &problem.samples,
             language,
-            settings.python_lowercase,
+            settings.lowercase(language),
         )
     })
     .await
@@ -2751,6 +2786,28 @@ pub fn fill_python_input(
         return Err("ファイルが大きすぎます".to_string());
     }
     input_py::fill(&text, &solve, main.as_deref(), main_loop)
+}
+
+// 作った kp の入力のコードと設定（mod・誤差）を、text（エディタの .kp の中身）に書いた結果を返す（D-287）。ファイルは読み書きしない
+#[cfg(feature = "online")]
+#[tauri::command]
+pub fn fill_kp_input(
+    text: String,
+    solve: Vec<String>,
+    main: Option<Vec<String>>,
+    settings: Vec<String>,
+) -> Result<input_cpp::Filled, String> {
+    if text.len() as u64 > crate::workspace::MAX_FILE_SIZE {
+        return Err("ファイルが大きすぎます".to_string());
+    }
+    let text = crate::input_kp::with_settings(&text, &settings);
+    let mut filled = crate::input_kp::fill(&text, &solve, main.is_some());
+    if !settings.is_empty() {
+        filled
+            .message
+            .push_str(&format!("（設定：{}）", settings.join("、")));
+    }
+    Ok(filled)
 }
 
 // テンプレートのフォルダ（アプリのフォルダの templates/）を Finder で開く。なければ空のフォルダを作る（D-188）
@@ -2849,6 +2906,9 @@ pub fn plan_library_insert(
     text: String,
     line: String,
 ) -> Result<crate::library::InsertPlan, String> {
+    if language == Language::Kp {
+        return Err(crate::kp::NO_LIBRARY.to_string());
+    }
     if text.len() as u64 > crate::workspace::MAX_FILE_SIZE {
         return Err("ファイルが大きすぎます".to_string());
     }
@@ -2941,6 +3001,40 @@ pub struct CopySource {
     missing: Vec<String>,
 }
 
+// .kp を変換した C++（D-287。読み取り専用のタブに出す）。uri はタブのキー、location は画面に出す場所
+#[derive(serde::Serialize)]
+pub struct KpCpp {
+    uri: String,
+    location: String,
+    content: String,
+}
+
+// 開いている .kp を、提出するものと同じ C++ に変換して返す。examples/ の .kp も変換する。
+// kpc を動かすだけで、変換したプログラムは動かさない（copy_source と同じく、信頼は問わない）
+#[tauri::command]
+pub async fn kp_cpp_source(
+    path: String,
+    app: AppHandle,
+    workspace: State<'_, Workspace>,
+) -> Result<KpCpp, String> {
+    let root = workspace.root()?;
+    let file = crate::workspace::resolve(&root, &path).map_err(|error| error.to_string())?;
+    if file.extension() != Some(std::ffi::OsStr::new(Language::Kp.extension())) {
+        return Err("kp のファイル（.kp）を開いてください".to_string());
+    }
+    let kpc = crate::kp::find_kpc(&lang_settings_of(&app).kp)?;
+    tauri::async_runtime::spawn_blocking(move || {
+        let (shown, content) = crate::kp::shown_source(&kpc, &file)?;
+        Ok(KpCpp {
+            uri: lsp::file_uri(&shown),
+            location: format!("{path} を変換した C++（提出するものと同じ）"),
+            content,
+        })
+    })
+    .await
+    .map_err(|_| "kp を変換できません".to_string())?
+}
+
 #[tauri::command]
 pub fn copy_source(
     path: String,
@@ -3011,6 +3105,17 @@ pub fn copy_source(
             content,
             expanded: shown,
             missing,
+        });
+    }
+    // kp は変換した C++ をコピーする（Phase 50 作業 4。D-286）。kp の文のままでは、公式の提出ページで送れないため
+    if extension == Some(std::ffi::OsStr::new(Language::Kp.extension())) {
+        let kpc = crate::kp::find_kpc(&lang_settings_of(&app).kp)?;
+        let dir = file.parent().unwrap_or(&root).to_path_buf();
+        let content = crate::kp::converted_source(&kpc, &dir)?;
+        return Ok(CopySource {
+            content,
+            expanded: Vec::new(),
+            missing: Vec::new(),
         });
     }
     // Python は、自作のモジュール（main.py のフォルダと libraries/python/）を埋め込む（Phase 30。D-252。

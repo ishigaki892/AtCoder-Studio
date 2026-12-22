@@ -5,6 +5,7 @@ use serde::{Deserialize, Serialize};
 use std::path::Path;
 
 use crate::cpp::CppSettings;
+use crate::kp::KpSettings;
 use crate::python::{Interpreter, PythonSettings};
 
 // 実行・テスト・デバッグに渡す、言語ごとの設定（settings.json の cpp・python の欄。Phase 19 作業 1。D-221）
@@ -12,6 +13,8 @@ use crate::python::{Interpreter, PythonSettings};
 pub struct LangSettings {
     pub cpp: CppSettings,
     pub python: PythonSettings,
+    // 競プロ専用言語（kp）の変換器の場所（Phase 50 作業 1。D-286）
+    pub kp: KpSettings,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
@@ -22,6 +25,8 @@ pub enum Language {
     Cpp,
     // Phase 19（D-220）
     Python,
+    // Phase 50（D-286）。自作の言語。変換器 kpc で C++ にしてから、C++ と同じに扱う
+    Kp,
 }
 
 impl Language {
@@ -31,6 +36,7 @@ impl Language {
             Language::Rust => "Rust",
             Language::Cpp => "C++",
             Language::Python => "Python",
+            Language::Kp => "競プロ専用言語（kp）",
         }
     }
 
@@ -40,6 +46,7 @@ impl Language {
             Language::Rust => "Cargo.toml",
             Language::Cpp => "main.cpp",
             Language::Python => "main.py",
+            Language::Kp => crate::kp::SOURCE,
         }
     }
 
@@ -57,6 +64,8 @@ impl Language {
             Language::Python => {
                 python.is_some_and(|interpreter| label == interpreter.submit_option())
             }
+            // kp は変換した C++ を、C++23 (GCC 15.2.0) で送る（Phase 50 作業 4。D-286）
+            Language::Kp => label == "C++23 (GCC 15.2.0)",
         }
     }
 
@@ -66,6 +75,7 @@ impl Language {
             Language::Rust => "rs",
             Language::Cpp => "cpp",
             Language::Python => "py",
+            Language::Kp => "kp",
         }
     }
 }
@@ -85,6 +95,11 @@ mod tests {
             serde_json::from_str::<Language>("\"python\"").unwrap(),
             Language::Python
         );
+        assert_eq!(serde_json::to_string(&Language::Kp).unwrap(), "\"kp\"");
+        assert_eq!(
+            serde_json::from_str::<Language>("\"kp\"").unwrap(),
+            Language::Kp
+        );
         assert!(serde_json::from_str::<Language>("\"java\"").is_err());
         assert_eq!(Language::default(), Language::Rust);
     }
@@ -94,6 +109,8 @@ mod tests {
         assert!(Language::Rust.is_submit_option("Rust (rustc 1.89.0)", None));
         assert!(!Language::Rust.is_submit_option("C++23 (GCC 15.2.0)", None));
         assert!(Language::Cpp.is_submit_option("C++23 (GCC 15.2.0)", None));
+        assert!(Language::Kp.is_submit_option("C++23 (GCC 15.2.0)", None));
+        assert!(!Language::Kp.is_submit_option("Rust (rustc 1.89.0)", None));
         assert!(!Language::Cpp.is_submit_option("C++23 (Clang 21.1.0)", None));
         assert!(!Language::Cpp.is_submit_option("C++ IOI-Style(GNU++20) (GCC 14.2.0)", None));
         // Python は処理系の選択肢だけ（Codon・ほかの処理系は選ばない）
@@ -111,5 +128,6 @@ mod tests {
         assert_eq!(Language::Rust.extension(), "rs");
         assert_eq!(Language::Python.extension(), "py");
         assert_eq!(Language::Cpp.extension(), "cpp");
+        assert_eq!(Language::Kp.extension(), "kp");
     }
 }

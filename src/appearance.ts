@@ -44,6 +44,7 @@ const ALL_COLOR_GROUPS: { title: string; items: { name: string; label: string }[
       { name: "syntax-macro", label: "マクロ" },
       { name: "syntax-string", label: "文字列" },
       { name: "syntax-variable", label: "変数" },
+      { name: "syntax-constant", label: "定数（kp）" },
     ],
   },
   {

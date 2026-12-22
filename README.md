@@ -43,7 +43,7 @@ AtCoder の問題を Rust・C++・Python で解くための macOS 向けデス�
 ### デバッグ
 
 - ブレークポイント、ステップ実行、変数・ウォッチ式の表示に対応しています。
-- Rust と C++ は Apple の `lldb-dap`、Python は `debugpy` を使用します。
+- Rust・C++・kp は Apple の `lldb-dap`、Python は `debugpy` を使用します。
 - Rust の panic、C++ の例外や `abort`、Python の未処理例外で自動的に停止します。
 
 ### 提出とコンテスト
@@ -68,6 +68,7 @@ AtCoder の問題を Rust・C++・Python で解くための macOS 向けデス�
 | Rust | rustup の Rust | 「Rust」で始まるもの |
 | C++ | Homebrew の GCC（`g++-15`。新しい版でも動きます） | C++23 (GCC 15.2.0) |
 | Python | CPython 3.13 または PyPy 3.11 | Python (CPython 3.13.7) / Python (PyPy 3.11-v7.3.20) |
+| kp（競プロ専用言語） | [kpc](https://github.com/ishigaki892/kpc)（変換器。IDE には含まれないので、別に用意して `settings.json` の `kp.kpc` に指定します） と Homebrew の GCC | C++23 (GCC 15.2.0)（kpc が変換した C++） |
 
 ## 動作環境・必要なもの
 

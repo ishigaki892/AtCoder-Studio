@@ -91,8 +91,11 @@ export type GeneratedInput = {
   language: Language;
   // solve の input! { } の中の行（例：`n: usize,`）。C++ なら solve() に書く行（例：`long long N;`）
   solve: string[];
-  // テストケースが複数のとき、main の input! { } の中の行（例：`t: usize,`）。C++ なら main() に書く行
+  // テストケースが複数のとき、main の input! { } の中の行（例：`t: usize,`）。C++ なら main() に書く行。
+  // kp は testcases が数を自動で読むので、空の配列
   main: string[] | null;
+  // kp の先頭の設定（`mod 998244353` など。D-287）。ほかの言語は空
+  settings: string[];
   // 注意（作れなかった部分・決められなかった型・入力例と合わないなど）
   notes: string[];
   // 形式を最後まで読めたか
@@ -124,4 +127,9 @@ export function fillPythonInput(
   mainLoop: boolean,
 ): Promise<{ text: string; message: string }> {
   return invoke("fill_python_input", { text, solve: generated.solve, main: generated.main, mainLoop });
+}
+
+// kp のファイルの中身 text に、作った入力のコードと、先頭の設定（mod・誤差）を書いた結果（D-287）。テストケースが複数なら testcases で囲む
+export function fillKpInput(text: string, generated: GeneratedInput): Promise<{ text: string; message: string }> {
+  return invoke("fill_kp_input", { text, solve: generated.solve, main: generated.main, settings: generated.settings });
 }

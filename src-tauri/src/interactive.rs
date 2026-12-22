@@ -17,11 +17,11 @@ use std::time::Duration;
 use tauri::ipc::Channel;
 
 use crate::compare::{self, TestSettings};
-use crate::language::LangSettings;
+use crate::language::{LangSettings, Language};
 use crate::process::{self, Limits, OUTPUT_LIMIT, Outcome, PairResult, Side};
 use crate::run::{
     CaseResult, DISPLAY_LIMIT, Finish, Interaction, NOT_CHECKED, Program, RunEvent, Turn, Verdict,
-    info, millis, outcome_of, prepare, relative, send, shown,
+    build_judge, info, millis, outcome_of, prepare, relative, send, shown,
 };
 use crate::toolchain::{self, Target};
 
@@ -44,6 +44,30 @@ pub(crate) fn pick_judge(
     Err(format!(
         "対話テストには、ジャッジ（問題の相手役のプログラム）の example が要ります。examples/{own}.{extension} を作ってください（バイナリが 1 つなら、examples/judge.{extension} でも使えます）"
     ))
+}
+
+// kp の対話テストのジャッジ（言語と名前。D-288）。kp・C++・Python の順に探す。kp のプログラムは引数を受け取れないので、
+// ケースの入力のファイル（interactive-N.in）を読むジャッジは、C++ か Python で書く
+fn pick_kp_judge(
+    dir: &Path,
+    bins: &[String],
+    kp_examples: &[String],
+    bin: &str,
+) -> Result<(Language, String), String> {
+    let lists = [
+        (Language::Kp, kp_examples.to_vec()),
+        (Language::Cpp, crate::cpp::example_names(dir)),
+        (Language::Python, crate::python::example_names(dir)),
+    ];
+    lists
+        .iter()
+        .find_map(|(language, names)| {
+            let name = pick_judge(language.extension(), bins, names, bin).ok()?;
+            Some((*language, name))
+        })
+        .ok_or_else(|| {
+            "対話テストには、ジャッジ（問題の相手役のプログラム）が要ります。examples/judge.cpp か examples/judge.py を作ってください（interactive-N.in を使わないなら、examples/judge.kp でも書けます）".to_string()
+        })
 }
 
 // `interactive-<数字>` の数字
@@ -332,8 +356,7 @@ pub(crate) fn interactive_target(
     channel: &Channel<RunEvent>,
 ) -> Finish {
     // ジャッジの名前、ケース、設定は、ビルドの前に確かめる（誤りならビルドしない）
-    let extension = target.language.extension();
-    let (prepared, (judge, cases, total, folder, settings)) = match prepare(
+    let (prepared, ((judge_language, judge), cases, total, folder, settings)) = match prepare(
         dir,
         target,
         true,
@@ -345,8 +368,13 @@ pub(crate) fn interactive_target(
             if let Some(notice) = &tests.notice {
                 info(channel, format!("{notice}\n"));
             }
-            let judge = pick_judge(extension, bins, examples, &target.bin)
-                .map_err(|message| Finish::Failed { message })?;
+            let judge = if target.language == Language::Kp {
+                pick_kp_judge(dir, bins, examples, &target.bin)
+            } else {
+                pick_judge(target.language.extension(), bins, examples, &target.bin)
+                    .map(|name| (target.language, name))
+            }
+            .map_err(|message| Finish::Failed { message })?;
             let settings = tests
                 .dir
                 .as_deref()
@@ -368,7 +396,12 @@ pub(crate) fn interactive_target(
             let total = all.len();
             let cases =
                 select_interactive(all, wanted).map_err(|message| Finish::Failed { message })?;
-            let examples = vec![judge.clone()];
+            // 解答と違う言語のジャッジ（kp のとき）は、解答のあとに別にビルドする
+            let examples = if judge.0 == target.language {
+                vec![judge.1.clone()]
+            } else {
+                Vec::new()
+            };
             Ok(((judge, cases, total, folder, settings), examples))
         },
     ) {
@@ -376,7 +409,13 @@ pub(crate) fn interactive_target(
         Err(finish) => return finish,
     };
     let executable = prepared.executable.clone();
-    let judge_exe = match prepared.example(&judge, "ジャッジ") {
+    let built = if judge_language == target.language {
+        prepared.example(&judge, "ジャッジ")
+    } else {
+        build_judge(dir, judge_language, &judge, langs, cancel, channel)
+    };
+    let extension = judge_language.extension();
+    let judge_exe = match built {
         Ok(path) => path,
         Err(finish) => return finish,
     };
@@ -1209,6 +1248,98 @@ int main() {
             "{finish:?}"
         );
     }
+
+    // kp の解答（@interactive）と、C++・Python のジャッジをつなぐ（D-288）。KPC_TEST_KPC（release の kpc）が要る
+    #[test]
+    fn connects_kp_solution_with_cpp_and_python_judges() {
+        let Ok(kpc) = std::env::var("KPC_TEST_KPC") else {
+            eprintln!("KPC_TEST_KPC が無いので飛ばします");
+            return;
+        };
+        let mut langs = LangSettings::default();
+        langs.kp.kpc = kpc;
+        if crate::cpp::find_compiler(&langs.cpp).is_err() {
+            eprintln!("g++ が見つからないので飛ばします");
+            return;
+        }
+        let ws = workspace("kp");
+        let pkg = ws.0.join("pkg");
+        write(&pkg.join("main.kp"), KP_SOLUTION);
+        write(&pkg.join("test/interactive-1.in"), "7\n");
+        write(&pkg.join("test/interactive-2.in"), "42\n");
+        let target = Target {
+            package: "pkg".to_string(),
+            bin: crate::kp::BIN.to_string(),
+            language: Language::Kp,
+        };
+        let cancel = Arc::new(AtomicBool::new(false));
+        let test = || {
+            let (channel, events) = collecting_channel(|_| {});
+            let finish = interactive_target(&pkg, &target, &langs, None, &cancel, &channel);
+            let run = Run { finish, events };
+            let log: String = run
+                .events
+                .lock()
+                .unwrap()
+                .iter()
+                .filter(|event| event["type"] == "log")
+                .map(|event| event["text"].as_str().unwrap().to_string())
+                .collect();
+            (run, log)
+        };
+        // ジャッジがない：作るファイルを案内する
+        let (run, _) = test();
+        assert!(
+            matches!(&run.finish, Finish::Failed { message } if message.contains("examples/judge.cpp")),
+            "{:?}",
+            run.finish
+        );
+        let mut judges = vec![("cpp", CPP_JUDGE)];
+        if crate::python::find_interpreter(&langs.python).is_ok() {
+            judges.insert(0, ("py", PYTHON_JUDGE));
+        }
+        // Python だけのときは Python、C++ もあれば C++ を使う。7 は当たり、42 は 1 つずれた答えで WA
+        for (extension, source) in judges {
+            write(&pkg.join(format!("examples/judge.{extension}")), source);
+            let (run, log) = test();
+            assert!(
+                matches!(
+                    run.finish,
+                    Finish::InteractiveTested {
+                        total: 2,
+                        accepted: 1,
+                        failed: 1,
+                        ..
+                    }
+                ),
+                "{extension}：{:?}\n{log}",
+                run.finish
+            );
+            assert!(
+                log.contains(&format!("ジャッジ examples/judge.{extension}")),
+                "{log}"
+            );
+        }
+    }
+
+    const KP_SOLUTION: &str = r#"@interactive
+read lo0: int, hi0: int
+lo = lo0
+hi = hi0
+loop {
+    mid = (lo + hi) / 2
+    print("?", mid)
+    read reply: str
+    if reply == "HIGHER" {
+        lo = mid + 1
+    } else if reply == "LOWER" {
+        hi = mid - 1
+    } else {
+        print("!", if mid == 42 { mid + 1 } else { mid })
+        break
+    }
+}
+"#;
 
     const PYTHON_JUDGE: &str = r#"import sys
 secret = int(open(sys.argv[1]).read())

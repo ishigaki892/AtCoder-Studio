@@ -531,6 +531,10 @@ body.dragging-horizontal * {
   color: var(--icon-python);
 }
 
+.file-icon-kp {
+  color: var(--icon-kp);
+}
+
 .file-icon-header {
   color: var(--icon-header);
 }

@@ -9,7 +9,7 @@
 - [ファイル一覧](#ファイル一覧)
 - [検索](#検索)
 - [問題とコンテスト](#問題とコンテスト)：[コンテストを作る](#コンテストを作る)・[開始と同時に作る（予約）](#開始と同時に作る予約)・[1 問だけ作る](#1-問だけ作る)・[雛形](#雛形)・[問題文の表示](#問題文の表示)・[input! を作る](#input-を作る)
-- [実行とテスト](#実行とテスト)：[実行の対象](#実行の対象)・[テストケースのフォルダ](#テストケースのフォルダ)・[実行・サンプルテスト](#実行サンプルテスト)・[C++](#c)・[Python](#python)・[compare.json](#comparejson)・[ランダムテスト](#ランダムテスト)・[計算量](#計算量)・[グラフで見る](#グラフで見る)・[対話テスト](#対話テスト)
+- [実行とテスト](#実行とテスト)：[実行の対象](#実行の対象)・[テストケースのフォルダ](#テストケースのフォルダ)・[実行・サンプルテスト](#実行サンプルテスト)・[C++](#c)・[Python](#python)・[kp](#kp競プロ専用言語)・[compare.json](#comparejson)・[ランダムテスト](#ランダムテスト)・[計算量](#計算量)・[グラフで見る](#グラフで見る)・[対話テスト](#対話テスト)
 - [デバッグ](#デバッグ)
 - [エディタと言語サーバー](#エディタと言語サーバー)
 - [スニペット](#スニペット)
@@ -117,7 +117,7 @@
 
 1. ファイル一覧の見出しの「⤓」を押し、コンテスト ID（例：`abc480`）を入れて「作る」（または Enter）を押します。
 2. 問題の一覧を読み込み、1 問ずつ問題を取得して、作業領域の直下にフォルダを作ります。進み具合（例：「3 / 7：abc480_c」）と、問題ごとの結果が表示されます。
-3. 終わると、最初に作れた問題のファイル（Rust は `src/main.rs`、C++ は `main.cpp`、Python は `main.py`）が開きます。
+3. 終わると、最初に作れた問題のファイル（Rust は `src/main.rs`、C++ は `main.cpp`、Python は `main.py`、kp は `main.kp`）が開きます。
 
 言語（Rust・C++・Python）は、設定画面の「問題文」の「問題を作るときの言語」で決まります。
 
@@ -211,6 +211,7 @@ abc480/
 | `templates/dependencies.toml` | `Cargo.toml` の `[dependencies]` の内容 | `proconio = { version = "=0.5.0", features = ["derive"] }` |
 | `templates/main.cpp` | C++ の `main.cpp` の内容 | `#include <bits/stdc++.h>`、`using namespace std;`、入出力を高速化する 2 行だけの `main()` |
 | `templates/main.py` | Python の `main.py` の内容 | 空の `def main():` と、それを呼ぶ `main()` |
+| `templates/main.kp` | kp の `main.kp` の内容（問題文から読んだ設定の後） | 空 |
 
 `dependencies.toml` の例（バージョンはジャッジに合わせます）：
 
@@ -222,7 +223,7 @@ itertools = "=0.14.0"
 ```
 
 - `proconio` の `#[fastout]` を使うには `features = ["derive"]` が必要です（ジャッジも derive を有効にしています）。
-- 雛形を変えても、すでに作った問題の `Cargo.toml`・`src/main.rs`・`main.cpp`・`main.py` は変わりません。
+- 雛形を変えても、すでに作った問題の `Cargo.toml`・`src/main.rs`・`main.cpp`・`main.py`・`main.kp` は変わりません。
 
 ### 問題文の表示
 
@@ -354,7 +355,7 @@ S = [input() for _ in range(N)]
 - 区切りのないグリッドは行ごとの文字列のリスト（`C[i][j]` で 1 文字）、空白区切りのグリッドはリストのリストになります。
 - 変数名は問題文のままで、縦に並ぶ組は列ごとのリストにします。設定画面の「問題文」で「Python の入力のコードの変数を小文字にする」をオンにすると、`n`・`a` のように小文字にします（添字つきの `S_X` は `s_x`）。Python の予約語や、生成コードで使う名前（`input`・`int`・`map`・`list`・`range` など）と重なる名前には、末尾に `_` を付けます。
 - 入力例との照合では、行の分かれ方（1 行あたりの値の数、横に並ぶ値の長さ、縦に並ぶ行数）も確認します。合わないときは「入力例 1 と合いません（2 行目：…）」のように表示されます。
-- 「solve() の入力を置き換える」は、開いている `.py` の `def solve():`（なければ `def main():`）に、`# 入力（AtCoder Studio）` と `# 入力ここまで` のコメントで囲んでコードを書き込みます。⌘Z で元に戻せます。
+- 「main.py の入力を置き換える」は、開いている `.py` の `def solve():`（なければ `def main():`）に、`# 入力（AtCoder Studio）` と `# 入力ここまで` のコメントで囲んでコードを書き込みます。⌘Z で元に戻せます。
   - 目印があれば、その間を置き換えます。
   - なければ、関数の先頭に入れます（中身が `pass` だけなら、`pass` と置き換えます）。
 - テストケースが複数ある問題では `def solve():` が必要です。`main()` に `T = int(input())` を入れ、「main() に for も書く」がオンなら、`main()` の直下にある `solve()` を `for _ in range(T):` の中に入れます。
@@ -371,6 +372,7 @@ S = [input() for _ in range(N)]
 | Rust | 開いている `.rs` ファイルから、どのパッケージのどのバイナリを実行するかを決めます |
 | C++ | `Cargo.toml` のないフォルダの `main.cpp`、またはそのフォルダの `test/` 内のファイルを開くと、そのフォルダが対象になります（[C++](#c)）。同じフォルダに `Cargo.toml` もあれば Rust として扱います |
 | Python | `Cargo.toml` も `main.cpp` もないフォルダの `main.py`、またはそのフォルダの `test/` 内のファイルを開くと、そのフォルダが対象になります（[Python](#python)） |
+| kp | `main.kp` のあるフォルダ（`test/` 内のファイルを開いたときも同じ）が対象になります（[kp](#kp競プロ専用言語)） |
 
 対象のフォルダ名が問題 ID の形（例：`abc480_a`）になっていれば、問題も自動で決まります。
 
@@ -523,6 +525,46 @@ g++ は、次の順に探します。
 | ランダムテスト・対話テスト | 生成器・愚直解・ジャッジは `examples/gen.py`・`examples/naive.py`・`examples/judge.py`（`main_gen.py` などの名前でも可）です |
 | 入力のコード | 問題文から作れます（[input! を作る](#input-を作る)） |
 | スニペット | [スニペット](#スニペット) |
+
+### kp（競プロ専用言語）
+
+`.kp` のファイル（`main.kp`）を、自作の変換器 kpc で C++ にしてから、C++ と同じように実行・テスト・提出します。kpc は IDE に同梱されていないので、先に用意してください。
+
+- **必要なもの**：[kpc](https://github.com/ishigaki892/kpc)（変換器の実行ファイル。入れ方は kpc の README）。`crates/kpc` のフォルダではなく、ビルドした実行ファイルの絶対パスを設定します。
+- **設定**：`settings.json` の `kp.kpc` にパスを書きます（例：`"kp": { "kpc": "/Users/you/.cargo/bin/kpc" }`）。空のままだと、「kpc が設定されていません」と理由と設定の場所が画面に出て、動かせません。存在しないパスでも同じように知らせます。
+- **版**：IDE は kpc の版を表示しません。別の版に変えるときは、`kp.kpc` を別の実行ファイルに向けます。
+- 問題を作るときの言語を「競プロ専用言語（kp）」にすると、`main.kp`・`examples/gen.kp`（生成器）・`examples/naive.kp`（愚直解）・`test/…` ができます。`main.kp` の中身は次の順です。
+  - **設定**（問題文から読めたときだけ。題のコメントの後）：`mod 998244353`（余りを求める問題。`10007 で割った余り` のような値も）、`@precision 15` と `@eps 1e-6` など（実数を出力し、許容誤差が書かれた問題）。
+  - **雛形**：`templates/main.kp`（なければ空。[雛形](#雛形)）。`mod` と `@eps` の行が雛形にもあるときは、問題文の値に置き換えます。
+  - **入力のコード**：`read N: int, K: int`・`read A: [int; N]` など（「問題を作るときに input! を入れておく」がオンのとき）。`fn main() { … }` の中に書きます。テストケースが複数の問題では `testcases { … }` の中に書きます。
+    - 雛形に `fn main() {` か `testcases {` があれば、その先頭の `read` の行を置き換えます（問題に合わせて、見出しも書き換えます）。
+    - なければ、雛形の行頭にある `read` の行を、囲んだものに置き換えます。それもなければ、先頭の設定の後に入れます。
+    - `fn main()` の中で読んだ変数は、外に書いた関数からは見えません。引数で渡すか、`fn main()` の中に関数を書いてください。
+    - `fn main()` があると、最上位に `print` などの実行文を書けません。行頭にすでに実行文があるときは、囲まずに `read` の行だけを入れます。
+- 入力のコードの変数名は問題文のままです。設定画面の「問題文」で「kp の入力のコードの変数を小文字にする」をオンにすると、`read n: int`・`read a: [int; n]` のように小文字にします（`S_X` は `s_x`。予約語や `max`・`len` などの組み込みと重なる名前は末尾に `_`）。
+- すでにあるファイルは変えませんが、中身が空（0 バイト）の `.kp` には、もう一度作ったときに書き込みます。
+- 問題文の「入力のコードを作る」でも同じコードを作れます。「main.kp の入力を置き換える」は、開いている `.kp` の `read` の行を、上と同じ決まりで置き換え、`mod`・誤差の設定も入れます（⌘Z で元に戻せます）。
+- `mod`・誤差は、問題文の書き方によっては読めない・違うことがあります。提出の前に確かめてください。
+- `.kp` を開いているときにツールバーに出る「C++ を見る」で、ファイルを保存し、変換した C++ を読み取り専用のタブで開きます。もう一度押すと、変換し直します。
+- ランダムテストは、`examples/gen.kp` の `gen { … }` を生成器、`examples/naive.kp` を愚直解として使います。`gen` の中からは、外の変数は見えません（`fn` は呼べます）。
+- [計算量](#計算量)は kp では使えません（kp の生成器が、入力の大きさの割合を受け取れないため）。
+
+**実行・サンプルテスト**
+
+- 「実行」「サンプルテスト」は、`kpc build` で `target/kp/main.cpp` を作り、C++ と同じ（C++23・g++ の最適化あり）でビルドして動かします。変換のエラーは「エラー一覧」に出ます。
+- `main.kp` の `sample """…""" -> """…"""` のブロックは、サンプルテストの前に `test/kp-sample-N.in`・`test/kp-sample-N.out` として書き出され、「テスト結果」に `kp-sample-N` として並びます。`kp-sample-N` は IDE が毎回作り直すので、手で編集しても次の実行で上書きされます（`sample-N` と `random-N` は今までどおりです）。
+- `gen` と `brute` のブロックは、サンプルテストには使いません。
+
+**提出**
+
+- 提出するのは、kpc が作った C++（`target/kp/main.cpp`）です。言語は「C++23 (GCC 15.2.0)」の選択肢で送ります。元の `main.kp` の全文が、C++ のコメントとして入ります。
+- 「コードをコピーして公式の提出ページを開く」も、同じ C++ をコピーします。
+- 変換が通らないときは送らず、エラーの理由を出します。
+- 提出の扱いは、AtCoder の規約（生成 AI の利用ルール）に従って、ご自身で確認してください。
+
+**デバッグ**
+
+- kpc の `--debug` で作った C++ を、C++ と同じ `-g -O0` のビルドで動かします（[kp のデバッグ](#kp-のデバッグ)）。
 
 ### compare.json
 
@@ -680,10 +722,12 @@ g++ は、次の順に探します。
 | Rust | `examples/<バイナリ名>_judge.rs`（バイナリが 1 つなら `examples/judge.rs`） |
 | C++ | `examples/judge.cpp`（`examples/main_judge.cpp` でも可） |
 | Python | `examples/judge.py`（`main_judge.py` でも可） |
+| kp | `examples/judge.cpp` か `examples/judge.py`（`main_judge` でも可）。`examples/judge.kp` でも書けますが、kp は引数を受け取れないので `interactive-N.in` を読めません |
 
 - 「対話テスト」を押すと実行します。テストのフォルダに `interactive-N.in` があれば、そのパスがジャッジの第 1 引数として渡されます（なければ引数なしで 1 回だけ実行）。
 - やり取りの内容は「テスト結果」に時系列で表示されます。
-- 解答は、出力するたびに flush してください（しないと、ジャッジが待ち続けてしまうことがあります）。
+- 解答は、出力するたびに flush してください（しないと、ジャッジが待ち続けてしまうことがあります）。kp では、先頭に `@interactive` と書くと自動で flush します。
+- kp のジャッジが複数あるときは、`.kp`・`.cpp`・`.py` の順で先に見つかったものを使います。
 
 | 判定 | 条件 |
 |---|---|
@@ -737,6 +781,15 @@ IDE がインストールすることはありません。初めてデバッグ�
 "/opt/homebrew/bin/python3.13" -m pip install --target "$HOME/Library/Application Support/io.github.ishigaki892.acdstudio/python/cpython" debugpy
 ```
 
+### kp のデバッグ
+
+- kpc の `--debug` で作った C++ を、`target/debug/main-debug` としてビルドして動かします。
+- ブレークポイントは `main.kp` の行に置けます。止まる行は `main.kp` の行です（kpc が `#line` で元の行を指すため）。
+- 変数・関数の名前は `main.kp` の名前で出ます（kpc が付ける `u_` は外して表示します）。
+- ウォッチ式とデバッグコンソールの式は C++ の書き方です。変数は `N + 1`・`A[0]`・`p.x` のように `main.kp` の名前で書けます。配列の長さは `A.size()` です（`A.len()` のような kp のメソッドは使えません）。
+- kpc が出す設定（`target/kp/main.cpp.lldbinit`）を読んで、kp の補助関数の中に step で入らないようにしています。
+- 止まるのは、C++ と同じく例外（`throw`）と `abort` のときです。
+
 ## エディタと言語サーバー
 
 ### 言語サーバー
@@ -757,6 +810,14 @@ C++ のフォルダ（`main.cpp` のあるフォルダ）の `.cpp`・`.hpp`・`
 - `<コンテスト>/<問題>/` の形のフォルダでは、同じコンテストの C++ の問題をまとめて扱います。
 - clangd はフォルダ内にインデックス（`.cache/`）を作らず、`.clangd` の設定ファイルも読みません。
 - 整形スタイルは `.clang-format` で決まります。C++ でコンテストや問題を作ると、コンテストのフォルダに置かれます（LLVM スタイル、インデント 4）。`.clang-format` がないフォルダでは clangd の既定（インデント 2）になります。
+
+#### kp（kpc lsp）
+
+`.kp` のファイルを開くと、設定の `kp.kpc` の `kpc lsp` が起動し、診断・ホバー・定義ジャンプ・参照検索などが使えます（kpc が提供する機能の範囲）。
+
+- 色分けは、`kpc lsp` が返す単語の種類（関数・メソッド・変数・型など）で決めます。`const` で宣言した名前と `INF` などの組み込みの定数は、濃い青の「定数」の色です。コメントと、`kpc lsp` の応答が来る前は、字句の規則で分けます。
+- 色は、設定画面の色の「構文」で変えられます。
+- `kp.kpc` が空・存在しないときは起動せず、理由を出します。
 
 #### Python（basedpyright）
 
@@ -791,7 +852,7 @@ Python のフォルダ（`main.py` のあるフォルダ）の `.py` を開く�
 
 タブの列の下に、作業領域からのフォルダの道筋とファイル名、カーソル位置のシンボル（関数や構造体など）と、それを囲むシンボルが表示されます（例：`abc480 › a › src › main.rs › impl Foo › bar`）。
 
-- シンボルの情報は言語サーバー（rust-analyzer・clangd・basedpyright）から取得し、編集が止まってから 0.5 秒ほどで更新されます。言語サーバーが動いていないとき（信頼していないフォルダなど）は表示されません。
+- シンボルの情報は言語サーバー（rust-analyzer・clangd・kpc）から取得し、編集が止まってから 0.5 秒ほどで更新されます。言語サーバーが動いていないとき（信頼していないフォルダなど）は表示されません。
 - Markdown（`.md`）では見出しを表示します（`#` で始まる行だけ。コードブロック内は除きます）。
 - 各段を押すと一覧が表示されます。↑↓ で選び、Enter で決定、Esc で閉じます。
   - フォルダの段：そのフォルダの中身
@@ -872,6 +933,7 @@ Python のフォルダ（`main.py` のあるフォルダ）の `.py` を開く�
 | Rust | `snippets-rust.json` | `.rs` |
 | C++ | `snippets-cpp.json` | `.cpp`・`.hpp`・`.h` など |
 | Python | `snippets-python.json` | `.py` |
+| kp | `snippets-kp.json` | `.kp` |
 
 ```json
 {
@@ -906,8 +968,8 @@ Python のフォルダ（`main.py` のあるフォルダ）の `.py` を開く�
 
 - 言語ごとに、今読み込めているスニペットの一覧が表示されます。
 - 「ファイルを開く」で、その言語のファイルを IDE のタブで開きます（なければ空のファイルを作ります）。
-- 「VS Code から取り込む」で、VS Code のスニペット（`~/Library/Application Support/Code/User/snippets/` の `rust.json`・`cpp.json`・`python.json`）を、対応する言語のファイルにコピーします。
-  - 確認ダイアログが出たあと、今のファイルは同じフォルダに `snippets-rust.backup-<時刻>.json`（C++ は `snippets-cpp.backup-…`、Python は `snippets-python.backup-…`）として退避されます（言語ごとに新しいものから 5 つまで残します）。
+- 「VS Code から取り込む」で、VS Code のスニペット（`~/Library/Application Support/Code/User/snippets/` の `rust.json`・`cpp.json`・`python.json`・`kp.json`）を、対応する言語のファイルにコピーします。
+  - 確認ダイアログが出たあと、今のファイルは同じフォルダに `snippets-rust.backup-<時刻>.json`（C++ は `snippets-cpp.backup-…`、Python は `snippets-python.backup-…`、kp は `snippets-kp.backup-…`）として退避されます（言語ごとに新しいものから 5 つまで残します）。
   - VS Code のファイルを自動で読み込むことはありません。
 
 ## 提出
@@ -1106,7 +1168,7 @@ main から使っているライブラリを、main.rs の後ろに `mod mylib {
 
 #### 行を押したとき
 
-- その問題のフォルダ（`<コンテスト>/<問題 ID>/`）の `src/main.rs`（C++ は `main.cpp`、Python は `main.py`）を開きます。開いたファイルのフォルダから問題が決まるので、問題文の欄もその問題に切り替わります。
+- その問題のフォルダ（`<コンテスト>/<問題 ID>/`）の `src/main.rs`（C++ は `main.cpp`、Python は `main.py`、kp は `main.kp`）を開きます。開いたファイルのフォルダから問題が決まるので、問題文の欄もその問題に切り替わります。
 - 複数の言語のファイルがある場合は、Rust → C++ → Python の順で選びます。
 - フォルダがない場合（まだ問題を作っていない、作業領域を開いていないなど）は、問題文の欄でその問題を選びます。フォルダから決まった問題と結び付いている場合は、結び付きを外してその問題を表示します（問題の選択欄の「フォルダの問題に戻す」で戻せます）。
 
@@ -1465,7 +1527,7 @@ main から使っているライブラリを、main.rs の後ろに `mod mylib {
 
 **「テンプレート」にあるもの**
 
-- 雛形のファイル（`templates/main.rs`・`templates/dependencies.toml`・`templates/main.cpp`・`templates/main.py`）があるかどうか
+- 雛形のファイル（`templates/main.rs`・`templates/dependencies.toml`・`templates/main.cpp`・`templates/main.py`・`templates/main.kp`）があるかどうか
 - 「テンプレートのフォルダを開く」（Finder で開きます。フォルダがなければ作ります。[雛形](#雛形)）
 - C++ の自作のライブラリの「ライブラリのフォルダを開く」（`libraries/cpp/`。[C++](#c)）
 - Rust の自作のライブラリの「ライブラリのフォルダを開く（Rust）」（`libraries/rust/`）と、コピーして使う依存の行（[Rust の自作のライブラリ](#rust-の自作のライブラリ)）
@@ -1528,6 +1590,7 @@ main から使っているライブラリを、main.rs の後ろに `mod mylib {
 | `problem.language` | 問題やコンテストを作るときの言語（`rust`・`cpp`・`python`） |
 | `problem.mainLoop` | テストケースが複数のとき、入力の置き換えで `main()` に `for`（Rust なら `input!` と `for _ in 0..t { solve(); }`）まで書くか（[input! を作る](#input-を作る)） |
 | `problem.pythonLowercase` | Python の入力のコードの変数の名前を小文字にするか（`false`〔既定〕：問題文のまま、`true`：`n`・`a`。[input! を作る](#input-を作る)） |
+| `problem.kpLowercase` | kp の入力のコードの変数の名前を小文字にするか（`false`〔既定〕：問題文のまま、`true`：`n`・`a`。[kp](#kp競プロ専用言語)） |
 | `problem.timer` | 問題文の欄に経過時間を出して数えるか（`true`〔既定〕・`false`。[経過時間](#経過時間)） |
 | `submit.testBeforeSubmit`・`submit.confirmDialog` | 提出前のサンプルテストと確認ダイアログ（[提出の設定](#提出の設定)）。手で `confirmDialog` を `false` にした場合、OS の確認は出ません |
 | `notify.judge`・`notify.contestStart` | 判定・コンテストの開始の通知（[通知](#通知)）。手で `true` にした場合、テストの通知は出ません |
@@ -1617,7 +1680,7 @@ main から使っているライブラリを、main.rs の後ろに `mod mylib {
 cd "$HOME/Library/Application Support"
 mkdir -p io.github.ishigaki892.acdstudio.local
 for name in settings.json problem-marks.json problem-times.json templates libraries python \
-  snippets-rust.json snippets-cpp.json snippets-python.json; do
+  snippets-rust.json snippets-cpp.json snippets-python.json snippets-kp.json; do
   cp -R "io.github.ishigaki892.acdstudio/$name" io.github.ishigaki892.acdstudio.local/
 done
 ```
@@ -1657,7 +1720,7 @@ done
 | ファイル・フォルダ | 内容 |
 |---|---|
 | `templates/` | 自分の雛形（[雛形](#雛形)） |
-| `snippets-rust.json`・`snippets-cpp.json`・`snippets-python.json` | 言語ごとのスニペット（[スニペット](#スニペット)） |
+| `snippets-rust.json`・`snippets-cpp.json`・`snippets-python.json`・`snippets-kp.json` | 言語ごとのスニペット（[スニペット](#スニペット)） |
 | `libraries/ac-library/` | C++ の AC Library（`atcoder/`。[C++](#c)） |
 | `libraries/cpp/` | C++ の自作のライブラリ（[C++](#c)）。提出のときに展開します |
 | `libraries/rust/` | Rust の自作のライブラリのクレート（[Rust の自作のライブラリ](#rust-の自作のライブラリ)）。提出のときに展開します |

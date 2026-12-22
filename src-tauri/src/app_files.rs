@@ -1,6 +1,6 @@
 // アプリのフォルダのファイルを、IDE のタブで開いて編集する（D-247）。
 //
-// - 開けるのは settings.json と、言語のスニペットのファイル（snippets-rust.json・snippets-cpp.json・snippets-python.json）だけ。
+// - 開けるのは settings.json と、言語のスニペットのファイル（snippets-rust.json・snippets-cpp.json・snippets-python.json・snippets-kp.json）だけ。
 //   画面からは名前だけを受け取り、この一覧にない名前は拒む（アプリのフォルダのほかのファイル〔state.json など〕は開かない）
 // - なければ、今までの「外のエディタで開く」と同じく、既定の中身で作ってから開く
 // - 読み書きの決まり（1 MB まで・UTF-8・外での変更の確かめ・直接の上書き）は、作業領域のファイルと同じ（workspace.rs）。
@@ -15,7 +15,12 @@ use crate::snippets;
 use crate::storage;
 use crate::workspace::{self, ReadResult, Stamp, WriteResult};
 
-const LANGUAGES: [Language; 3] = [Language::Rust, Language::Cpp, Language::Python];
+const LANGUAGES: [Language; 4] = [
+    Language::Rust,
+    Language::Cpp,
+    Language::Python,
+    Language::Kp,
+];
 
 // 名前から、場所と（スニペットなら）言語を決める。一覧にない名前なら Err
 fn locate(dir: &Path, name: &str) -> Result<(PathBuf, Option<Language>), String> {

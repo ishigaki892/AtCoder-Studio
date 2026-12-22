@@ -61,6 +61,7 @@ pub fn file_name(language: Language) -> &'static str {
         Language::Rust => "snippets-rust.json",
         Language::Cpp => "snippets-cpp.json",
         Language::Python => "snippets-python.json",
+        Language::Kp => "snippets-kp.json",
     }
 }
 
@@ -70,6 +71,7 @@ pub fn vscode_file_name(language: Language) -> &'static str {
         Language::Rust => "rust.json",
         Language::Cpp => "cpp.json",
         Language::Python => "python.json",
+        Language::Kp => "kp.json",
     }
 }
 

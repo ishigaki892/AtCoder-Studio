@@ -16,8 +16,10 @@ mod history;
 mod images;
 mod input_cpp;
 mod input_gen;
+mod input_kp;
 mod input_py;
 mod interactive;
+mod kp;
 mod language;
 mod library;
 mod lsp;
@@ -184,12 +186,15 @@ pub fn run() {
             commands::plan_library_insert,
             commands::add_library_dependency,
             commands::copy_source,
+            commands::kp_cpp_source,
             #[cfg(feature = "online")]
             commands::make_input,
             #[cfg(feature = "online")]
             commands::fill_cpp_input,
             #[cfg(feature = "online")]
             commands::fill_python_input,
+            #[cfg(feature = "online")]
+            commands::fill_kp_input,
             commands::reload_settings,
             commands::save_settings,
             commands::read_app_file,

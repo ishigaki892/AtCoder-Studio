@@ -243,12 +243,16 @@ pub enum ExpectedSaved {
 
 pub type CaseKey = (u8, u64);
 
-// テストケースの名前（`sample-<数字>`、またはランダムテストで保存した `random-<数字>`。D-090・D-143）の並び順の鍵
-// （種類、番号）。サンプルが先で、ランダムテストのものがあと。ケースの名前でなければ None
+// テストケースの名前（`sample-<数字>`、kp の sample を書き出した `kp-sample-<数字>`（Phase 50 作業 3。D-286）、
+// またはランダムテストで保存した `random-<数字>`。D-090・D-143）の並び順の鍵（種類、番号）。
+// サンプルが先、kp の sample、ランダムテストのものの順。ケースの名前でなければ None
 pub fn case_key(stem: &str) -> Option<CaseKey> {
-    let (kind, number) = match stem.strip_prefix("sample-") {
-        Some(number) => (0, number),
-        None => (1, stem.strip_prefix("random-")?),
+    let (kind, number) = if let Some(number) = stem.strip_prefix("sample-") {
+        (0, number)
+    } else if let Some(number) = stem.strip_prefix("kp-sample-") {
+        (1, number)
+    } else {
+        (2, stem.strip_prefix("random-")?)
     };
     if number.is_empty() || !number.bytes().all(|b| b.is_ascii_digit()) {
         return None;

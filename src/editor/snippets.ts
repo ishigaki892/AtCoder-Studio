@@ -1,4 +1,4 @@
-// スニペットの補完（Phase 13 作業 1。D-186）。.rs・C++・.py のタブに、その言語のスニペットだけを付ける
+// スニペットの補完（Phase 13 作業 1。D-186）。`.rs`・C++・.py・.kp のタブに、その言語のスニペットだけを付ける
 // （createEditorState の snippets。言語ごとは Phase 17 作業 9。D-213。Python は Phase 20 作業 8。D-227）。
 // 中身は App が言語のファイルを読むたびに setSnippets で入れ替える（タブの状態は作り直さない）。
 // rust-analyzer の候補と並んで出る。確定で展開し、Tab・⇧Tab で欄を移る（@codemirror/autocomplete の snippet）
@@ -11,7 +11,7 @@ import type { Language } from "../ipc/workspace";
 const WORD = /[\p{L}\p{N}_!]+$/u;
 const VALID = /^[\p{L}\p{N}_!]*$/u;
 
-const options: Record<Language, Completion[]> = { rust: [], cpp: [], python: [] };
+const options: Record<Language, Completion[]> = { rust: [], cpp: [], python: [], kp: [] };
 
 // 候補の説明に出す本文（欄の書き方を外し、既定の文字だけにする）
 function preview(template: string): string {
@@ -55,6 +55,7 @@ const completions: Record<Language, ReturnType<typeof EditorState.languageData.o
   rust: snippetData("rust"),
   cpp: snippetData("cpp"),
   python: snippetData("python"),
+  kp: snippetData("kp"),
 };
 
 export function snippetCompletions(language: Language) {

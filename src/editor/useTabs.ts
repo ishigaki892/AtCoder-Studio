@@ -13,7 +13,7 @@ import {
   type Stamp,
 } from "../ipc/workspace";
 import { appName, isAppKey } from "./readOnlyKey";
-import { isCppPath, isPythonPath } from "./language";
+import { isCppPath, isKpPath, isPythonPath } from "./language";
 import { createEditorState } from "./Editor";
 import { fromFileContent, toFileContent, type TextFormat } from "./fileText";
 import { notifySaved } from "./lsp";
@@ -134,7 +134,7 @@ export function useTabs(onError: (message: string) => void, onSaved?: (path: str
         return;
       }
       const { text, format } = fromFileContent(content);
-      states.current.set(path, createEditorState(text, { snippets: path.endsWith(".rs") || isCppPath(path) || isPythonPath(path), path }));
+      states.current.set(path, createEditorState(text, { snippets: path.endsWith(".rs") || isCppPath(path) || isPythonPath(path) || isKpPath(path), path }));
       commit([...tabsRef.current, { path, format, dirty: false, stamp }]);
       activate(path);
     } catch (e) {
@@ -177,13 +177,23 @@ export function useTabs(onError: (message: string) => void, onSaved?: (path: str
     }
   }
 
+  // IDE が作った文を、読み取り専用のタブで開く（kp を変換した C++。D-287）。uri は file: の URI で、中身は渡されたものを出す。
+  // すでに開いていれば、中身を入れ替えてそのタブに切り替える
+  function openGenerated(uri: string, location: string, content: string) {
+    const { text, format } = fromFileContent(content);
+    states.current.set(uri, createEditorState(text, { readOnly: true, path: uri }));
+    const tab: Tab = { path: uri, format, dirty: false, stamp: { modified: "0", size: 0 }, readOnly: { location } };
+    commit(find(uri) ? tabsRef.current.map((t) => (t.path === uri ? tab : t)) : [...tabsRef.current, tab]);
+    activate(uri);
+  }
+
   // ファイルを読み直し、タブの内容を入れ替える（未保存の編集は捨てる）
   async function reload(path: string) {
     try {
       const { content, stamp } = await readTabFile(path);
       const { text, format } = fromFileContent(content);
       clearTimer(path);
-      states.current.set(path, createEditorState(text, { snippets: path.endsWith(".rs") || isCppPath(path) || isPythonPath(path), path }));
+      states.current.set(path, createEditorState(text, { snippets: path.endsWith(".rs") || isCppPath(path) || isPythonPath(path) || isKpPath(path), path }));
       patch(path, { format, stamp, dirty: false });
     } catch (e) {
       onError(String(e));
@@ -405,6 +415,7 @@ export function useTabs(onError: (message: string) => void, onSaved?: (path: str
     setActivePath: activate,
     open,
     openReadOnly,
+    openGenerated,
     reload,
     save,
     update,

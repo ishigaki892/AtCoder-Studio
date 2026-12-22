@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-fill-kp-input"
+description = "Enables the fill_kp_input command without any pre-configured scope."
+commands.allow = ["fill_kp_input"]
+
+[[permission]]
+identifier = "deny-fill-kp-input"
+description = "Denies the fill_kp_input command without any pre-configured scope."
+commands.deny = ["fill_kp_input"]

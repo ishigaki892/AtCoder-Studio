@@ -35,6 +35,8 @@ pub struct Generated {
     pub solve: Vec<String>,
     // テストケースが複数のとき、main の input! { } の中の行（例：`t: usize,`）。C++ なら main() に書く行
     pub main: Option<Vec<String>>,
+    // kp の先頭の設定（mod・@precision・@eps。D-287）。ほかの言語は空
+    pub settings: Vec<String>,
     // 注意（作れなかった部分・決められなかった型・サンプルと合わないなど）
     pub notes: Vec<String>,
     // 形式を最後まで読めたか（クエリ・読めない行があれば false）
@@ -232,7 +234,8 @@ fn braced(chars: &[char], mut i: usize) -> (String, usize) {
     (text, i)
 }
 
-const COMMANDS: [&str; 13] = [
+// 前から順に比べるので、`textrm` などは `text` より前に置く
+const COMMANDS: [&str; 18] = [
     "ldots",
     "cdots",
     "vdots",
@@ -242,6 +245,11 @@ const COMMANDS: [&str; 13] = [
     "mathit",
     "mathbf",
     "mathtt",
+    "mathsf",
+    "textrm",
+    "textit",
+    "textbf",
+    "texttt",
     "text",
     "operatorname",
     "qquad",
@@ -293,7 +301,10 @@ fn lex(line: &str) -> Vec<Item> {
                     spaced = true;
                     continue;
                 }
-                Some("mathrm" | "mathit" | "mathbf" | "mathtt" | "text" | "operatorname") => {
+                Some(
+                    "mathrm" | "mathit" | "mathbf" | "mathtt" | "mathsf" | "textrm" | "textit"
+                    | "textbf" | "texttt" | "text" | "operatorname",
+                ) => {
                     while i < chars.len() && chars[i].is_whitespace() {
                         i += 1;
                     }
@@ -529,8 +540,8 @@ fn is_vdots(line: &[Item]) -> bool {
     line.len() == 1 && line[0].tok == Tok::VDots
 }
 
-// 形式（pre の行）を読む
-fn read_format(lines: &[Vec<Item>], types: &Types) -> Format {
+// 形式（pre の行）を読む。one_case は、1 ケースの形式（2 つ目の pre）か
+fn read_format(lines: &[Vec<Item>], types: &Types, one_case: bool) -> Format {
     let mut format = Format::default();
     let ty = |used: &mut Vec<String>, base: &str| {
         used.push(base.to_string());
@@ -648,7 +659,9 @@ fn read_format(lines: &[Vec<Item>], types: &Types) -> Format {
             i = j + 2;
             continue;
         }
-        // 1 行の値の並び（N K、S_X S_Y）
+        // 1 行の値の並び（N K、S_X S_Y、X_1 Y_1 X_2 Y_2）。添字が定数のもの（X_1）は、
+        // 1 ケースの形式で、続く形（⋮）がないときだけ
+        let alone = one_case && !lines.get(i + 1).is_some_and(|next| is_vdots(next));
         let scalars: Option<Vec<(String, Ty, String)>> = line
             .iter()
             .map(|item| match &item.tok {
@@ -656,7 +669,7 @@ fn read_format(lines: &[Vec<Item>], types: &Types) -> Format {
                     base,
                     sub,
                     word: false,
-                } if sub.as_deref().is_none_or(|s| !is_const(s)) => Some((
+                } if alone || sub.as_deref().is_none_or(|s| !is_const(s)) => Some((
                     var_name(base, sub.as_deref()),
                     ty(&mut format.used, base),
                     cpp_name(base, sub.as_deref()),
@@ -1233,11 +1246,70 @@ pub fn generate(statement_html: &str, samples: &[Sample]) -> Result<Generated, S
 // 1 つの pre を行に分けたもの
 type PreLines = Vec<Vec<Item>>;
 
+// 数 1 つの行と、同じ名前の 1〜その数の縦の並び（`T` / `test_1` / `⋮` / `test_T`）だけの形式なら、数の名前。
+// 並びの名前（case・test など）、`\text` の有無、間の点の種類（⋮・…）は問題によって違うので、どれでもよい。
+// クエリの並びは別に扱うので、含めない
+fn cases_count(lines: &[Vec<Item>]) -> Option<String> {
+    let (count, rest) = lines.split_first()?;
+    let [
+        Item {
+            tok:
+                Tok::Name {
+                    base: count,
+                    sub: None,
+                    ..
+                },
+            ..
+        },
+    ] = &count[..]
+    else {
+        return None;
+    };
+    let is_dots =
+        |line: &[Item]| matches!(line, [item] if matches!(item.tok, Tok::VDots | Tok::HDots));
+    let rows: Vec<(Vec<(String, bool)>, String)> = rest
+        .iter()
+        .filter(|line| !is_dots(line))
+        .map(|line| indexed_row(line))
+        .collect::<Option<_>>()?;
+    let (bases, first) = rows.first()?;
+    let (_, last) = rows.last()?;
+    let same = bases.len() == 1
+        && rows.iter().all(|(other, _)| other == bases)
+        && rest.iter().any(|line| is_dots(line));
+    (same && !bases[0].0.eq_ignore_ascii_case("query") && first == "1" && last == count)
+        .then(|| count.clone())
+}
+
+// テストケースの並びの、決まった書き方（`T` / `\text{case}_1` / `⋮` / `\text{case}_T`）
+fn cases_lines(count: &str) -> PreLines {
+    let line = |base: &str, sub: Option<&str>| {
+        vec![Item {
+            tok: Tok::Name {
+                base: base.to_string(),
+                sub: sub.map(str::to_string),
+                word: sub.is_some(),
+            },
+            spaced: true,
+        }]
+    };
+    vec![
+        line(count, None),
+        line("case", Some("1")),
+        vec![Item {
+            tok: Tok::VDots,
+            spaced: true,
+        }],
+        line("case", Some(count)),
+    ]
+}
+
 // 問題文の「入力」の区画の pre（行に分けたもの）と、「制約」の区画の箇条書き。「入力」の pre がなければ Err
 fn read_sections(statement_html: &str) -> Result<(Vec<PreLines>, Vec<String>), String> {
     let document = Document::from(statement_html);
     let mut pres: Vec<PreLines> = Vec::new();
     let mut constraints: Vec<String> = Vec::new();
+    let mut cases = false;
     // 区画の見分け方は問題文の読み取りと同じ（D-256）
     for (heading, section) in problem::sections(&document.select("body")) {
         if heading == "入力" && pres.is_empty() {
@@ -1247,6 +1319,8 @@ fn read_sections(statement_html: &str) -> Result<(Vec<PreLines>, Vec<String>), S
                 .iter()
                 .map(pre_lines)
                 .collect();
+            let text = section.text();
+            cases = text.contains("テストケース") || text.contains("各ケース");
         } else if heading == "制約" && constraints.is_empty() {
             constraints = section
                 .select("li")
@@ -1257,6 +1331,12 @@ fn read_sections(statement_html: &str) -> Result<(Vec<PreLines>, Vec<String>), S
     }
     if pres.is_empty() {
         return Err("問題文に「入力」の形式が見つかりません".to_string());
+    }
+    if cases
+        && pres.len() >= 2
+        && let Some(count) = cases_count(&pres[0])
+    {
+        pres[0] = cases_lines(&count);
     }
     Ok((pres, constraints))
 }
@@ -1271,13 +1351,13 @@ fn generate_for(
     generate_styled(statement_html, samples, language, false)
 }
 
-// python_lowercase なら、Python の変数の名前を小文字にする（`N` → `n`、`S_X` → `s_x`。設定の problem.pythonLowercase。
-// D-273）。Rust はもともと小文字、C++ は問題文のままなので、Python のときだけ効く
+// lowercase なら、Python・kp の変数の名前を小文字にする（`N` → `n`、`S_X` → `s_x`。設定の problem.pythonLowercase・
+// problem.kpLowercase。D-273・D-288）。Rust はもともと小文字、C++ は問題文のままなので効かない
 pub fn generate_styled(
     statement_html: &str,
     samples: &[Sample],
     language: Language,
-    python_lowercase: bool,
+    lowercase: bool,
 ) -> Result<Generated, String> {
     let (pres, constraints) = read_sections(statement_html)?;
     let first = &pres[0];
@@ -1288,14 +1368,18 @@ pub fn generate_styled(
     let types = read_types(&constraints, &bases);
     let mut notes = Vec::new();
 
-    let top = read_format(first, &types);
+    let top = read_format(first, &types, false);
     // テストケースが複数：1 行目の数と case の並びだけなら、2 つ目の pre を 1 ケースの形式として読む
     let (mut main, mut body, place) = match &top.stop {
         Some(Stop::Cases(count))
             if top.items.len() == 1 && top.items[0].0 == *count && pres.len() >= 2 =>
         {
             let main = vec![(count.clone(), Kind::Value(Ty::Usize))];
-            (Some(main), read_format(&pres[1], &types), "1 ケースの形式")
+            (
+                Some(main),
+                read_format(&pres[1], &types, true),
+                "1 ケースの形式",
+            )
         }
         _ => (None, top, "入力の形式"),
     };
@@ -1326,6 +1410,7 @@ pub fn generate_styled(
             match language {
                 Language::Rust => "Chars",
                 Language::Cpp | Language::Python => "string",
+                Language::Kp => "str",
             }
         ));
     }
@@ -1333,6 +1418,7 @@ pub fn generate_styled(
     let keywords = match language {
         Language::Python => PYTHON_KEYWORDS,
         Language::Rust | Language::Cpp => CPP_KEYWORDS,
+        Language::Kp => KP_KEYWORDS,
     };
     let mut cpp = CppNames::new(main.as_deref(), &body.cpp_names, &bases, keywords);
     let mut renamed = Vec::new();
@@ -1352,7 +1438,7 @@ pub fn generate_styled(
             )
         }
         Language::Python => {
-            if python_lowercase {
+            if lowercase {
                 cpp.lowercase();
             }
             renamed = cpp.avoid_keywords();
@@ -1362,11 +1448,22 @@ pub fn generate_styled(
                     .map(|items| cpp.render_python(items, &cpp.main, &[Layout::Line(0)])),
             )
         }
+        // テストケースの数は `testcases { }` が自動で読むので、main の行は空（D-287）
+        Language::Kp => {
+            if lowercase {
+                cpp.lowercase();
+            }
+            renamed = cpp.avoid_keywords();
+            (
+                cpp.render_kp(&body.items, &cpp.solve),
+                main.as_ref().map(|_| Vec::new()),
+            )
+        }
     };
     // コメントの書き方
     let comment = match language {
         Language::Python => "#",
-        Language::Rust | Language::Cpp => "//",
+        Language::Rust | Language::Cpp | Language::Kp => "//",
     };
     if !renamed.is_empty() {
         notes.push(format!(
@@ -1391,6 +1488,7 @@ pub fn generate_styled(
                     Language::Rust => "input!",
                     Language::Cpp => "cin",
                     Language::Python => "input()",
+                    Language::Kp => "read",
                 }
             ));
         }
@@ -1419,7 +1517,7 @@ pub fn generate_styled(
             .chain(&body.items)
             .map(|(name, _)| name.clone())
             .collect(),
-        Language::Cpp | Language::Python => cpp
+        Language::Cpp | Language::Python | Language::Kp => cpp
             .main
             .iter()
             .chain(&cpp.solve)
@@ -1462,6 +1560,11 @@ pub fn generate_styled(
         language,
         solve,
         main: main_lines,
+        settings: if language == Language::Kp {
+            crate::input_kp::settings(statement_html)
+        } else {
+            Vec::new()
+        },
         notes,
         complete,
         samples_checked: samples.len(),
@@ -1839,7 +1942,7 @@ fn shape_format(statement_html: &str) -> Result<ShapeFormat, String> {
                 Ty::Chars
             });
     }
-    let top = read_format(&pres[0], &types);
+    let top = read_format(&pres[0], &types, false);
     let (cases, main, body, place) = match &top.stop {
         Some(Stop::Cases(count))
             if top.items.len() == 1 && top.items[0].0 == *count && pres.len() >= 2 =>
@@ -1848,7 +1951,7 @@ fn shape_format(statement_html: &str) -> Result<ShapeFormat, String> {
             (
                 Some(Field::new(&name, Ty::Usize)),
                 Some(vec![(count.clone(), Kind::Value(Ty::Usize))]),
-                read_format(&pres[1], &types),
+                read_format(&pres[1], &types, true),
                 "1 ケースの形式",
             )
         }
@@ -2097,7 +2200,80 @@ const PYTHON_KEYWORDS: &[&str] = &[
     "yield",
 ];
 
-// C++・Python で使う名前（問題文のまま。D-213・D-227）
+// kp の予約語（kpc_syntax の token.rs）と、文の始まりで別の意味になる sample、作るコード・解答でよく使う組み込みの名前（D-287）
+const KP_KEYWORDS: &[&str] = &[
+    "fn",
+    "let",
+    "const",
+    "mut",
+    "ref",
+    "self",
+    "if",
+    "else",
+    "match",
+    "for",
+    "in",
+    "not",
+    "while",
+    "loop",
+    "break",
+    "continue",
+    "return",
+    "struct",
+    "impl",
+    "enum",
+    "nonlocal",
+    "global",
+    "read",
+    "testcases",
+    "memo",
+    "true",
+    "false",
+    "int",
+    "i128",
+    "float",
+    "f80",
+    "bool",
+    "char",
+    "str",
+    "mint",
+    "dmint",
+    "range",
+    "deque",
+    "set",
+    "multiset",
+    "ordset",
+    "ordmultiset",
+    "map",
+    "hashmap",
+    "hashset",
+    "minheap",
+    "maxheap",
+    "sample",
+    "gen",
+    "brute",
+    "mod",
+    "int1",
+    "line",
+    "print",
+    "len",
+    "max",
+    "min",
+    "sum",
+    "INF",
+];
+
+// kp の read の型（D-287）。1 始まりの番号かは決められないので、整数はすべて int にする
+fn kp_type(ty: Ty) -> &'static str {
+    match ty {
+        Ty::Usize | Ty::I64 => "int",
+        Ty::F64 => "float",
+        Ty::Char => "char",
+        Ty::Chars => "str",
+    }
+}
+
+// C++・Python・kp で使う名前（問題文のまま。D-213・D-227・D-287）
 struct CppNames {
     // main()・solve() で読む値の、問題文のままの名前（items と同じ順。縦に並ぶ組は列ごと）
     main: Vec<Vec<String>>,
@@ -2249,6 +2425,39 @@ impl CppNames {
                 lines.push(format!("{ty} {name};"));
             }
             last_ty = Some(ty);
+        }
+        lines
+    }
+
+    fn kp_kind(&self, kind: &Kind) -> String {
+        match kind {
+            Kind::Value(ty) => kp_type(*ty).to_string(),
+            Kind::Tuple(tys) => format!(
+                "({})",
+                tys.iter()
+                    .map(|ty| kp_type(*ty))
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            ),
+            Kind::Array(len, inner) => format!("[{}; {}]", self.kp_kind(inner), self.len(len)),
+        }
+    }
+
+    // kp の read の行（D-287）。続く 1 つの値は 1 行にまとめ、縦に並ぶ組はタプルの配列（名前は `A_B`）で読む
+    fn render_kp(&self, items: &[(String, Kind)], names: &[Vec<String>]) -> Vec<String> {
+        let mut lines: Vec<String> = Vec::new();
+        let mut after_value = false;
+        for (index, (name, kind)) in items.iter().enumerate() {
+            let name = names
+                .get(index)
+                .map_or_else(|| name.clone(), |names| names.join("_"));
+            let field = format!("{name}: {}", self.kp_kind(kind));
+            let value = matches!(kind, Kind::Value(_));
+            match lines.last_mut() {
+                Some(line) if value && after_value => line.push_str(&format!(", {field}")),
+                _ => lines.push(format!("read {field}")),
+            }
+            after_value = value;
         }
         lines
     }
@@ -2761,7 +2970,7 @@ pub fn fill_template(text: &str, generated: &Generated, main_loop: bool) -> Resu
 pub fn input_name(language: Language) -> &'static str {
     match language {
         Language::Rust => "input! ",
-        Language::Cpp | Language::Python => "入力のコード",
+        Language::Cpp | Language::Python | Language::Kp => "入力のコード",
     }
 }
 
@@ -2774,6 +2983,10 @@ pub fn fill_note(generated: &Generated) -> String {
     }
     if generated.samples_matched < generated.samples_checked {
         caveats.push("入力例と合わないものがあります");
+    }
+    let settings = format!("設定：{}", generated.settings.join("、"));
+    if !generated.settings.is_empty() {
+        caveats.push(&settings);
     }
     if caveats.is_empty() {
         format!("{name}を入れました")
@@ -2987,6 +3200,50 @@ mod tests {
         assert_eq!(generated.samples_matched, 1);
     }
 
+    // テストケースの並びの書き方の違い（abc284_b・abc427_d・abc444_f・abc407_e の形）と、1 行に並ぶ添字つきの値（abc460_b）
+    #[test]
+    fn reads_other_spellings_of_test_cases() {
+        for (name, dots) in [
+            ("\\text{test}", "\\vdots"),
+            ("\\text{case}", "\\ldots"),
+            ("case", "\\vdots"),
+            ("\\textrm{case}", "\\vdots"),
+            ("\\mathrm{Testcase}", "\\vdots"),
+        ] {
+            let html = statement(
+                &[
+                    &format!(
+                        "<var>T</var>\n<var>{name}_1</var>\n<var>{name}_2</var>\n<var>{dots}</var>\n<var>{name}_T</var>"
+                    ),
+                    "<var>X_1</var> <var>Y_1</var> <var>X_2</var> <var>Y_2</var>",
+                ],
+                &["1 \\leq T \\leq 10", "1 \\leq X_i, Y_i \\leq 10"],
+            )
+            .replace("<h3>入力</h3>", "<h3>入力</h3><p>各テストケースは以下の形式です。</p>");
+            let samples = [sample("2\n1 2 3 4\n5 6 7 8\n")];
+            let generated = generate(&html, &samples).unwrap();
+            assert_eq!(
+                generated.main,
+                Some(vec!["t: usize,".to_string()]),
+                "{name}"
+            );
+            assert_eq!(
+                generated.solve,
+                ["x_1: usize,", "y_1: usize,", "x_2: usize,", "y_2: usize,"]
+            );
+            assert_eq!(generated.samples_matched, 1);
+            let kp = generate_styled(&html, &samples, Language::Kp, false).unwrap();
+            assert_eq!(kp.solve, ["read X_1: int, Y_1: int, X_2: int, Y_2: int"]);
+            assert_eq!(kp.main, Some(Vec::new()));
+        }
+        // 形式が 1 つだけなら、今までどおり縦の列
+        let html = statement(
+            &["<var>N</var>\n<var>A_1</var>\n<var>\\vdots</var>\n<var>A_N</var>"],
+            &["1 \\leq N, A_i \\leq 10"],
+        );
+        assert_eq!(generate(&html, &[]).unwrap().main, None);
+    }
+
     #[test]
     fn stops_at_queries_and_unreadable_lines() {
         // クエリ：そこまでを作り、残りの値は誤りとしない
@@ -3147,6 +3404,7 @@ mod tests {
             language: Language::Rust,
             solve,
             main,
+            settings: Vec::new(),
             notes: Vec::new(),
             complete: true,
             samples_checked: 0,
@@ -3448,6 +3706,7 @@ fn main() {
             language: Language::Rust,
             solve: Vec::new(),
             main: None,
+            settings: Vec::new(),
             notes: Vec::new(),
             complete: true,
             samples_checked: 2,
@@ -3778,6 +4037,32 @@ fn main() {
             ),
             "{:?}",
             generated.notes
+        );
+    }
+
+    // kp の名前を小文字にする設定（D-288）：長さも小文字にし、小文字にすると予約語と同じになる名前は末尾に _ を付ける
+    #[test]
+    fn writes_kp_lowercase_names() {
+        let html = statement(
+            &[
+                "<var>N</var> <var>IN</var>\n<var>A_1</var> <var>A_2</var> <var>\\ldots</var> <var>A_N</var>\n<var>X_1</var> <var>Y_1</var>\n<var>\\vdots</var>\n<var>X_N</var> <var>Y_N</var>\n",
+            ],
+            &["1 \\leq N,IN \\leq 10", "1 \\leq A_i,X_i,Y_i \\leq 10"],
+        );
+        let upper = generate_styled(&html, &[], Language::Kp, false).unwrap();
+        let lower = generate_styled(&html, &[], Language::Kp, true).unwrap();
+        assert_eq!(upper.solve[0], "read N: int, IN: int");
+        assert_eq!(lower.solve[0], "read n: int, in_: int");
+        assert_eq!(upper.solve[1], "read A: [int; N]");
+        assert_eq!(lower.solve[1], "read a: [int; n]");
+        assert_eq!(lower.solve.len(), upper.solve.len());
+        assert!(
+            lower
+                .solve
+                .iter()
+                .all(|line| !line.contains(|c: char| c.is_ascii_uppercase())),
+            "{:?}",
+            lower.solve
         );
     }
 

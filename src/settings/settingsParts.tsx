@@ -345,6 +345,11 @@ export function TemplatesSection({ onError }: { onError: (message: string) => vo
             <td className="settings-name">Python の main.py の中身</td>
             <td className="settings-name">{state(files?.mainPy)}</td>
           </tr>
+          <tr>
+            <td className="settings-snippet-prefix">main.kp</td>
+            <td className="settings-name">kp の main.kp の中身</td>
+            <td className="settings-name">{state(files?.mainKp)}</td>
+          </tr>
         </tbody>
       </table>
       {/* 自作の C++ のライブラリ（Phase 27。D-248） */}

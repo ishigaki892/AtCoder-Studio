@@ -257,6 +257,8 @@ const ALLOWED_METHODS: &[&str] = &[
     "textDocument/inlayHint",
     // パンくずリストの記号（Phase 18 作業 2。D-216）
     "textDocument/documentSymbol",
+    // kp の意味による色分け（D-287）
+    "textDocument/semanticTokens/full",
     "completionItem/resolve",
     "$/cancelRequest",
 ];
@@ -748,6 +750,27 @@ pub fn clangd(
     })
 }
 
+// kpc の言語サーバー（`kpc lsp`。Phase 50 作業 6。D-286）。kpc は設定（kp.kpc）の実行ファイルを使う。
+// 初期化の設定は渡さない（kpc は initializationOptions を使わない）。整形・設定の問い合わせはない
+pub fn kpc(dir: PathBuf, projects: Vec<PathBuf>, kpc: &Path) -> Launch {
+    let mut command = Command::new(kpc);
+    command.arg("lsp");
+    toolchain::clear_ide_env(&mut command);
+    Launch {
+        name: "kpc",
+        command,
+        dir,
+        projects,
+        options: json!({}),
+        configuration: Value::Null,
+    }
+}
+
+// kpc を動かす場所と、扱う kp のパッケージ（決め方は clangd と同じ）
+pub fn kpc_place(root: &Path, package: &Path) -> (PathBuf, Vec<PathBuf>) {
+    contest_place(root, package, Language::Kp)
+}
+
 // basedpyright（`brew install basedpyright`）を探す（D-225）。IDE は入れない。
 // 探す順は、Homebrew（/opt/homebrew/bin）、PATH、/usr/local/bin（Python の処理系と同じ）
 pub const BASEDPYRIGHT_MISSING: &str = "Python の言語機能には basedpyright が要ります。ターミナルで `brew install basedpyright` を実行して入れてください";
@@ -988,6 +1011,20 @@ pub fn started(root: &Path, dir: &Path, already_running: bool, server: &'static 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    // kp の言語サーバーは、設定の kpc を `lsp` で動かす（Phase 50 作業 6。D-286）
+    #[test]
+    fn launches_kpc_lsp_for_kp_packages() {
+        let launch = kpc(
+            PathBuf::from("/ws/abc001_a"),
+            vec![PathBuf::from("/ws/abc001_a")],
+            Path::new("/opt/kpc"),
+        );
+        assert_eq!(launch.name(), "kpc");
+        assert_eq!(launch.command.get_program(), "/opt/kpc");
+        let args: Vec<_> = launch.command.get_args().collect();
+        assert_eq!(args, vec!["lsp"]);
+    }
 
     #[test]
     fn encodes_and_decodes_split_messages() {

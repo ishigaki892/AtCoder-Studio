@@ -228,7 +228,7 @@ pub(crate) fn save_case(
         let Some((stem, extension)) = file_name.rsplit_once('.') else {
             continue;
         };
-        let Some((1, number)) = case_key(stem) else {
+        let Some((2, number)) = case_key(stem) else {
             continue;
         };
         if extension == "in" {
@@ -1256,5 +1256,189 @@ fn main() {
             matches!(&finish, Finish::Failed { message } if message.contains("ジャッジの CPython") && message.contains("brew install python@3.13")),
             "{finish:?}"
         );
+    }
+
+    // kp：作ったフォルダの生成器・愚直解・入力のコードが、そのままランダムテストで動く（D-287）。
+    // いろいろな入力の形で確かめる。kpc は KPC_TEST_KPC で渡したときだけ動かす
+    #[test]
+    fn runs_generated_kp_programs() {
+        let Some(kpc) = std::env::var_os("KPC_TEST_KPC") else {
+            eprintln!("KPC_TEST_KPC が無いので、kp のランダムテストのテストを飛ばす");
+            return;
+        };
+        // 名前、入力の形式、制約、入力例、作られるはずの read
+        type Shape = (
+            &'static str,
+            &'static [&'static str],
+            &'static [&'static str],
+            &'static str,
+            &'static str,
+        );
+        let shapes: [Shape; 5] = [
+            (
+                "row",
+                &["<var>N</var>\n<var>A_1</var> <var>\\ldots</var> <var>A_N</var>"],
+                &[
+                    "1 \\leq N \\leq 2\\times 10^5",
+                    "-10^9 \\leq A_i \\leq 10^9",
+                ],
+                "2\n1 2\n",
+                "read A: [int; N]",
+            ),
+            (
+                "column",
+                &[
+                    "<var>N</var> <var>M</var>\n<var>A_1</var> <var>B_1</var>\n<var>\\vdots</var>\n<var>A_M</var> <var>B_M</var>",
+                ],
+                &[
+                    "2 \\leq N \\leq 10",
+                    "1 \\leq M \\leq 10",
+                    "1 \\leq A_i \\lt B_i \\leq N",
+                ],
+                "3 2\n1 2\n2 3\n",
+                "read A_B: [(int, int); M]",
+            ),
+            (
+                "grid",
+                &[
+                    "<var>H</var> <var>W</var>\n<var>S_{1,1} S_{1,2} \\cdots S_{1,W}</var>\n<var>\\vdots</var>\n<var>S_{H,1} S_{H,2} \\cdots S_{H,W}</var>",
+                ],
+                &[
+                    "1 \\leq H,W \\leq 10",
+                    "<var>S_{i,j}</var> は <code>.</code> または <code>#</code> のいずれか",
+                ],
+                "2 3\n.#.\n##.\n",
+                "read S: [str; H]",
+            ),
+            (
+                "string",
+                &["<var>S</var>\n<var>X</var>"],
+                &[
+                    "<var>S</var> は英小文字からなる文字列",
+                    "0 \\leq X \\leq 1",
+                    "<var>X</var> は実数である",
+                ],
+                "abc\n0.5\n",
+                "read S: str",
+            ),
+            (
+                "cases",
+                &[
+                    "<var>T</var>\n<var>\\text{case}_1</var>\n<var>\\vdots</var>\n<var>\\text{case}_T</var>",
+                    "<var>N</var>\n<var>A_1</var> <var>\\ldots</var> <var>A_N</var>",
+                ],
+                &[
+                    "1 \\leq T \\leq 10",
+                    "1 \\leq N \\leq 10",
+                    "1 \\leq A_i \\leq 10",
+                ],
+                "2\n1\n5\n3\n1 2 3\n",
+                "read A: [int; N]",
+            ),
+        ];
+        let mut langs = LangSettings::default();
+        langs.kp.kpc = kpc.to_string_lossy().into_owned();
+        // 時間を測るほかのテストの邪魔をしないように、同時に動かすのは 2 つまで
+        std::thread::scope(|scope| {
+            for group in shapes.chunks(3) {
+                let langs = &langs;
+                scope.spawn(move || {
+        for (name, inputs, constraints, sample, read) in group {
+            let ws = workspace(&format!("random-kp-{name}"));
+            let list = |items: &[&str], tag: &str| {
+                items
+                    .iter()
+                    .map(|item| format!("<{tag}>{item}</{tag}>"))
+                    .collect::<String>()
+            };
+            let problem = crate::problem::Problem {
+                title: "A".to_string(),
+                time_limit: "2 sec".to_string(),
+                memory_limit: "1024 MiB".to_string(),
+                statement_html: format!(
+                    "<section><h3>制約</h3><ul>{}</ul></section><section><h3>入力</h3>{}</section>",
+                    list(constraints, "li"),
+                    list(inputs, "pre")
+                ),
+                samples: vec![crate::problem::Sample {
+                    input: sample.to_string(),
+                    output: String::new(),
+                }],
+            };
+            let mut template =
+                crate::scaffold::load_template(&ws.0, crate::language::Language::Kp).unwrap();
+            template.fill = Some(crate::scaffold::FillInput {
+                main_loop: false,
+                lowercase: false,
+            });
+            let root = ws.0.canonicalize().unwrap();
+            let made = crate::scaffold::write_package(&root, &root, "pkg", &problem, &template);
+            assert_eq!(made.error, None, "{name}");
+            let pkg = root.join("pkg");
+            // 入力を過不足なく読めたかを見るため、残りの語を出力にする
+            let source = fs::read_to_string(pkg.join("main.kp")).unwrap();
+            assert!(source.contains(read), "{name}\n{source}");
+            // main の中で読むので、残りも main（複数のときは testcases の後の最上位）で読む
+            let rest = "read rest: [str; *]\nprint(len(rest), rest)\n";
+            let whole = match source.strip_suffix("    \n}\n") {
+                Some(head) if source.contains("fn main() {") => {
+                    format!("{head}    {}}}\n", rest.replacen('\n', "\n    ", 1))
+                }
+                _ => format!("{source}{rest}"),
+            };
+            for file in ["main.kp", "examples/naive.kp"] {
+                write(&pkg.join(file), &whole);
+            }
+            write(
+                &pkg.join("test/compare.json"),
+                "{ \"mode\": \"exact\", \"randomCount\": 10, \"timeLimitMs\": 10000 }",
+            );
+            let target = Target {
+                package: "pkg".to_string(),
+                bin: crate::kp::BIN.to_string(),
+                language: crate::language::Language::Kp,
+            };
+            let cancel = Arc::new(AtomicBool::new(false));
+            let (channel, events) = collecting_channel(|_| {});
+            let finish = random_target(&pkg, &root, &target, langs, 1, &cancel, &channel);
+            assert!(
+                matches!(
+                    finish,
+                    Finish::RandomTested {
+                        done: 10,
+                        failure: None,
+                        ..
+                    }
+                ),
+                "{name} {finish:?}\n{source}\n{}",
+                logs(&events)
+            );
+            // 作った入力を過不足なく読み切る。同じ seed なら同じ入力、違う seed なら違う入力がある
+            let run = |program: &str, args: &[&str], input: &[u8]| {
+                use std::io::Write;
+                let mut child = std::process::Command::new(pkg.join(program))
+                    .args(args)
+                    .stdin(std::process::Stdio::piped())
+                    .stdout(std::process::Stdio::piped())
+                    .spawn()
+                    .unwrap();
+                let _ = child.stdin.take().unwrap().write_all(input);
+                child.wait_with_output().unwrap().stdout
+            };
+            let mut seen = std::collections::HashSet::new();
+            for seed in ["1", "2", "3", "4", "5"] {
+                let input = run("target/examples/gen", &[seed], b"");
+                assert_eq!(input, run("target/examples/gen", &[seed], b""), "{name}");
+                // 末尾に足した印だけが残る（途中で読めなくなると、印も読めない）
+                let marked = [&input[..], b"END\n"].concat();
+                let rest = run("target/examples/naive", &[], &marked);
+                assert_eq!(rest, b"1 END\n", "{name}\n{}", String::from_utf8_lossy(&input));
+                seen.insert(input);
+            }
+            assert!(seen.len() > 1, "{name}");
+        }
+        });
+            }
+        });
     }
 }

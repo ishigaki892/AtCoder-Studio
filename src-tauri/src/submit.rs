@@ -546,6 +546,55 @@ pub fn prepare_cpp(
     })
 }
 
+// kp の main.kp を提出する（Phase 50 作業 4。D-286）。kpc で C++ にして、その C++ を送る。
+// 送るのは変換した C++（target/kp/main.cpp）。ファイルの名前と、変更の確かめは main.kp で行う。
+// 変換できないときは送らない（診断を理由に出す）。check は変換した C++ の文法の確かめ（ACL と同じ場所を使う）
+pub fn prepare_kp(
+    root: &Path,
+    dir: &Path,
+    kpc: &Path,
+    gcc_version: Option<&str>,
+    check: impl FnOnce(&str) -> Result<(), String>,
+) -> Result<Prepared, String> {
+    let path = dir
+        .join(crate::kp::SOURCE)
+        .canonicalize()
+        .map_err(|_| format!("{} が見つかりません", crate::kp::SOURCE))?;
+    let file = path
+        .strip_prefix(root)
+        .map_err(|_| "提出するファイルが作業領域の外にあります".to_string())?
+        .components()
+        .map(|c| c.as_os_str().to_string_lossy().into_owned())
+        .collect::<Vec<_>>()
+        .join("/");
+    let source = crate::kp::converted_source(kpc, dir)?;
+    if source.len() > SOURCE_LIMIT {
+        return Err(format!(
+            "変換した C++ が 512 KiB を超えるので送りません（{:.1} KiB）",
+            source.len() as f64 / 1024.0
+        ));
+    }
+    check(&source)?;
+    let mut warnings = Vec::new();
+    if let Some(version) = gcc_version
+        && version != cpp::JUDGE_VERSION
+    {
+        warnings.push(format!(
+            "手元の GCC（{version}）は、ジャッジ（{}）と版が違います",
+            cpp::JUDGE_VERSION
+        ));
+    }
+    Ok(Prepared {
+        language: Language::Kp,
+        source,
+        file,
+        warnings,
+        python: None,
+        expanded: Vec::new(),
+        header_files: Vec::new(),
+    })
+}
+
 // Python の main.py を読み、提出の前の検査をする（Phase 19 作業 4。D-224）。dir はパッケージのディレクトリ。
 // 処理系が見つからなくても送れる（import と版の注意は出せないので、その旨を注意に出す）
 pub fn prepare_python(
@@ -690,6 +739,8 @@ fn related_files(language: Language, source_path: &Path, source: &str) -> Vec<Pa
                     .collect()
             })
             .unwrap_or_default(),
+        // kp は別のファイルを取り込まない（作業 1。ライブラリは対象外。D-286）
+        Language::Kp => Vec::new(),
     }
 }
 
@@ -1369,6 +1420,9 @@ pub fn submit_flow(
             Language::Python => prepared
                 .python
                 .map_or("", |interpreter| interpreter.submit_note()),
+            // kp の提出は作業 4 で作る。ここまで来ない（commands で止める）
+            // kp は変換した C++ を送る（Phase 50 作業 4。D-286）
+            Language::Kp => cpp::JUDGE_SUBMIT_NOTE,
         },
     };
     if !confirm(&confirmation) {
@@ -3068,6 +3122,62 @@ mod tests {
                 .contains("展開したヘッダー：seg.hpp（大きさは展開したあとのもの）")
         );
         let _ = std::fs::remove_dir_all(&base);
+    }
+
+    // kp の提出（Phase 50 作業 4。D-286）。変換器 kpc の場所を環境変数 KPC_TEST_KPC で渡したときだけ動かす
+    #[test]
+    fn prepares_a_kp_submission() {
+        let Some(kpc) = std::env::var_os("KPC_TEST_KPC") else {
+            eprintln!("KPC_TEST_KPC が無いので、kp の提出のテストを飛ばす");
+            return;
+        };
+        let base =
+            std::env::temp_dir().join(format!("atcoder-studio-submit-kp-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        std::fs::create_dir_all(base.join("abc480/abc480_a")).unwrap();
+        let root = base.canonicalize().unwrap();
+        let dir = root.join("abc480/abc480_a");
+        let kpc = PathBuf::from(kpc);
+        std::fs::write(
+            dir.join("main.kp"),
+            "read N: int, A: [int; N]\nprint(sum(A))\n",
+        )
+        .unwrap();
+        let checked = std::cell::Cell::new(false);
+        let prepared = prepare_kp(&root, &dir, &kpc, Some("15.2.0"), |source| {
+            // 送るのは変換した C++。元の kp の全文を、コメントとして残している
+            assert!(source.contains("int main()"));
+            assert!(source.contains("// print(sum(A))"));
+            checked.set(true);
+            Ok(())
+        })
+        .unwrap();
+        assert!(checked.get());
+        assert_eq!(prepared.language, Language::Kp);
+        assert_eq!(prepared.file, "abc480/abc480_a/main.kp");
+        assert!(prepared.warnings.is_empty());
+        assert!(prepared.expanded.is_empty());
+        // 変換できないときは送らない（診断を理由に出す）
+        std::fs::write(dir.join("main.kp"), "read N: int\nprint(N +)\n").unwrap();
+        let error = prepare_kp(&root, &dir, &kpc, Some("15.2.0"), |_| Ok(())).unwrap_err();
+        assert!(error.contains("エラー[P0001]"), "{error}");
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    // kp は C++23 (GCC 15.2.0) の選択肢だけを選ぶ（Phase 50 作業 4）
+    #[test]
+    fn chooses_the_cpp_option_for_kp() {
+        let page = open_form("abc480").replace(
+            "<option value=\"6088\" data-ace-mode=\"rust\">Rust (rustc 1.89.0)",
+            "<option value=\"6018\" data-ace-mode=\"c_cpp\">C++23 (GCC 15.2.0)</option><option value=\"6088\" data-ace-mode=\"rust\">Rust (rustc 1.89.0)",
+        );
+        let form = parse_form(&page, "abc480", "abc480_a").unwrap();
+        assert_eq!(
+            check_form(Some(&form), "abc480_a", Language::Kp, None)
+                .unwrap()
+                .language_id,
+            "6018"
+        );
     }
 
     #[test]

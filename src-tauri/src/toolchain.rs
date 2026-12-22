@@ -327,6 +327,7 @@ fn has_direct_files(test: &Path) -> bool {
                 && (name == "input.txt"
                     || name == "compare.json"
                     || ((name.starts_with("sample-")
+                        || name.starts_with("kp-sample-")
                         || name.starts_with("random-")
                         || name.starts_with("interactive-"))
                         && (name.ends_with(".in") || name.ends_with(".out"))))
@@ -409,6 +410,7 @@ pub fn resolve_target(root: &Path, file: &Path) -> Result<Option<Target>, String
         }
         Some((dir, Language::Cpp)) => Ok(crate::cpp::target_in_package(root, dir, file)),
         Some((dir, Language::Python)) => Ok(crate::python::target_in_package(root, dir, file)),
+        Some((dir, Language::Kp)) => Ok(crate::kp::target_in_package(root, dir, file)),
     }
 }
 
@@ -423,9 +425,14 @@ pub fn nearest_package<'a>(root: &Path, file: &'a Path) -> Option<(&'a Path, Lan
 
 // dir がパッケージなら、その言語（しるしが 2 つ以上あれば Rust、C++、Python の順）
 pub fn package_language(dir: &Path) -> Option<Language> {
-    [Language::Rust, Language::Cpp, Language::Python]
-        .into_iter()
-        .find(|language| language.is_package(dir))
+    [
+        Language::Rust,
+        Language::Cpp,
+        Language::Python,
+        Language::Kp,
+    ]
+    .into_iter()
+    .find(|language| language.is_package(dir))
 }
 
 #[cfg(test)]

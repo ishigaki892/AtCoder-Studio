@@ -565,6 +565,7 @@ pub(crate) fn prepare<T>(
         Language::Rust => target.bin.clone(),
         Language::Cpp => format!("{}（C++）", cpp::SOURCE),
         Language::Python => format!("{}（Python）", python::SOURCE),
+        Language::Kp => format!("{}（kp）", crate::kp::SOURCE),
     };
     info(channel, format!("実行の対象：{package} の {what}\n"));
     match target.language {
@@ -574,6 +575,9 @@ pub(crate) fn prepare<T>(
         }
         Language::Python => {
             return prepare_python(dir, &langs.python, cancel, channel, before_build);
+        }
+        Language::Kp => {
+            return prepare_kp(dir, release, langs, cancel, channel, before_build);
         }
     }
 
@@ -712,14 +716,8 @@ pub(crate) fn prepare<T>(
 
 // C++ の準備（Phase 16 作業 1。D-205）：コンパイラと版を示し、g++ でビルドする。
 // バイナリの一覧は main だけ。example は examples/*.cpp（ランダムテスト・対話テスト。Phase 17 作業 7。D-212）
-fn prepare_cpp<T>(
-    dir: &Path,
-    release: bool,
-    settings: &CppSettings,
-    cancel: &Arc<AtomicBool>,
-    channel: &Channel<RunEvent>,
-    before_build: impl FnOnce(&[String], &[String]) -> Result<(T, Vec<String>), Finish>,
-) -> Result<(Prepared, T), Finish> {
+// C++ の版と設定を画面に出す（ビルドの前）。GCC が見つからないか版が分からないときは、ビルドしない
+fn announce_cpp(settings: &CppSettings, channel: &Channel<RunEvent>) -> Result<PathBuf, Finish> {
     let compiler = cpp::find_compiler(settings).map_err(|message| Finish::Failed { message })?;
     // 版の表示（D-097 と同じ）。GCC でなければビルドしない
     let (line, number) = cpp::version(&compiler).map_err(|message| Finish::Failed { message })?;
@@ -747,6 +745,18 @@ fn prepare_cpp<T>(
             ),
         ),
     }
+    Ok(compiler)
+}
+
+fn prepare_cpp<T>(
+    dir: &Path,
+    release: bool,
+    settings: &CppSettings,
+    cancel: &Arc<AtomicBool>,
+    channel: &Channel<RunEvent>,
+    before_build: impl FnOnce(&[String], &[String]) -> Result<(T, Vec<String>), Finish>,
+) -> Result<(Prepared, T), Finish> {
+    let compiler = announce_cpp(settings, channel)?;
 
     let bins = vec![cpp::BIN.to_string()];
     let examples = cpp::example_names(dir);
@@ -773,7 +783,7 @@ fn prepare_cpp<T>(
         build_cpp(
             &compiler,
             dir,
-            cpp::build_args_for(&source, &output, settings),
+            cpp::build_args_for(true, &source, &output, settings),
             &output,
             &mut diagnostics,
             cancel,
@@ -789,6 +799,145 @@ fn prepare_cpp<T>(
         },
         checked,
     ))
+}
+
+// kp の準備（Phase 50 作業 2。D-286）：kpc で C++ にしてから、C++ の通常実行と同じ引数でビルドする。
+// 通常実行（release）だけ。デバッグは作業 5 で作る（kpc --debug の結果を使う）
+fn prepare_kp<T>(
+    dir: &Path,
+    release: bool,
+    langs: &LangSettings,
+    cancel: &Arc<AtomicBool>,
+    channel: &Channel<RunEvent>,
+    before_build: impl FnOnce(&[String], &[String]) -> Result<(T, Vec<String>), Finish>,
+) -> Result<(Prepared, T), Finish> {
+    let kpc = crate::kp::find_kpc(&langs.kp).map_err(|message| Finish::Failed { message })?;
+    info(channel, format!("変換器：kpc（{}）\n", kpc.display()));
+    // 変換した C++ を、C++ と同じ版・同じ設定でビルドする（ジャッジは C++23 (GCC 15.2.0)）
+    let compiler = announce_cpp(&langs.cpp, channel)?;
+
+    let bins = vec![crate::kp::BIN.to_string()];
+    // example は examples/*.kp（ランダムテストの生成器・愚直解など。D-287）
+    let examples = crate::kp::example_names(dir);
+    let (checked, wanted_examples) = before_build(&bins, &examples)?;
+
+    info(
+        channel,
+        format!("\n変換しています…（main.kp → {}）\n", crate::kp::GENERATED),
+    );
+    // デバッグ（release が偽）は、kpc のデバッグ用の変換（#line と、デバッグ用の設定）にする（Phase 50 作業 5）
+    converted_kp(crate::kp::convert(&kpc, dir, !release), channel)?;
+    for name in &wanted_examples {
+        info(
+            channel,
+            format!(
+                "変換しています…（{} → {}）\n",
+                crate::kp::example_source(name),
+                crate::kp::example_generated(name)
+            ),
+        );
+        converted_kp(crate::kp::convert_example(&kpc, dir, name), channel)?;
+    }
+
+    info(channel, "\nビルドしています…\n");
+    let mut diagnostics = Vec::new();
+    let executable = cpp::output_path(dir, release);
+    build_cpp(
+        &compiler,
+        dir,
+        cpp::build_args_for(release, crate::kp::GENERATED, &executable, &langs.cpp),
+        &executable,
+        &mut diagnostics,
+        cancel,
+        channel,
+    )?;
+    let mut built_examples = Vec::new();
+    for name in wanted_examples {
+        let output = cpp::example_output_path(dir, &name);
+        let source = crate::kp::example_generated(&name);
+        build_cpp(
+            &compiler,
+            dir,
+            cpp::build_args_for(true, &source, &output, &langs.cpp),
+            &output,
+            &mut diagnostics,
+            cancel,
+            channel,
+        )?;
+        built_examples.push((name, Program::native(output)));
+    }
+    Ok((
+        Prepared {
+            executable: Program::native(executable),
+            bins,
+            examples: built_examples,
+        },
+        checked,
+    ))
+}
+
+// kp の変換の結果。失敗なら、kpc の出力と診断を画面に出して、終わり方にする
+// kp の解答の相手をする、C++・Python のジャッジ（examples/<name>.cpp・.py）をビルドする（D-288）。kp のプログラムは
+// 引数を受け取れず、ケースの入力のファイルを読めないので、kp の対話テストではほかの言語のジャッジも使えるようにする
+pub(crate) fn build_judge(
+    dir: &Path,
+    language: Language,
+    name: &str,
+    langs: &LangSettings,
+    cancel: &Arc<AtomicBool>,
+    channel: &Channel<RunEvent>,
+) -> Result<Program, Finish> {
+    let failed = |message| Finish::Failed { message };
+    let source = format!("examples/{name}.{}", language.extension());
+    info(
+        channel,
+        format!("ジャッジをビルドしています…（{source}）\n"),
+    );
+    let mut diagnostics = Vec::new();
+    if language == Language::Python {
+        let interpreter = python::find_interpreter(&langs.python).map_err(failed)?;
+        check_python(
+            &interpreter,
+            dir,
+            &source,
+            &mut diagnostics,
+            cancel,
+            channel,
+        )?;
+        return Ok(python::program(
+            &interpreter,
+            &source,
+            langs.python.library.as_deref(),
+        ));
+    }
+    let compiler = cpp::find_compiler(&langs.cpp).map_err(failed)?;
+    let output = cpp::example_output_path(dir, name);
+    build_cpp(
+        &compiler,
+        dir,
+        cpp::build_args_for(true, &source, &output, &langs.cpp),
+        &output,
+        &mut diagnostics,
+        cancel,
+        channel,
+    )?;
+    Ok(Program::native(output))
+}
+
+fn converted_kp(
+    result: Result<(), crate::kp::ConvertError>,
+    channel: &Channel<RunEvent>,
+) -> Result<(), Finish> {
+    match result {
+        Ok(()) => Ok(()),
+        Err(crate::kp::ConvertError::Diagnostics { items, output }) => {
+            info(channel, format!("{output}\n"));
+            send(channel, RunEvent::Diagnostics { items });
+            info(channel, "変換に失敗しました。エラー一覧を見てください。\n");
+            Err(Finish::CompileError)
+        }
+        Err(crate::kp::ConvertError::Failed(message)) => Err(Finish::Failed { message }),
+    }
 }
 
 // Python の準備（Phase 19 作業 1。D-220〜D-222）：処理系と版を示し、ジャッジと同じ版でなければ動かさない。
@@ -1335,6 +1484,16 @@ fn test_target(
     cancel: &Arc<AtomicBool>,
     channel: &Channel<RunEvent>,
 ) -> Finish {
+    // kp の sample は、テストの前に test/kp-sample-N に書き出す（Phase 50 作業 3。D-286）
+    if target.language == Language::Kp {
+        match crate::kp::write_sample_cases(dir) {
+            Ok(count) => info(
+                channel,
+                format!("kp の sample を {count} 個、テストケースに書き出しました\n"),
+            ),
+            Err(message) => return Finish::Failed { message },
+        }
+    }
     // テストケースと compare.json は、ビルドの前に確かめる（誤りならビルドしない）
     let (Prepared { executable, .. }, (folder, cases, total, settings)) = match prepare(
         dir,
@@ -1696,6 +1855,97 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
+    // kp の通常実行（Phase 50 作業 2。D-286）。変換器 kpc の場所を環境変数 KPC_TEST_KPC で渡したときだけ動かす
+    #[test]
+    fn runs_a_kp_program_through_kpc() {
+        let Some(kpc) = std::env::var_os("KPC_TEST_KPC") else {
+            eprintln!("KPC_TEST_KPC が無いので、kp の通常実行のテストを飛ばす");
+            return;
+        };
+        let dir = std::env::temp_dir().join(format!("atcoder-studio-kp-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let dir = dir.canonicalize().unwrap();
+        let log = Arc::new(std::sync::Mutex::new(String::new()));
+        let sink = log.clone();
+        let channel = Channel::new(move |body| {
+            if let tauri::ipc::InvokeResponseBody::Json(json) = body {
+                let event: serde_json::Value = serde_json::from_str(&json).unwrap();
+                if let Some(text) = event["text"].as_str() {
+                    sink.lock().unwrap().push_str(text);
+                }
+            }
+            Ok(())
+        });
+        let target = Target {
+            package: String::new(),
+            bin: crate::kp::BIN.to_string(),
+            language: Language::Kp,
+        };
+        let mut langs = LangSettings::default();
+        langs.kp.kpc = kpc.to_string_lossy().into_owned();
+        let cancel = Arc::new(AtomicBool::new(false));
+
+        // 正しいプログラム：変換して、ビルドして、実行する
+        std::fs::write(
+            dir.join("main.kp"),
+            "read N: int, A: [int; N]\nprint(sum(A))\n",
+        )
+        .unwrap();
+        let (prepared, ()) = prepare(&dir, &target, true, &langs, &cancel, &channel, |_, _| {
+            Ok(((), Vec::new()))
+        })
+        .map_err(|finish| format!("{finish:?}\n{}", log.lock().unwrap()))
+        .unwrap();
+        assert!(dir.join(crate::kp::GENERATED).is_file());
+        let output = Command::new(&prepared.executable.path)
+            .stdin(std::process::Stdio::piped())
+            .stdout(std::process::Stdio::piped())
+            .spawn()
+            .and_then(|mut child| {
+                use std::io::Write;
+                child.stdin.take().unwrap().write_all(b"3\n1 2 3\n")?;
+                child.wait_with_output()
+            })
+            .unwrap();
+        assert_eq!(String::from_utf8_lossy(&output.stdout), "6\n");
+
+        // sample の書き方のテスト：2 つは合い、1 つは合わない（期待出力を変えてある）
+        std::fs::write(
+            dir.join("main.kp"),
+            "read N: int, A: [int; N]\nprint(sum(A))\n\nsample \"\"\"\n3\n1 2 3\n\"\"\" -> \"\"\"\n6\n\"\"\"\nsample \"\"\"\n2\n5 5\n\"\"\" -> \"\"\"\n10\n\"\"\"\nsample \"\"\"\n1\n7\n\"\"\" -> \"\"\"\n99\n\"\"\"\n",
+        )
+        .unwrap();
+        let finish = test_target(&dir, &target, &langs, None, &cancel, &channel);
+        assert!(
+            matches!(
+                finish,
+                Finish::Tested {
+                    total: 3,
+                    accepted: 2,
+                    failed: 1,
+                    ..
+                }
+            ),
+            "{finish:?}\n{}",
+            log.lock().unwrap()
+        );
+        assert!(dir.join("test/kp-sample-3.out").is_file());
+        log.lock().unwrap().clear();
+
+        // 誤りのあるプログラム：変換で止まり、kpc の診断が一覧に出る（ビルドはしない）
+        log.lock().unwrap().clear();
+        std::fs::write(dir.join("main.kp"), "read N: int\nprint(N +)\n").unwrap();
+        let finish = prepare(&dir, &target, true, &langs, &cancel, &channel, |_, _| {
+            Ok(((), Vec::new()))
+        })
+        .map(|_| ())
+        .unwrap_err();
+        assert!(matches!(finish, Finish::CompileError), "{finish:?}");
+        assert!(log.lock().unwrap().contains("エラー[P0001]"));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     #[test]
     fn parses_diagnostics_and_executable() {
         let stdout = [
@@ -1772,6 +2022,8 @@ mod tests {
             "sample-1.in",
             "sample-1.out",
             "sample-x.in",
+            "kp-sample-1.in",
+            "kp-sample-x.in",
             "input.txt",
             "random-3.in",
             "random-12.in",
@@ -1787,7 +2039,10 @@ mod tests {
         // 名前が `.in` で終わるフォルダは、ケースにしない
         std::fs::create_dir(dir.join("random-9.in")).unwrap();
         let keys: Vec<CaseKey> = test_cases(&dir).into_iter().map(|(key, _)| key).collect();
-        assert_eq!(keys, vec![(0, 1), (0, 2), (0, 10), (1, 2), (1, 3), (1, 12)]);
+        assert_eq!(
+            keys,
+            vec![(0, 1), (0, 2), (0, 10), (1, 1), (2, 2), (2, 3), (2, 12)]
+        );
         let _ = std::fs::remove_dir_all(&dir);
     }
 
@@ -1925,10 +2180,14 @@ mod tests {
 
     #[test]
     fn selects_cases_by_name() {
-        let all: Vec<(CaseKey, PathBuf)> = [(0, 1), (0, 2), (0, 10), (1, 1), (1, 7)]
+        let all: Vec<(CaseKey, PathBuf)> = [(0, 1), (0, 2), (0, 10), (1, 1), (2, 1), (2, 7)]
             .iter()
             .map(|&(kind, n)| {
-                let prefix = if kind == 0 { "sample" } else { "random" };
+                let prefix = match kind {
+                    0 => "sample",
+                    1 => "kp-sample",
+                    _ => "random",
+                };
                 ((kind, n), PathBuf::from(format!("/t/{prefix}-{n}.in")))
             })
             .collect();
@@ -1938,7 +2197,7 @@ mod tests {
         // 指定なしは全部
         assert_eq!(
             numbers(select_cases(all.clone(), None).unwrap()),
-            vec![(0, 1), (0, 2), (0, 10), (1, 1), (1, 7)]
+            vec![(0, 1), (0, 2), (0, 10), (1, 1), (2, 1), (2, 7)]
         );
         // 指定した名前だけ。順番は番号の順のまま
         let wanted = vec!["sample-10".to_string(), "sample-1".to_string()];
@@ -1950,7 +2209,7 @@ mod tests {
         let wanted = vec!["random-1".to_string(), "sample-2".to_string()];
         assert_eq!(
             numbers(select_cases(all.clone(), Some(&wanted)).unwrap()),
-            vec![(0, 2), (1, 1)]
+            vec![(0, 2), (2, 1)]
         );
         // ない名前、パスのような名前、空は実行しない
         for wanted in [

@@ -415,6 +415,14 @@ pub(crate) fn complexity_target(
     cancel: &Arc<AtomicBool>,
     channel: &Channel<RunEvent>,
 ) -> Finish {
+    // kpc が gen ブロックのプログラムに渡すのは seed だけで、大きさの割合を受け取れない（D-287）
+    if target.language == crate::language::Language::Kp {
+        return Finish::Failed {
+            message:
+                "kp では計算量を測れません（kp の生成器は、入力の大きさの割合を受け取れないため）"
+                    .to_string(),
+        };
+    }
     let extension = target.language.extension();
     let (prepared, (generator, settings)) = match prepare(
         dir,

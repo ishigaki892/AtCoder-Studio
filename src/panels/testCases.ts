@@ -2,17 +2,17 @@
 // 一部のケースだけ再実行したとき、実行した分だけを入れ替えて、全体の結果を数え直す
 import type { CaseResult, Finish } from "../ipc/run";
 
-// ケース名の並び順の鍵：（種類, 番号）。`sample-N` が先、ランダムテストで保存した `random-N`、
-// 対話テストの `interactive-N`（入力のファイルがないときの `interactive` を含む）の順。
+// ケース名の並び順の鍵：（種類, 番号）。`sample-N` が先、kp の sample を書き出した `kp-sample-N`（Phase 50。D-286）、
+// ランダムテストで保存した `random-N`、対話テストの `interactive-N`（入力のファイルがないときの `interactive` を含む）の順。
 // それぞれ番号の順（D-090・D-143・D-144）。ほかの名前は最後
-const KIND_ORDER: Record<string, number> = { sample: 0, random: 1, interactive: 2 };
+const KIND_ORDER: Record<string, number> = { sample: 0, "kp-sample": 1, random: 2, interactive: 3 };
 
 function caseOrder(name: string): [number, number] {
-  const match = /^(sample|random|interactive)-(\d+)$/.exec(name);
+  const match = /^(sample|kp-sample|random|interactive)-(\d+)$/.exec(name);
   if (match) {
     return [KIND_ORDER[match[1]], Number(match[2])];
   }
-  return name === "interactive" ? [KIND_ORDER.interactive, 0] : [3, 0];
+  return name === "interactive" ? [KIND_ORDER.interactive, 0] : [4, 0];
 }
 
 function compareCases(a: CaseResult, b: CaseResult): number {

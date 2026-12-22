@@ -42,16 +42,18 @@ pub struct Template {
     pub main_cpp: String,
     pub compile_flags: String,
     pub main_py: String,
+    // kp の main.kp（D-286・D-287）。決まり文句が要らない言語なので、IDE の最小の雛形は空
+    pub main_kp: String,
     // 問題を作るときに input! を入れておく（Phase 15 作業 4。D-198）。None なら入れない（テンプレートのまま）
     pub fill: Option<FillInput>,
 }
 
 // 問題を作るときに input! を入れる（D-198）。main_loop はテストケースが複数のとき main() に for まで書くか（D-197）。
-// python_lowercase は Python の変数の名前を小文字にするか（D-273）
+// lowercase は変数の名前を小文字にするか（Python・kp。D-273・D-288）
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct FillInput {
     pub main_loop: bool,
-    pub python_lowercase: bool,
+    pub lowercase: bool,
 }
 
 // 雛形のファイルがあるか（設定の画面の「テンプレート」に出す。Phase 13 作業 3。D-188）
@@ -62,6 +64,7 @@ pub struct TemplateFiles {
     pub dependencies: bool,
     pub main_cpp: bool,
     pub main_py: bool,
+    pub main_kp: bool,
 }
 
 pub fn template_files(app_dir: &Path) -> TemplateFiles {
@@ -71,6 +74,7 @@ pub fn template_files(app_dir: &Path) -> TemplateFiles {
         dependencies: has("dependencies.toml"),
         main_cpp: has("main.cpp"),
         main_py: has("main.py"),
+        main_kp: has("main.kp"),
     }
 }
 
@@ -81,7 +85,7 @@ pub fn ensure_template_dir(app_dir: &Path) -> Result<std::path::PathBuf, String>
     Ok(dir)
 }
 
-// アプリのフォルダの templates/ の雛形を読む。Rust は main.rs・dependencies.toml、C++ は main.cpp（D-208）、Python は main.py（D-223）。
+// アプリのフォルダの templates/ の雛形を読む。Rust は main.rs・dependencies.toml、C++ は main.cpp（D-208）、Python は main.py（D-223）、kp は main.kp（D-287）。
 // ないものは IDE の最小の雛形を使う。使わない言語のファイルは読まない（compile_flags は呼び出し側が入れる）
 pub fn load_template(app_dir: &Path, language: Language) -> Result<Template, String> {
     let read = |name: &str, fallback: &str| -> Result<String, String> {
@@ -101,6 +105,7 @@ pub fn load_template(app_dir: &Path, language: Language) -> Result<Template, Str
             main_cpp: String::new(),
             compile_flags: String::new(),
             main_py: String::new(),
+            main_kp: String::new(),
             fill: None,
         },
         Language::Cpp => Template {
@@ -110,6 +115,7 @@ pub fn load_template(app_dir: &Path, language: Language) -> Result<Template, Str
             main_cpp: read("main.cpp", DEFAULT_MAIN_CPP)?,
             compile_flags: String::new(),
             main_py: String::new(),
+            main_kp: String::new(),
             fill: None,
         },
         Language::Python => Template {
@@ -119,6 +125,17 @@ pub fn load_template(app_dir: &Path, language: Language) -> Result<Template, Str
             main_cpp: String::new(),
             compile_flags: String::new(),
             main_py: read("main.py", DEFAULT_MAIN_PY)?,
+            main_kp: String::new(),
+            fill: None,
+        },
+        Language::Kp => Template {
+            language,
+            main_rs: String::new(),
+            dependencies: String::new(),
+            main_cpp: String::new(),
+            compile_flags: String::new(),
+            main_py: String::new(),
+            main_kp: read("main.kp", "")?,
             fill: None,
         },
     })
@@ -207,6 +224,21 @@ fn ensure_dir_inside(root: &Path, dir: &Path) -> Result<(), String> {
     Ok(())
 }
 
+// path が 0 バイトの .kp の通常のファイルなら、書き込み用に開く。リンクは開かない
+fn empty_kp(path: &Path) -> Option<std::fs::File> {
+    use std::os::unix::fs::OpenOptionsExt;
+    if path.extension() != Some(std::ffi::OsStr::new(Language::Kp.extension())) {
+        return None;
+    }
+    let file = std::fs::OpenOptions::new()
+        .write(true)
+        .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
+        .open(path)
+        .ok()?;
+    let metadata = file.metadata().ok()?;
+    (metadata.is_file() && metadata.len() == 0).then_some(file)
+}
+
 // ないときだけ書く。書いたら true。create_new なので、すでにあるファイル（リンクを含む）は開かず、
 // 確かめてから書くまでの間に作られても上書きしない
 fn write_new(path: &Path, content: &str) -> Result<bool, String> {
@@ -216,7 +248,13 @@ fn write_new(path: &Path, content: &str) -> Result<bool, String> {
         .open(path)
     {
         Ok(file) => file,
-        Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => return Ok(false),
+        Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {
+            // 中身のない .kp は、前の版が作った空の雛形なので、書き込む（D-287）
+            match empty_kp(path) {
+                Some(file) => file,
+                None => return Ok(false),
+            }
+        }
         Err(_) => return Err("書けません".to_string()),
     };
     file.write_all(content.as_bytes())
@@ -334,6 +372,7 @@ fn prepare_contest_dir(
 
 // 新しく書く main の中身と、入力のコードについての知らせ（問題のフォルダを作るときと、白紙から解き直すとき。D-258）
 fn initial_main(problem: &Problem, template: &Template) -> (String, Option<String>) {
+    let kp_source;
     // 入れる設定なら、テンプレートの solve()（と main()）の input! を作ったものにする（D-198）。
     // C++ は main.cpp の solve()（なければ main()）に、目印で囲んで入れる（Phase 17 作業 8。D-213）。
     // 作れないときは、テンプレートのまま書いて理由を知らせる
@@ -341,6 +380,14 @@ fn initial_main(problem: &Problem, template: &Template) -> (String, Option<Strin
         Language::Rust => &template.main_rs,
         Language::Cpp => &template.main_cpp,
         Language::Python => &template.main_py,
+        // 法・誤差の設定は、入力のコードを入れない設定でも先頭に入れる（D-287）
+        Language::Kp => {
+            kp_source = crate::input_kp::with_settings(
+                &template.main_kp,
+                &crate::input_kp::settings(&problem.statement_html),
+            );
+            &kp_source
+        }
     };
     match template.fill {
         None => (source.clone(), None),
@@ -348,7 +395,7 @@ fn initial_main(problem: &Problem, template: &Template) -> (String, Option<Strin
             &problem.statement_html,
             &problem.samples,
             template.language,
-            fill.python_lowercase,
+            fill.lowercase,
         )
         .and_then(|generated| {
             let text = match template.language {
@@ -368,6 +415,12 @@ fn initial_main(problem: &Problem, template: &Template) -> (String, Option<Strin
                     fill.main_loop,
                 )
                 .map(|filled| filled.text),
+                Language::Kp => {
+                    Ok(
+                        crate::input_kp::fill(source, &generated.solve, generated.main.is_some())
+                            .text,
+                    )
+                }
             };
             text.map(|text| (text, input_gen::fill_note(&generated)))
         }) {
@@ -396,6 +449,7 @@ pub fn write_package(
         Language::Rust => dir.join("src").join("main.rs"),
         Language::Cpp => dir.join(crate::cpp::SOURCE),
         Language::Python => dir.join(crate::python::SOURCE),
+        Language::Kp => dir.join(crate::kp::SOURCE),
     };
     let mut result = PackageResult {
         task: task.to_string(),
@@ -404,9 +458,14 @@ pub fn write_package(
         ..PackageResult::default()
     };
     // ほかの言語のパッケージのフォルダには、ファイルを足さない（D-208）
-    if let Some(other) = [Language::Rust, Language::Cpp, Language::Python]
-        .into_iter()
-        .find(|other| *other != template.language && other.is_package(&dir))
+    if let Some(other) = [
+        Language::Rust,
+        Language::Cpp,
+        Language::Python,
+        Language::Kp,
+    ]
+    .into_iter()
+    .find(|other| *other != template.language && other.is_package(&dir))
     {
         result.error = Some(format!(
             "「{}」は {} のパッケージなので、{} のファイルは作りません",
@@ -437,7 +496,7 @@ pub fn write_package(
                 ),
                 (main_path.clone(), main_text),
             ],
-            Language::Python => vec![(main_path.clone(), main_text)],
+            Language::Python | Language::Kp => vec![(main_path.clone(), main_text)],
         };
         for (path, content) in files {
             let name = relative(root, &path);
@@ -570,6 +629,7 @@ pub fn restart_main(dir: &Path, language: Language) -> Result<PathBuf, String> {
         }
         Language::Cpp => dir.join(crate::cpp::SOURCE),
         Language::Python => dir.join(crate::python::SOURCE),
+        Language::Kp => dir.join(crate::kp::SOURCE),
     };
     // リンクは扱わない（移した先が作業領域の外を指さないように）
     if !std::fs::symlink_metadata(&main).is_ok_and(|metadata| metadata.file_type().is_file()) {
@@ -628,6 +688,7 @@ pub fn restart_package(
                 Language::Rust => &template.main_rs,
                 Language::Cpp => &template.main_cpp,
                 Language::Python => &template.main_py,
+                Language::Kp => &template.main_kp,
             };
             let note = template.fill.map(|_| {
                 format!(
@@ -881,6 +942,7 @@ mod tests {
             main_rs: false,
             dependencies: false,
             main_py: false,
+            main_kp: false,
         };
         assert_eq!(template_files(&app), none);
         // ないときは空のフォルダを作るだけ（中のファイルは作らない）
@@ -896,6 +958,7 @@ mod tests {
                 dependencies: false,
                 main_cpp: false,
                 main_py: false,
+                main_kp: false,
             }
         );
         // もう一度呼んでも、中身は変えない
@@ -950,6 +1013,7 @@ mod tests {
             main_cpp: String::new(),
             compile_flags: String::new(),
             main_py: String::new(),
+            main_kp: String::new(),
             fill: None,
         }
     }
@@ -1019,6 +1083,7 @@ mod tests {
             main_cpp: String::new(),
             compile_flags: String::new(),
             main_py: String::new(),
+            main_kp: String::new(),
             fill,
         }
         };
@@ -1031,7 +1096,7 @@ mod tests {
         let id = ProblemId::new("abc480", "abc480_a").unwrap();
         let on = Some(FillInput {
             main_loop: false,
-            python_lowercase: false,
+            lowercase: false,
         });
         let created = create_problem(&root.0, &id, &template(on), &load).unwrap();
         assert_eq!(
@@ -1084,7 +1149,7 @@ mod tests {
         let mut template = load_template(&app.0, Language::Cpp).unwrap();
         template.fill = Some(FillInput {
             main_loop: false,
-            python_lowercase: false,
+            lowercase: false,
         });
         let mut sample = problem(&[("2\n3 4\n", "7\n")]);
         sample.statement_html = "<section><h3>制約</h3><ul><li><var>1 \\leq N, A_i \\leq 10</var></li></ul></section>\
@@ -1216,6 +1281,7 @@ mod tests {
             main_cpp: String::new(),
             compile_flags: String::new(),
             main_py: String::new(),
+            main_kp: String::new(),
             fill: None,
         };
         let refused = create_problem(&root.0, &id, &rust, &load).unwrap();
@@ -1237,6 +1303,55 @@ mod tests {
         assert!(!root.0.join("abc480/abc480_b/main.cpp").exists());
     }
 
+    // kp は、設定（mod・誤差）と入力のコードを入れた main.kp と、生成器・愚直解（D-287）
+    #[test]
+    fn creates_a_kp_package() {
+        let root = TempDir::new("kp-package");
+        let app = TempDir::new("kp-template");
+        let mut sample = problem(&[("3 2\n1 2 3\n", "3\n")]);
+        sample.statement_html = "<section><h3>問題文</h3><p>答えを <var>998244353</var> で割った余りを求めよ。</p></section><section><h3>制約</h3><ul><li><var>1 \\leq N, K \\leq 10</var></li><li><var>1 \\leq A_i \\leq 10</var></li></ul></section><section><h3>入力</h3><pre><var>N</var> <var>K</var>\n<var>A_1</var> <var>A_2</var> <var>\\ldots</var> <var>A_N</var></pre></section>".to_string();
+        let load = |_: &ProblemId| Ok(sample.clone());
+        let mut template = load_template(&app.0, Language::Kp).unwrap();
+        template.fill = Some(FillInput {
+            main_loop: false,
+            lowercase: false,
+        });
+        let id = ProblemId::new("abc480", "abc480_a").unwrap();
+        let created = create_problem(&root.0, &id, &template, &load).unwrap();
+        assert_eq!(created.package.error, None);
+        assert_eq!(created.package.main, "abc480/abc480_a/main.kp");
+        assert_eq!(
+            created.package.input.as_deref(),
+            Some("入力のコードを入れました（設定：mod 998244353）")
+        );
+        let read = |name: &str| std::fs::read_to_string(root.0.join("abc480").join(name)).unwrap();
+        let expected = "mod 998244353\n\nfn main() {\n    read N: int, K: int\n    read A: [int; N]\n    \n}\n";
+        assert_eq!(read("abc480_a/main.kp"), expected);
+        assert_eq!(read("abc480_a/examples/naive.kp"), expected);
+        assert!(read("abc480_a/examples/gen.kp").contains("\ngen {\n"));
+        assert!(!root.0.join("abc480/abc480_a/main.py").exists());
+        assert!(!root.0.join("abc480/abc480_a/main.cpp").exists());
+
+        // もう一度作ると、空の .kp だけを埋め、書いたものは変えない
+        let kp = |name: &str| root.0.join("abc480/abc480_a").join(name);
+        std::fs::write(kp("main.kp"), "").unwrap();
+        std::fs::write(kp("examples/gen.kp"), "").unwrap();
+        std::fs::write(kp("examples/naive.kp"), "print(1)\n").unwrap();
+        create_problem(&root.0, &id, &template, &load).unwrap();
+        assert_eq!(read("abc480_a/main.kp"), expected);
+        assert!(read("abc480_a/examples/gen.kp").contains("\ngen {\n"));
+        assert_eq!(read("abc480_a/examples/naive.kp"), "print(1)\n");
+
+        // 入力のコードを入れない設定でも mod は入る。templates/main.kp があれば、それを使う
+        std::fs::create_dir_all(app.0.join(TEMPLATE_DIR)).unwrap();
+        std::fs::write(app.0.join(TEMPLATE_DIR).join("main.kp"), "// 自分の雛形\n").unwrap();
+        let template = load_template(&app.0, Language::Kp).unwrap();
+        let id = ProblemId::new("abc480", "abc480_b").unwrap();
+        let created = create_problem(&root.0, &id, &template, &load).unwrap();
+        assert_eq!(created.package.input, None);
+        assert_eq!(read("abc480_b/main.kp"), "// 自分の雛形\n\nmod 998244353\n");
+    }
+
     // Python は main.py と test/ だけ（Phase 19 作業 3。D-223）。入力のコードを入れておく設定なら、main() に入れる
     // （Phase 20 作業 7。D-227）
     #[test]
@@ -1247,7 +1362,7 @@ mod tests {
         assert_eq!(template.main_py, DEFAULT_MAIN_PY);
         template.fill = Some(FillInput {
             main_loop: false,
-            python_lowercase: false,
+            lowercase: false,
         });
         let mut sample = problem(&[("1 2\n", "3\n")]);
         sample.statement_html =
@@ -1324,6 +1439,7 @@ mod tests {
             main_cpp: String::new(),
             compile_flags: String::new(),
             main_py: String::new(),
+            main_kp: String::new(),
             fill: None,
         };
         let id = ProblemId::new("abc480", "abc480_a").unwrap();
@@ -1692,6 +1808,7 @@ mod tests {
             main_cpp: String::new(),
             compile_flags: String::new(),
             main_py: String::new(),
+            main_kp: String::new(),
             fill: None,
         };
         let list = |_: &str| Ok(tasks(&["abc999_a", "abc999_b"]));
@@ -1773,6 +1890,7 @@ mod tests {
                 Language::Rust => &template.main_rs,
                 Language::Cpp => &template.main_cpp,
                 Language::Python => &template.main_py,
+                Language::Kp => &template.main_kp,
             };
             assert_eq!(&read(&dir.join(main)), source);
             // ほかのファイルは変えない
@@ -1801,7 +1919,7 @@ mod tests {
         let mut template = load_template(&app.0, Language::Cpp).unwrap();
         template.fill = Some(FillInput {
             main_loop: false,
-            python_lowercase: false,
+            lowercase: false,
         });
         let mut sample = problem(&[("3\n", "3\n")]);
         sample.statement_html =
@@ -1857,7 +1975,7 @@ mod tests {
         let mut template = load_template(&app.0, Language::Rust).unwrap();
         template.fill = Some(FillInput {
             main_loop: false,
-            python_lowercase: false,
+            lowercase: false,
         });
         let mut sample = problem(&[("3\n1 2 3\n", "6\n")]);
         sample.statement_html = "<section><h3>制約</h3><ul><li><var>1 \\leq N \\leq 10</var></li></ul></section>\

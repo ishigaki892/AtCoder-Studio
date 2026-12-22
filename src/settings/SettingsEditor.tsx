@@ -436,6 +436,7 @@ function SettingsEditor(props: Props) {
     fillInput: ONLINE && hit("input! を入れておく", "problem.fillInput", "入力のコード", "問題文"),
     mainLoop: ONLINE && hit("main() に for も書く", "problem.mainLoop", "テストケースが複数", "問題文"),
     pythonLowercase: ONLINE && hit("Python の変数を小文字にする", "problem.pythonLowercase", "入力のコード", "小文字", "Python", "問題文"),
+    kpLowercase: ONLINE && hit("kp の変数を小文字にする", "problem.kpLowercase", "入力のコード", "小文字", "kp", "競プロ専用言語", "問題文"),
     timer: hit("経過時間を出す", "problem.timer", "経過時間", "時間", PROBLEM_SECTION_LABEL),
     testFirst: ONLINE && hit("提出の前のサンプルテスト", "submit.testBeforeSubmit", "提出"),
     confirm: ONLINE && hit("提出の確認のダイアログ", "submit.confirmDialog", "提出"),
@@ -452,6 +453,7 @@ function SettingsEditor(props: Props) {
       "main.rs",
       "main.cpp",
       "main.py",
+      "main.kp",
       "dependencies.toml",
       "ライブラリ",
       "libraries",
@@ -467,7 +469,7 @@ function SettingsEditor(props: Props) {
     view: show.rainbow || show.lens || show.crumbs || show.editorSize || show.problemSize || show.ui,
     keys: show.keys,
     colors: colorGroups.some((g) => g.shown),
-    problem: show.buttons || show.language || show.fillInput || show.mainLoop || show.pythonLowercase || show.timer,
+    problem: show.buttons || show.language || show.fillInput || show.mainLoop || show.pythonLowercase || show.kpLowercase || show.timer,
     submit: show.testFirst || show.confirm,
     notify: show.judge || show.start,
     past: show.user,
@@ -796,6 +798,15 @@ function SettingsEditor(props: Props) {
               label="Python の入力のコードの変数を小文字にする（N → n、S_X → s_x。予約語・組み込みと同じになる名前は末尾に _）"
               checked={problemDraft.pythonLowercase}
               onChange={(on) => change(setProblemDraft, (c) => ({ ...c, pythonLowercase: on }))}
+            />
+          )}
+          {ONLINE && show.kpLowercase && (
+            <CheckItem
+              title="kp の変数の名前"
+              jsonKey="problem.kpLowercase"
+              label="kp の入力のコードの変数を小文字にする（N → n、S_X → s_x。予約語・組み込みと同じになる名前は末尾に _）"
+              checked={problemDraft.kpLowercase}
+              onChange={(on) => change(setProblemDraft, (c) => ({ ...c, kpLowercase: on }))}
             />
           )}
           {show.timer && (

@@ -144,7 +144,7 @@ export function describePackage(result: PackageResult): string {
 
 // 雛形のファイル（アプリのフォルダの templates/main.rs・templates/dependencies.toml・main.cpp・main.py）があるか
 // （Phase 13 作業 3。D-188。Python は Phase 19 作業 3。D-223）
-export type TemplateFiles = { mainRs: boolean; dependencies: boolean; mainCpp: boolean; mainPy: boolean };
+export type TemplateFiles = { mainRs: boolean; dependencies: boolean; mainCpp: boolean; mainPy: boolean; mainKp: boolean };
 
 export function templateFiles(): Promise<TemplateFiles> {
   return invoke<TemplateFiles>("template_files");
@@ -183,6 +183,11 @@ export type CopySource = { content: string; expanded: string[]; missing: string[
 
 export function copySource(path: string): Promise<CopySource> {
   return invoke<CopySource>("copy_source", { path });
+}
+
+// .kp を変換した C++（提出するものと同じ。D-287）。uri は読み取り専用のタブのキー、location は画面に出す場所
+export function kpCppSource(path: string): Promise<{ uri: string; location: string; content: string }> {
+  return invoke("kp_cpp_source", { path });
 }
 
 // 白紙から解き直した結果（Phase 34 作業 3。D-258）。パスは作業領域のルートからの相対パス

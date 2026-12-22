@@ -18,6 +18,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use crate::cpp::CppSettings;
+use crate::kp::KpSettings;
 use crate::language::Language;
 use crate::python::{Interpreter, PythonSettings};
 
@@ -169,7 +170,13 @@ pub struct Appearance {
 // 通信する機能の設定（D-280）。ローカル版では、settings.json にあっても使わず、読めない値でも知らせず、書かない。
 // 欄ごと・problem の欄の項目・キー割り当てのコマンド
 const ONLINE_SECTIONS: [&str; 4] = ["submit", "notify", "atcoderProblems", "standings"];
-const ONLINE_PROBLEM_KEYS: [&str; 4] = ["buttons", "mainLoop", "fillInput", "pythonLowercase"];
+const ONLINE_PROBLEM_KEYS: [&str; 5] = [
+    "buttons",
+    "mainLoop",
+    "fillInput",
+    "pythonLowercase",
+    "kpLowercase",
+];
 const ONLINE_COMMANDS: [&str; 1] = ["showContest"];
 
 // 通信する機能の設定を除いたもの（ローカル版の読み書きに使う）
@@ -367,6 +374,19 @@ pub struct ProblemSettings {
     pub timer: bool,
     // Python の入力のコードの変数の名前を小文字にする（D-273。既定はオフ＝問題文のまま）
     pub python_lowercase: bool,
+    // kp の入力のコードの変数の名前を小文字にする（D-288。既定はオフ＝問題文のまま）
+    pub kp_lowercase: bool,
+}
+
+impl ProblemSettings {
+    // この言語の入力のコードの変数を小文字にするか。Rust はもともと小文字、C++ は問題文のまま
+    pub fn lowercase(&self, language: Language) -> bool {
+        match language {
+            Language::Python => self.python_lowercase,
+            Language::Kp => self.kp_lowercase,
+            Language::Rust | Language::Cpp => false,
+        }
+    }
 }
 
 // 見出しの行に出せるボタンの名前（input! を作る・サンプルを保存・再取得・公式ページ・解説〔Phase 25。D-244〕・この問題を作る・
@@ -391,6 +411,7 @@ impl Default for ProblemSettings {
             language: Language::Rust,
             timer: true,
             python_lowercase: false,
+            kp_lowercase: false,
         }
     }
 }
@@ -426,6 +447,7 @@ fn parse_problem_settings(value: &Value, problems: &mut Vec<String>) -> ProblemS
         ("fillInput", &mut settings.fill_input),
         ("timer", &mut settings.timer),
         ("pythonLowercase", &mut settings.python_lowercase),
+        ("kpLowercase", &mut settings.kp_lowercase),
     ] {
         match section.get(key) {
             None => {}
@@ -464,6 +486,28 @@ pub fn cpp_settings(dir: &Path) -> CppSettings {
     match reread_settings(dir) {
         Ok(Some(loaded)) => loaded.cpp,
         _ => CppSettings::default(),
+    }
+}
+
+// settings.json の kp の欄（Phase 50 作業 1。D-286）。kpc は変換器の実行ファイルのパス（空なら設定が要る）
+fn parse_kp_settings(value: &Value, problems: &mut Vec<String>) -> KpSettings {
+    let mut settings = KpSettings::default();
+    if let Some(section) = section(value, "kp", problems) {
+        match section.get("kpc") {
+            None => {}
+            Some(Value::String(path)) => settings.kpc = path.trim().to_string(),
+            Some(_) => problems
+                .push("kp.kpc（kpc の実行ファイルのパスの文字列にしてください）".to_string()),
+        }
+    }
+    settings
+}
+
+// kp をビルドするときに読む（D-286）。読めない・ないときは既定（kpc は未設定）
+pub fn kp_settings(dir: &Path) -> KpSettings {
+    match reread_settings(dir) {
+        Ok(Some(loaded)) => loaded.kp,
+        _ => KpSettings::default(),
     }
 }
 
@@ -869,6 +913,7 @@ pub struct LoadedSettings {
     pub problem: ProblemSettings,
     pub cpp: CppSettings,
     pub python: PythonSettings,
+    pub kp: KpSettings,
     // 読めなかった見た目・提出・通知・問題文の欄・C++・Python の項目
     pub appearance_problems: Vec<String>,
 }
@@ -900,6 +945,7 @@ fn parse_settings(value: Value) -> Option<LoadedSettings> {
     let problem = parse_problem_settings(&value, &mut appearance_problems);
     let cpp = parse_cpp_settings(&value, &mut appearance_problems);
     let python = parse_python_settings(&value, &mut appearance_problems);
+    let kp = parse_kp_settings(&value, &mut appearance_problems);
     Some(LoadedSettings {
         key_bindings,
         invalid,
@@ -911,6 +957,7 @@ fn parse_settings(value: Value) -> Option<LoadedSettings> {
         problem,
         cpp,
         python,
+        kp,
         appearance_problems,
     })
 }
@@ -982,6 +1029,7 @@ pub fn write_settings(
         "language": problem_settings.language,
         "timer": problem_settings.timer,
         "pythonLowercase": problem_settings.python_lowercase,
+        "kpLowercase": problem_settings.kp_lowercase,
     });
     // 読むときと同じ決まりで確かめる（画面が確かめたものでも、範囲の外の値・知らない名前などは書かない）
     let checked = serde_json::json!({
@@ -1075,12 +1123,14 @@ pub fn write_default_settings(dir: &Path) -> Result<(), String> {
             "fillInput": false,
             "language": "rust",
             "pythonLowercase": false,
+            "kpLowercase": false,
         },
         "submit": { "testBeforeSubmit": true, "confirmDialog": true },
         "notify": { "judge": false, "contestStart": false },
         "atcoderProblems": { "user": "" },
         "standings": { "follow": [] },
         "cpp": { "compiler": "" },
+        "kp": { "kpc": "" },
         "python": { "interpreter": "cpython", "cpython": "", "pypy": "", "formatOnSave": true, "ruff": "" },
     });
     if !cfg!(feature = "online") {
@@ -1919,6 +1969,22 @@ mod tests {
     }
 
     #[test]
+    fn reads_kp_settings() {
+        let read = |text: &str| parse_settings(serde_json::from_str(text).unwrap()).unwrap();
+        let loaded = read(r#"{"version": 1, "kp": {"kpc": " /opt/x/kpc "}}"#);
+        assert_eq!(loaded.kp.kpc, "/opt/x/kpc");
+        assert!(loaded.appearance_problems.is_empty());
+        // ない・読めないときは空（kpc は未設定）。読めない項目は知らせる
+        assert_eq!(read(r#"{"version": 1}"#).kp, KpSettings::default());
+        let wrong = read(r#"{"version": 1, "kp": {"kpc": 15}}"#);
+        assert_eq!(wrong.kp, KpSettings::default());
+        assert_eq!(
+            wrong.appearance_problems,
+            ["kp.kpc（kpc の実行ファイルのパスの文字列にしてください）"]
+        );
+    }
+
+    #[test]
     fn reads_cpp_settings() {
         let read = |text: &str| parse_settings(serde_json::from_str(text).unwrap()).unwrap();
         let loaded = read(r#"{"version": 1, "cpp": {"compiler": " /opt/x/g++-15 "}}"#);
@@ -1955,7 +2021,7 @@ mod tests {
         // 知らない名前・重なりは使わず、知らない名前は知らせる。並びは書いた順のまま読む
         fs::write(
             dir.0.join(SETTINGS_FILE),
-            r#"{"version": 1, "problem": {"fontSize": 15, "buttons": ["refresh", "nope", "refresh", "openPage"], "mainLoop": true, "fillInput": true, "language": "cpp", "timer": false, "pythonLowercase": true}}"#,
+            r#"{"version": 1, "problem": {"fontSize": 15, "buttons": ["refresh", "nope", "refresh", "openPage"], "mainLoop": true, "fillInput": true, "language": "cpp", "timer": false, "pythonLowercase": true, "kpLowercase": true}}"#,
         )
         .unwrap();
         let loaded = load();
@@ -1968,6 +2034,7 @@ mod tests {
                 language: Language::Cpp,
                 timer: false,
                 python_lowercase: true,
+                kp_lowercase: true,
             }
         );
         assert_eq!(loaded.appearance.problem_font_size, 15);
@@ -2006,6 +2073,7 @@ mod tests {
             language: Language::Cpp,
             timer: false,
             python_lowercase: true,
+            kp_lowercase: true,
         };
         write_settings(
             &dir.0,
@@ -2068,7 +2136,7 @@ mod tests {
             "notify": {"judge": "yes"},
             "atcoderProblems": {"user": "a/b"},
             "standings": {"follow": "x"},
-            "problem": {"buttons": ["nope"], "mainLoop": 1, "fillInput": true, "pythonLowercase": true, "language": "cpp", "timer": "no"}
+            "problem": {"buttons": ["nope"], "mainLoop": 1, "fillInput": true, "pythonLowercase": true, "kpLowercase": true, "language": "cpp", "timer": "no"}
         }"#;
         fs::write(&path, text).unwrap();
         let Ok(Loaded::Ok(loaded)) = load_settings(&dir.0) else {

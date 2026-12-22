@@ -98,6 +98,8 @@ export type ProblemSettings = {
   timer: boolean;
   // Python の入力のコードの変数の名前を小文字にする（D-273。既定はオフ＝問題文のまま）
   pythonLowercase: boolean;
+  // kp の入力のコードの変数の名前を小文字にする（D-288。既定はオフ＝問題文のまま）
+  kpLowercase: boolean;
 };
 
 // 選べる言語と、画面に出す名前（D-208）
@@ -105,11 +107,12 @@ export const LANGUAGES: { value: Language; label: string }[] = [
   { value: "rust", label: "Rust" },
   { value: "cpp", label: "C++" },
   { value: "python", label: "Python" },
+  { value: "kp", label: "競プロ専用言語（kp）" },
 ];
 
 // 見出しの行に出せるボタン（Rust 側の storage.rs の PROBLEM_BUTTONS と同じ順）
 export const PROBLEM_BUTTONS = [
-  { name: "makeInput", label: "input! を作る（C++・Python は入力のコードを作る）" },
+  { name: "makeInput", label: "input! を作る（C++・Python・kp は入力のコードを作る）" },
   { name: "saveSamples", label: "サンプルを保存" },
   { name: "refresh", label: "再取得" },
   { name: "openPage", label: "公式ページ" },
@@ -129,6 +132,7 @@ export const DEFAULT_PROBLEM_SETTINGS: ProblemSettings = {
   language: "rust",
   timer: true,
   pythonLowercase: false,
+  kpLowercase: false,
 };
 
 // settings.json の python の欄（Phase 19。D-221）。パスが空なら探す。設定の画面は処理系だけを変える

@@ -35,6 +35,35 @@ enum Range {
     Chars(Vec<String>),
 }
 
+// kp だけで使えない名前（kp の予約語と、生成器の中の名前。D-287）
+const KP_RESERVED: &[&str] = &[
+    "rword",
+    "rreal",
+    "read",
+    "testcases",
+    "memo",
+    "i128",
+    "f80",
+    "str",
+    "mint",
+    "dmint",
+    "deque",
+    "set",
+    "multiset",
+    "ordset",
+    "ordmultiset",
+    "map",
+    "hashmap",
+    "hashset",
+    "minheap",
+    "maxheap",
+    "sample",
+    "brute",
+    "line",
+    "int1",
+    "rand",
+    "floor",
+];
 // 変数の名前に使えないもの（3 つの言語の予約語と、生成器の中の名前）
 const RESERVED: &[&str] = &[
     "as", "async", "await", "break", "const", "continue", "crate", "dyn", "else", "enum", "extern",
@@ -135,10 +164,19 @@ impl<'a> Writer<'a> {
         }
     }
 
+    // 変数の名前。kp は、kp だけの予約語も避ける
+    fn ident(&self, name: &str) -> String {
+        let mut text = ident(name);
+        if self.language == Language::Kp && KP_RESERVED.contains(&text.as_str()) {
+            text.push('_');
+        }
+        text
+    }
+
     fn comment(&self) -> &'static str {
         match self.language {
             Language::Python => "#",
-            Language::Rust | Language::Cpp => "//",
+            Language::Rust | Language::Cpp | Language::Kp => "//",
         }
     }
 
@@ -254,7 +292,7 @@ impl<'a> Writer<'a> {
     fn min_expr(&self, a: &str, b: &str) -> String {
         match self.language {
             Language::Rust => format!("{a}.min({b})"),
-            Language::Cpp | Language::Python => format!("min({a}, {b})"),
+            Language::Cpp | Language::Python | Language::Kp => format!("min({a}, {b})"),
         }
     }
 
@@ -265,6 +303,15 @@ impl<'a> Writer<'a> {
         let rust = self.language == Language::Rust;
         match (field.value, range) {
             (_, Range::Int { cap, var, .. }) => {
+                if self.language == Language::Kp {
+                    // kp の生成器は大きさの引数を受け取れないので、定数をそのまま使う（D-287）
+                    let hi = match (cap, var) {
+                        (Some(_), Some(var)) => self.min_expr(&format!("{head}_MAX"), &var),
+                        (None, Some(var)) => var,
+                        _ => format!("{head}_MAX"),
+                    };
+                    return format!("rint({head}_MIN, {hi})");
+                }
                 // 範囲は main の頭で決めた lo_*・hi_*（大きさを測るときは広げる。D-270）
                 let local = local_name(&head);
                 let hi = match (cap, var) {
@@ -288,7 +335,9 @@ impl<'a> Writer<'a> {
             (ShapeValue::Str, Range::Chars(_)) => {
                 self.string_bases.insert(field.base.clone());
                 let local = local_name(&head);
-                if rust {
+                if self.language == Language::Kp {
+                    format!("rword({head}_CHARS, {head}_LEN_MIN, {head}_LEN_MAX)")
+                } else if rust {
                     format!("rng.word({head}_CHARS, lo_{local}_len, hi_{local}_len)")
                 } else {
                     format!("rword({head}_CHARS, lo_{local}_len, hi_{local}_len)")
@@ -337,7 +386,7 @@ impl<'a> Writer<'a> {
                 values.join(", ")
             ),
             Language::Cpp => format!("cout << {} << '\\n';", values.join(" << ' ' << ")),
-            Language::Python => format!("print({})", values.join(", ")),
+            Language::Python | Language::Kp => format!("print({})", values.join(", ")),
         };
         self.line(text);
     }
@@ -346,7 +395,7 @@ impl<'a> Writer<'a> {
         let text = match self.language {
             Language::Rust => format!("let {name} = {expr};"),
             Language::Cpp => format!("auto {name} = {expr};"),
-            Language::Python => format!("{name} = {expr}"),
+            Language::Python | Language::Kp => format!("{name} = {expr}"),
         };
         self.line(text);
     }
@@ -354,7 +403,7 @@ impl<'a> Writer<'a> {
     // count 回くり返す（ブロックを開く）。閉じるのは close
     fn repeat(&mut self, count: &str, counter: &str) {
         let text = match self.language {
-            Language::Rust => format!("for _ in 0..{} {{", parenthesize(count)),
+            Language::Rust | Language::Kp => format!("for _ in 0..{} {{", parenthesize(count)),
             Language::Cpp => {
                 format!("for (long long {counter} = 0; {counter} < {count}; {counter}++) {{")
             }
@@ -382,6 +431,7 @@ impl<'a> Writer<'a> {
                 "for (long long {counter} = 0; {counter} < {count}; {counter}++) cout << ({counter} ? \" \" : \"\") << {expr};"
             ),
             Language::Python => format!("print(*[{expr} for _ in range({count})])"),
+            Language::Kp => format!("print([{expr} for _ in 0..{}])", parenthesize(count)),
         };
         self.line(text);
         if self.language == Language::Cpp {
@@ -391,7 +441,7 @@ impl<'a> Writer<'a> {
 
     fn scalar(&mut self, field: &Field) -> String {
         let expr = self.value(field);
-        let name = ident(&field.name);
+        let name = self.ident(&field.name);
         self.assign(&name, &expr);
         self.scalars.insert(field.name.clone(), name.clone());
         self.scalar_bases
@@ -420,7 +470,7 @@ impl<'a> Writer<'a> {
                         .iter()
                         .map(|field| {
                             let expr = self.value(field);
-                            let name = ident(&field.name);
+                            let name = self.ident(&field.name);
                             self.assign(&name, &expr);
                             name
                         })
@@ -450,7 +500,7 @@ impl<'a> Writer<'a> {
                         let head = self.const_names[&field.base].clone();
                         let expr = match self.language {
                             Language::Rust => format!("rng.word({head}_CHARS, {cols}, {cols})"),
-                            Language::Cpp | Language::Python => {
+                            Language::Cpp | Language::Python | Language::Kp => {
                                 format!("rword({head}_CHARS, {cols}, {cols})")
                             }
                         };
@@ -474,14 +524,20 @@ impl<'a> Writer<'a> {
     }
 
     // main の頭で、値の範囲（lo_*・hi_*）を決める行（大きさを測るときは rspan で広げる。D-270）
+    // kp の生成器は 2 つ目の引数を受け取れないので、作らない（D-287）
     fn spans(&self) -> Vec<String> {
         let mut lines = Vec::new();
+        if self.language == Language::Kp {
+            return lines;
+        }
         let declare = |lo: &str, hi: &str, call: String| match self.language {
+            Language::Kp => unreachable!("kp は範囲の変数を作らない"),
             Language::Rust => format!("    let ({lo}, {hi}) = {call};"),
             Language::Cpp => format!("    auto [{lo}, {hi}] = {call};"),
             Language::Python => format!("    {lo}, {hi} = {call}"),
         };
         let call = |min: &str, max: &str, low: &str, limit: &str, count: bool| match self.language {
+            Language::Kp => unreachable!("kp は範囲の変数を作らない"),
             Language::Rust => format!("rspan(scale, {min}, {max}, {low}, {limit}, {count})"),
             Language::Cpp => format!("rspan({min}, {max}, {low}, {limit}, {count})"),
             Language::Python => format!(
@@ -490,7 +546,7 @@ impl<'a> Writer<'a> {
             ),
         };
         let unused = match self.language {
-            Language::Rust | Language::Python => "_",
+            Language::Rust | Language::Python | Language::Kp => "_",
             Language::Cpp => "",
         };
         for base in &self.order {
@@ -575,17 +631,19 @@ impl<'a> Writer<'a> {
     // ファイルの頭の定数
     fn constants(&self) -> Vec<String> {
         let mut lines = Vec::new();
+        // 大きさを測るときの下限・上限（*_LOW・*_LIMIT）は、kp では使わない（D-287）
+        let sized = self.language != Language::Kp;
         for base in &self.order {
             let head = &self.const_names[base];
             let int = |name: String, value: i128| match self.language {
                 Language::Rust => format!("const {name}: i64 = {value};"),
                 Language::Cpp => format!("const long long {name} = {value};"),
-                Language::Python => format!("{name} = {value}"),
+                Language::Python | Language::Kp => format!("{name} = {value}"),
             };
             let real = |name: String, value: i128| match self.language {
                 Language::Rust => format!("const {name}: f64 = {value}.0;"),
                 Language::Cpp => format!("const double {name} = {value}.0;"),
-                Language::Python => format!("{name} = {value}.0"),
+                Language::Python | Language::Kp => format!("{name} = {value}.0"),
             };
             match &self.ranges[base] {
                 Range::Int {
@@ -600,10 +658,11 @@ impl<'a> Writer<'a> {
                         lines.push(int(format!("{head}_MAX"), *cap));
                     }
                     // 大きさを測るとき（D-270）の下限・上限。小さな範囲と同じなら書かない
-                    if low != lo {
+                    if sized && low != lo {
                         lines.push(int(format!("{head}_LOW"), *low));
                     }
                     if let Some(limit) = limit
+                        && sized
                         && Some(limit) != cap.as_ref()
                     {
                         lines.push(int(format!("{head}_LIMIT"), *limit));
@@ -634,16 +693,17 @@ impl<'a> Writer<'a> {
                     lines.push(match self.language {
                         Language::Rust => format!("const {head}_CHARS: &[&str] = &[{list}];"),
                         Language::Cpp => format!("const vector<string> {head}_CHARS = {{{list}}};"),
-                        Language::Python => format!("{head}_CHARS = [{list}]"),
+                        Language::Python | Language::Kp => format!("{head}_CHARS = [{list}]"),
                     });
                     if self.string_bases.contains(base) {
                         lines.push(int(format!("{head}_LEN_MIN"), 1));
                         lines.push(int(format!("{head}_LEN_MAX"), 8));
                         let (low, limit) = self.string_len_bounds(base);
-                        if low != 1 {
+                        if sized && low != 1 {
                             lines.push(int(format!("{head}_LEN_LOW"), low));
                         }
                         if let Some(limit) = limit
+                            && sized
                             && limit != 8
                         {
                             lines.push(int(format!("{head}_LEN_LIMIT"), limit));
@@ -670,7 +730,12 @@ fn parenthesize(expr: &str) -> String {
 }
 
 // 頭のコメント
-fn header(comment: &str, shape: Option<&Shape>, missing: Option<&str>) -> Vec<String> {
+fn header(language: Language, shape: Option<&Shape>, missing: Option<&str>) -> Vec<String> {
+    let comment = if language == Language::Python {
+        "#"
+    } else {
+        "//"
+    };
     let origin = if cfg!(feature = "online") {
         "AtCoder Studio が問題文の「入力」の形式と制約から作りました"
     } else {
@@ -679,9 +744,15 @@ fn header(comment: &str, shape: Option<&Shape>, missing: Option<&str>) -> Vec<St
     let mut lines = vec![
         format!("{comment} ランダムテストの生成器の雛形（{origin}）"),
         format!("{comment} - seed（1 つ目の引数）から小さな入力を 1 つ作り、標準出力に書きます"),
-        format!(
-            "{comment} - 2 つ目の引数（0 より大きく 1 以下の割合）があれば、計算量を測るための大きな入力を作ります（AtCoder Studio の「計算量」が渡します）。長さ・個数と 1 つで書かれた整数は *_LIMIT（制約の上限）× 割合、配列などのほかの値は *_LOW〜*_LIMIT です"
-        ),
+        if language == Language::Kp {
+            format!(
+                "{comment} - 「計算量」には使えません（kp の生成器は、大きさの割合を受け取れないため）"
+            )
+        } else {
+            format!(
+                "{comment} - 2 つ目の引数（0 より大きく 1 以下の割合）があれば、計算量を測るための大きな入力を作ります（AtCoder Studio の「計算量」が渡します）。長さ・個数と 1 つで書かれた整数は *_LIMIT（制約の上限）× 割合、配列などのほかの値は *_LOW〜*_LIMIT です"
+            )
+        },
         format!(
             "{comment} - 値の範囲は下の定数です（制約より小さくしてあります）。問題に合わせて直してください"
         ),
@@ -832,6 +903,23 @@ def rword(chars, lo, hi):
     return "".join(rng.choice(chars) for _ in range(rint(lo, hi)))
 "#;
 
+// 乱数の seed は、kpc が gen ブロックのプログラムの 1 つ目の引数から決める（D-287）
+const KP_HELPERS: &str = r#"// lo 以上 hi 以下の整数（hi が lo より小さければ lo）
+fn rint(lo: int, hi: int) -> int { rand(lo, max(lo, hi)) }
+
+// lo 以上 hi 以下の実数（小数 2 桁）
+fn rreal(lo: float, hi: float) -> float { lo + rint(0, floor((hi - lo) * 100.0)) / 100.0 }
+
+fn rpick(items: [str]) -> str { rand_choice(items) }
+
+// 長さ lo 以上 hi 以下の文字列
+fn rword(chars: [str], lo: int, hi: int) -> str {
+    s = ""
+    for _ in 0..rint(lo, hi) { s += rand_choice(chars) }
+    s
+}
+"#;
+
 // 生成器のソースと、知らせ（読めなかったところ・満たしていない制約があるとき）
 pub fn generate(problem: &Problem, language: Language) -> (String, Option<String>) {
     // 問題文のない問題（ローカル版。D-281）は、読めなかったのではなく、形式が分からない
@@ -842,7 +930,7 @@ pub fn generate(problem: &Problem, language: Language) -> (String, Option<String
     };
     let comment = match language {
         Language::Python => "#",
-        Language::Rust | Language::Cpp => "//",
+        Language::Rust | Language::Cpp | Language::Kp => "//",
     };
     let (header_lines, constants, body, note) = match &shape {
         Ok(shape) => {
@@ -892,7 +980,7 @@ pub fn generate(problem: &Problem, language: Language) -> (String, Option<String
             let mut body = writer.spans();
             body.extend(writer.body.iter().cloned());
             (
-                header(comment, Some(shape), None),
+                header(language, Some(shape), None),
                 writer.constants(),
                 body,
                 (!notes.is_empty()).then(|| format!("生成器：{}", notes.join("。"))),
@@ -901,7 +989,7 @@ pub fn generate(problem: &Problem, language: Language) -> (String, Option<String
         Err(reason) => {
             let reason = format!("{reason}。入力を書き出すところは、自分で書いてください");
             (
-                header(comment, None, Some(&reason)),
+                header(language, None, Some(&reason)),
                 Vec::new(),
                 vec![format!("    {comment} ここで入力を書き出してください")],
                 Some(format!("生成器：{reason}")),
@@ -910,6 +998,18 @@ pub fn generate(problem: &Problem, language: Language) -> (String, Option<String
     };
     let mut text = header_lines.join("\n");
     text.push('\n');
+    // kp の gen ブロックからは、外の変数が見えないので、定数もブロックの中に書く（D-287）
+    if language == Language::Kp {
+        text.push_str(&format!("\n@precision 2\n\n{KP_HELPERS}\ngen {{\n"));
+        for line in &constants {
+            text.push_str(&format!("    {line}\n"));
+        }
+        if !constants.is_empty() {
+            text.push('\n');
+        }
+        text.push_str(&format!("{}\n}}\n", body.join("\n")));
+        return (text, note);
+    }
     let constants = if constants.is_empty() {
         String::new()
     } else {
@@ -926,6 +1026,7 @@ pub fn generate(problem: &Problem, language: Language) -> (String, Option<String
     }
     let body = body.join("\n");
     match language {
+        Language::Kp => unreachable!("kp は上で返している"),
         Language::Rust => {
             text.push_str(&constants);
             text.push('\n');

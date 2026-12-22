@@ -15,7 +15,8 @@ import { HighlightStyle, LanguageSupport, indentUnit, syntaxHighlighting } from 
 import { styleTags, tags } from "@lezer/highlight";
 import { followActiveFile, lspCompartment, withoutLsp } from "./lsp";
 import { isAppKey, isReadOnlyKey } from "./readOnlyKey";
-import { isCppPath, isPythonPath } from "./language";
+import { isCppPath, isKpPath, isPythonPath } from "./language";
+import { kpLanguage } from "./kpLanguage";
 import type { Language } from "../ipc/workspace";
 import { japanesePhrases } from "./phrases";
 import { indentRainbow } from "./indentRainbow";
@@ -198,6 +199,9 @@ const cppSupport = cpp();
 // Python の色分け（Phase 19 作業 1。D-222）。.py のファイル
 const pythonSupport = python();
 
+// kp の色分け（Phase 50 作業 6。D-286）。.kp のファイル（kpLanguage.ts）
+const kpSupport = new LanguageSupport(kpLanguage);
+
 // JSON の色分け（settings.json・言語のスニペットのファイル。D-247）。キーと true・false・null の色は、JSON にだけ効かせる
 // （ほかの言語の true などの色は変えない）。書き方の誤りには印を付ける（崩れている間は、今の設定のまま動くため）
 const jsonSupport = new LanguageSupport(jsonLanguage, [
@@ -217,14 +221,15 @@ const languageSupport: Record<Language, LanguageSupport> = {
   rust: rustSupport,
   cpp: cppSupport,
   python: pythonSupport,
+  kp: kpSupport,
 };
 
-// パスから色分けの言語を決める。C++・Python のファイルでなければ、今までどおり Rust
+// パスから色分けの言語を決める。C++・Python・kp のファイルでなければ、今までどおり Rust
 function languageOfPath(path: string | undefined): Language {
   if (path === undefined) {
     return "rust";
   }
-  return isCppPath(path) ? "cpp" : isPythonPath(path) ? "python" : "rust";
+  return isCppPath(path) ? "cpp" : isPythonPath(path) ? "python" : isKpPath(path) ? "kp" : "rust";
 }
 
 // タブごとのエディタの状態を作る。拡張（色分け・キー割り当てなど）はすべてのタブで同じ。

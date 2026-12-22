@@ -6,7 +6,7 @@ import { headingsOf, isMarkdownPath, outlineTrail, subscribeCursor } from "./bre
 import type { CursorInfo, OutlineNode } from "./breadcrumbTrail";
 import { ATTACHED_EVENT, documentSymbols } from "./lsp";
 import { QUIESCENT_EVENT } from "./inlayHints";
-import { isCppPath } from "./language";
+import { isCppPath, isKpPath } from "./language";
 import { activeEditorTarget, moveCursorTo } from "./Editor";
 import type { Tab } from "./useTabs";
 import { appName, isAppKey } from "./readOnlyKey";
@@ -68,7 +68,7 @@ function kindIcon(kind: number | null): ReactNode {
 }
 
 function isCodePath(path: string) {
-  return path.endsWith(".rs") || isCppPath(path);
+  return path.endsWith(".rs") || isCppPath(path) || isKpPath(path);
 }
 
 // エディタのカーソルの位置と文書（パンくずリストだけが受け取る）

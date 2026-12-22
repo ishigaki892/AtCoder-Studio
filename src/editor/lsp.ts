@@ -1,10 +1,10 @@
 // 言語サーバーとの接続（Phase 3b-1 作業 3。D-122〜D-126）
 //
 // - サーバーは、.rs なら rust-analyzer、C++ のファイルなら clangd（Phase 17 作業 5。D-210）、.py なら basedpyright
-//   （Phase 20 作業 5。D-225）。どれも同じ流れでつなぐ。clangd・basedpyright は読み込みの終わりを知らせないので、
+//   （Phase 20 作業 5。D-225）、.kp なら kpc lsp（Phase 50 作業 6。D-286）。どれも同じ流れでつなぐ。clangd・basedpyright は読み込みの終わりを知らせないので、
 //   initialize の応答で使える状態とする。basedpyright は整形をしないので、.py では整形を送らない
 // - LSP クライアント（@codemirror/lsp-client）は画面に 1 つだけ置き、サーバーを起動し直したら接続し直す
-// - LSP に開くのは、エディタで開いているタブの .rs・C++ のファイル・.py だけ。タブの状態には Compartment を入れ、
+// - LSP に開くのは、エディタで開いているタブの .rs・C++ のファイル・.py・.kp だけ。タブの状態には Compartment を入れ、
 //   タブに切り替えたときに LSP の拡張を外し（Editor.tsx）、起動を確かめてから付け直す
 // - 開いているファイルの最寄りの Cargo.toml のパッケージで起動する（D-124）。決めるのは Rust 側で、
 //   画面はタブを切り替えるたびに、少し待ってから lsp_start を呼ぶ
@@ -34,8 +34,9 @@ import { readFile } from "../ipc/workspace";
 import { fromFileContent } from "./fileText";
 import { IdeWorkspace } from "./workspace";
 import { inlayHints, QUIESCENT_EVENT } from "./inlayHints";
+import { semanticTokens } from "./semanticTokens";
 import { sanitizeDocHTML } from "./sanitize";
-import { isCppPath, isPythonPath } from "./language";
+import { isCppPath, isKpPath, isPythonPath } from "./language";
 import { isAppKey, isReadOnlyKey } from "./readOnlyKey";
 import { toOutline, type OutlineNode } from "./breadcrumbTrail";
 
@@ -71,12 +72,12 @@ let serverName = "rust-analyzer";
 
 // path のファイルをつなぐサーバーの名前（Rust 側の lsp_start と同じ分け方）
 function serverFor(path: string): string {
-  return isCppPath(path) ? "clangd" : isPythonPath(path) ? "basedpyright" : "rust-analyzer";
+  return isCppPath(path) ? "clangd" : isPythonPath(path) ? "basedpyright" : isKpPath(path) ? "kpc" : "rust-analyzer";
 }
 
 // LSP の文書の言語の ID
 function languageIdFor(path: string): string {
-  return isCppPath(path) ? "cpp" : isPythonPath(path) ? "python" : "rust";
+  return isCppPath(path) ? "cpp" : isPythonPath(path) ? "python" : isKpPath(path) ? "kp" : "rust";
 }
 
 function tag(): string {
@@ -186,7 +187,7 @@ const client = new LSPClient({
       log: logLine,
     }),
   sanitizeHTML: sanitizeDocHTML,
-  extensions: [serverDiagnostics(), serverCompletion(), hoverTooltips(), inlayHints(), serverStatus],
+  extensions: [serverDiagnostics(), serverCompletion(), hoverTooltips(), inlayHints(), semanticTokens(), serverStatus],
 });
 
 // 起動 1 回分の接続
@@ -315,7 +316,7 @@ function documentUri(path: string, rootUri: string, pkg: string): string {
   return `${rootUri}/${encodePath(inPackage)}`;
 }
 
-// 開いているタブの .rs・C++ のファイル・.py と、その URI（保存を知らせるため）
+// 開いているタブの .rs・C++ のファイル・.py・.kp と、その URI（保存を知らせるため）
 let wanted: string | null = null;
 let wantedUri: string | null = null;
 let timer: ReturnType<typeof setTimeout> | undefined;
@@ -403,13 +404,13 @@ async function attach(view: EditorView, path: string) {
 }
 
 // エディタのタブが切り替わった（または同じタブの状態が入れ替わった）ときに呼ぶ。key は出しているタブのキー。
-// lsp が true で key が .rs・C++ のファイル・.py なら、少し待ってから起動を確かめ、LSP の拡張を付ける。
+// lsp が true で key が .rs・C++ のファイル・.py・.kp なら、少し待ってから起動を確かめ、LSP の拡張を付ける。
 // false（信頼していない作業領域、読み取り専用のタブ）なら、つながない
 export function followActiveFile(view: EditorView, key: string | null, lsp: boolean) {
   lastView = view;
   shownKey = key;
   clearTimeout(timer);
-  wanted = lsp && key !== null && (key.endsWith(".rs") || isCppPath(key) || isPythonPath(key)) ? key : null;
+  wanted = lsp && key !== null && (key.endsWith(".rs") || isCppPath(key) || isPythonPath(key) || isKpPath(key)) ? key : null;
   wantedUri = null;
   if (wanted === null) {
     return;

@@ -145,12 +145,12 @@ import BottomRightPanel, { type BottomRightTab } from "./panels/BottomRightPanel
 import FollowPanel, { followEntryAfter, type FollowEntry } from "./panels/FollowPanel";
 import SubmissionPanel, { upsertSubmission, type SubmitNotice } from "./panels/SubmissionPanel";
 import { copyText } from "./panels/copyText";
-import { askRestartPackage, cancelReservation, copySource, createRandomPrograms, restartPackage } from "./ipc/scaffold";
+import { askRestartPackage, cancelReservation, copySource, createRandomPrograms, kpCppSource, restartPackage } from "./ipc/scaffold";
 import { problemMarks, setProblemMark, setProblemMemo, setProblemRetry, type ProblemMarks, type SolvedBy } from "./ipc/problemMarks";
 import MemoPanel from "./panels/MemoPanel";
 import LibraryView from "./sidebar/LibraryView";
 import { addLibraryDependency, planLibraryInsert, type Library, type LibraryItem } from "./ipc/library";
-import { isCppPath, isPythonPath } from "./editor/language";
+import { isCppPath, isKpPath, isPythonPath } from "./editor/language";
 import { joiKindOf, type JoiKind } from "./ipc/atcoderProblems";
 import {
   atcoderLogin,
@@ -413,6 +413,7 @@ function App() {
     rust: { loaded: null, error: null },
     cpp: { loaded: null, error: null },
     python: { loaded: null, error: null },
+    kp: { loaded: null, error: null },
   });
   // 「検索」を出すように頼んだ回数と、そのときエディタで選んでいた文字（Phase 12 作業 2。D-183）
   const [searchRequest, setSearchRequest] = useState<{ seq: number; text: string | null }>({ seq: 0, text: null });
@@ -712,11 +713,11 @@ function App() {
     chooseProblem(id);
   }
   // サイドバーの「コンテスト」で問題を押した。その問題のフォルダ（<コンテスト>/<問題 ID>/）に
-  // src/main.rs・main.cpp・main.py があれば、それを開く（開けば、問題はフォルダから決まる。D-117）。
+  // src/main.rs・main.cpp・main.py・main.kp があれば、それを開く（開けば、問題はフォルダから決まる。D-117）。
   // なければ（作業領域を開いていないときも）、問題文の欄でその問題を選ぶ
   async function openContestTask(id: ProblemId) {
     const folder = `${id.contest}/${id.task}`;
-    const candidates = [`${folder}/src/main.rs`, `${folder}/main.cpp`, `${folder}/main.py`];
+    const candidates = [`${folder}/src/main.rs`, `${folder}/main.cpp`, `${folder}/main.py`, `${folder}/main.kp`];
     const stamps = await fileStamps(candidates).catch(() => null);
     const index = stamps?.findIndex((stamp) => stamp !== null) ?? -1;
     if (index >= 0) {
@@ -795,6 +796,8 @@ function App() {
       ? `${target.package.split("/").pop() || "main.cpp"}（C++）`
       : target.language === "python"
         ? `${target.package.split("/").pop() || "main.py"}（Python）`
+      : target.language === "kp"
+        ? `${target.package.split("/").pop() || "main.kp"}（kp）`
       : target.package === "" || target.package.split("/").pop() === target.bin
         ? target.bin
         : `${target.package} の ${target.bin}`
@@ -1157,6 +1160,20 @@ function App() {
     } finally {
       sendingRef.current = false;
       setSending(false);
+    }
+  }
+
+  // 開いている .kp を変換した C++ を、読み取り専用のタブで見せる（D-287）。もう一度押すと、今の内容で変換し直す
+  async function showKpCpp(path: string) {
+    setError(null);
+    try {
+      if (!(await tabs.save(path))) {
+        return;
+      }
+      const { uri, location, content } = await kpCppSource(path);
+      tabs.openGenerated(uri, location, content);
+    } catch (e) {
+      showError(String(e));
     }
   }
 
@@ -1554,9 +1571,11 @@ function App() {
     activeTab !== null &&
     !activeTab.readOnly &&
     !isAppKey(activeTab.path) &&
-    editorLanguageOf(activeTab.path) !== null
+    (editorLanguageOf(activeTab.path) !== null || isKpPath(activeTab.path))
       ? activeTab.path
       : null;
+  // 「C++ を見る」の対象（開いている .kp。D-287）
+  const kpPath = copyPath !== null && isKpPath(copyPath) ? copyPath : null;
   const submitView = ONLINE
     ? submitButton(runState, target !== null, !untrusted, currentProblem !== null, sending)
     : copyButton(runState, copyPath !== null, sending);
@@ -1989,7 +2008,7 @@ function App() {
   // 最後に読んだときから変わっていたときだけ。読めない項目は名前つきで知らせ（ほかは使う）、ファイル全体が読めなければ、
   // 前のスニペットのまま知らせる
   async function reloadSnippetsFile(force: boolean) {
-    for (const language of ["rust", "cpp", "python"] as const) {
+    for (const language of ["rust", "cpp", "python", "kp"] as const) {
       try {
         const loaded = await reloadSnippets(force, language);
         if (loaded) {
@@ -2423,6 +2442,13 @@ function App() {
           }}
           onSubmit={() => void (ONLINE ? handleSubmit() : handleCopySource())}
         />
+        {kpPath !== null && (
+          <span className="run-button-wrap" data-tip="この .kp を変換した C++（提出するもの）を、読み取り専用のタブで開きます">
+            <button type="button" className="run-button" onClick={() => void showKpCpp(kpPath)}>
+              C++ を見る
+            </button>
+          </span>
+        )}
         {/* 右端：コンテストの開始までの時間・残り時間（Phase 22。D-238） */}
         {ONLINE && <span className="toolbar-right">
         <VirtualClock current={virtualFile?.current ?? null} />
