@@ -722,14 +722,16 @@ function App() {
     const stamps = await fileStamps(candidates).catch(() => null);
     const index = stamps?.findIndex((stamp) => stamp !== null) ?? -1;
     if (index >= 0) {
-      if (!ONLINE) {
-        // ローカル版には選択欄がないので、一覧で選んでいた別の問題から、開いたファイルの問題に戻す（D-280）
+      // 紐付けを外して別の問題を出している間に、今の対象のフォルダの問題を押したときは、フォルダの問題に戻す
+      // （対象のパッケージが変わらないので、ファイルを開くだけでは戻らない）。対象が変わるときは、変わったときに戻る。
+      // ローカル版には選択欄がないので、いつでも戻す（D-280）
+      if (!ONLINE || (folderProblem?.contest === id.contest && folderProblem.task === id.task)) {
         setUnlinked(false);
         setUnlinkedProblem(null);
-        if (untrusted) {
-          // 信頼していないフォルダでは、開いたファイルから問題を決めない（D-128）ので、ここで選ぶ
-          setChosenProblem(id);
-        }
+      }
+      if (untrusted) {
+        // 信頼していないフォルダでは、開いたファイルから問題を決めない（D-128）ので、ここで選ぶ
+        setChosenProblem(id);
       }
       await handleOpenFile(candidates[index]);
       return;
