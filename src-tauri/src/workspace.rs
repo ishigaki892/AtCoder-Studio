@@ -263,6 +263,10 @@ pub fn case_key(stem: &str) -> Option<CaseKey> {
 // テストケースの期待出力のファイル名（`sample-<数字>.out`・`random-<数字>.out`）か。対応する入力は同じ名前の `.in`（D-090・D-143）
 fn expected_name_stem(name: &str) -> Option<&str> {
     let stem = name.strip_suffix(".out")?;
+    // kp の sample から作ったケースは、テストのたびに作り直すので、保存しない（E-4）
+    if stem.starts_with(crate::kp::SAMPLE_PREFIX) {
+        return None;
+    }
     case_key(stem).map(|_| stem)
 }
 
@@ -586,6 +590,8 @@ mod tests {
             "4\n"
         );
         // 上書きでは、元より短い内容でも残らない
+        // kp の sample から作ったケースは、作り直されるので保存しない（E-4）
+        assert_eq!(expected_name_stem("kp-sample-1.out"), None);
         write_expected(&ws, "pkg/test/sample-2.out", "9\n", || true).unwrap();
         write_expected(&ws, "pkg/test/sample-2.out", "", || true).unwrap();
         assert_eq!(

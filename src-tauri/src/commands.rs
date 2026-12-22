@@ -422,7 +422,7 @@ pub async fn ask_discard_changes(
     Ok(app
         .dialog()
         .message(format!(
-            "次のファイルを保存できませんでした（ほかのプログラムで消された・書き込めないなど）。\n{}\n\n保存していない変更を捨てて{action}ますか？",
+            "次のものを保存できませんでした（ほかのプログラムで消された・書き込めないなど）。\n{}\n\n保存していない変更を捨てて{action}ますか？",
             list.join("\n")
         ))
         .title("保存できないファイル")
@@ -3035,11 +3035,20 @@ pub async fn kp_cpp_source(
     .map_err(|_| "kp を変換できません".to_string())?
 }
 
+// cargo・kpc・Python を動かすことがあるので、画面を止めないように別のスレッドで行う（E-5）
 #[tauri::command]
-pub fn copy_source(
+pub async fn copy_source(path: String, app: AppHandle) -> Result<CopySource, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        copy_source_of(path, &app, &app.state::<Workspace>())
+    })
+    .await
+    .map_err(|_| "コードをまとめられません".to_string())?
+}
+
+fn copy_source_of(
     path: String,
-    app: AppHandle,
-    workspace: State<'_, Workspace>,
+    app: &AppHandle,
+    workspace: &Workspace,
 ) -> Result<CopySource, String> {
     let root = workspace.root()?;
     let content = read_text(&root, &path)?.content;
@@ -3070,7 +3079,7 @@ pub fn copy_source(
         // 使っている自作のライブラリも入れる（Phase 29。D-251。ビルドの確かめはしない）。
         // cargo を動かすので、信頼した作業領域だけ（作業領域の rust-toolchain.toml・.cargo/config.toml で、
         // 作業領域の中のプログラムが動くことがあるため。docs/bug-review-2026-11-14.md の V-1）
-        let library = crate::rust_bundle::library_dir(&app_dir(&app)?);
+        let library = crate::rust_bundle::library_dir(&app_dir(app)?);
         if library.is_some() && workspace.trusted_root().is_err() {
             let manifest = std::fs::read_to_string(package.join("Cargo.toml")).unwrap_or_default();
             if manifest.contains("path") {
@@ -3109,9 +3118,9 @@ pub fn copy_source(
     }
     // kp は変換した C++ をコピーする（Phase 50 作業 4。D-286）。kp の文のままでは、公式の提出ページで送れないため
     if extension == Some(std::ffi::OsStr::new(Language::Kp.extension())) {
-        let kpc = crate::kp::find_kpc(&lang_settings_of(&app).kp)?;
-        let dir = file.parent().unwrap_or(&root).to_path_buf();
-        let content = crate::kp::converted_source(&kpc, &dir)?;
+        let kpc = crate::kp::find_kpc(&lang_settings_of(app).kp)?;
+        // 開いているファイルを変換する（main.kp とは限らない。E-6）。「C++ を見る」と同じ変換
+        let (_, content) = crate::kp::shown_source(&kpc, &file)?;
         return Ok(CopySource {
             content,
             expanded: Vec::new(),
@@ -3121,7 +3130,7 @@ pub fn copy_source(
     // Python は、自作のモジュール（main.py のフォルダと libraries/python/）を埋め込む（Phase 30。D-252。
     // 構文の確かめはしない）。処理系が見つからなければ、そのままコピーする
     if extension == Some(std::ffi::OsStr::new(Language::Python.extension())) {
-        let python = lang_settings_of(&app).python;
+        let python = lang_settings_of(app).python;
         let Ok(interpreter) = crate::python::find_interpreter(&python) else {
             return Ok(CopySource {
                 content,
@@ -3168,7 +3177,7 @@ pub fn copy_source(
             missing: Vec::new(),
         });
     }
-    let cpp = cpp_settings_of(&app);
+    let cpp = cpp_settings_of(app);
     let expanded = crate::cpp_expand::expand(
         &file,
         &content,

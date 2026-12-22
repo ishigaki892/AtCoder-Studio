@@ -340,6 +340,10 @@ fn lex(line: &str) -> Vec<Item> {
             }
         } else if c == '_' {
             i += 1;
+            // `S _ x` のように、添字の前に空白があってもよい（E-18）
+            while i < chars.len() && chars[i].is_whitespace() {
+                i += 1;
+            }
             let sub = if i < chars.len() && chars[i] == '{' {
                 let (text, next) = braced(&chars, i);
                 i = next;
@@ -386,6 +390,119 @@ fn var_name(base: &str, sub: Option<&str>) -> String {
         }
     }
     name
+}
+
+// 同じ名前が 2 度出てきたら、後のものに番号を付ける（`N` → `N_2`。E-18）。長さは、その前でいちばん近い値を指す。
+// groups が偽なら、縦に並ぶ組の中の名前は見ない（組を 1 つの変数にする Rust）。付けた名前（もとの名前, 新しい名前）を返す
+fn separate_repeats(format: &mut Format, groups: bool) -> Vec<(String, String)> {
+    fn fix_len(len: &mut Len, scalars: &HashMap<String, String>) {
+        if let Some(name) = len.cpp.as_ref().and_then(|cpp| scalars.get(cpp)) {
+            len.name = Some(name.to_ascii_lowercase());
+            len.cpp = Some(name.clone());
+        }
+    }
+    fn fix_kind(kind: &mut Kind, scalars: &HashMap<String, String>) {
+        if let Kind::Array(len, inner) = kind {
+            fix_len(len, scalars);
+            fix_kind(inner, scalars);
+        }
+    }
+    let mut taken: HashSet<String> = format.cpp_names.iter().flatten().cloned().collect();
+    let mut seen = HashSet::new();
+    // 番号を付けた 1 つの値（もとの名前 → 新しい名前）
+    let mut scalars = HashMap::new();
+    let mut renamed = Vec::new();
+    for (index, ((item, kind), names)) in format
+        .items
+        .iter_mut()
+        .zip(&mut format.cpp_names)
+        .enumerate()
+    {
+        fix_kind(kind, &scalars);
+        if let Some(len) = format.widths.get_mut(&index) {
+            fix_len(len, &scalars);
+        }
+        let single = names.len() == 1;
+        if !single && !groups {
+            continue;
+        }
+        for name in names {
+            if seen.insert(name.clone()) {
+                continue;
+            }
+            let new = (2..)
+                .map(|n| format!("{name}_{n}"))
+                .find(|new| !taken.contains(new))
+                .unwrap_or_default();
+            taken.insert(new.clone());
+            if single {
+                *item = new.to_ascii_lowercase();
+            }
+            if matches!(kind, Kind::Value(_)) {
+                scalars.insert(name.clone(), new.clone());
+            }
+            renamed.push((name.clone(), new.clone()));
+            *name = new;
+        }
+    }
+    renamed
+}
+
+// 小文字にすると同じになる名前（`a` と `A_i`）を分ける（E-19）。問題文のままの名前 → 新しい小文字の名前（末尾に `_`）。
+// もとから小文字の名前（なければ先に出てくる名前）は変えない
+fn case_renames<'a>(names: impl IntoIterator<Item = &'a Vec<String>>) -> HashMap<String, String> {
+    let mut originals: Vec<&String> = Vec::new();
+    for name in names.into_iter().flatten() {
+        if !originals.contains(&name) {
+            originals.push(name);
+        }
+    }
+    let mut taken: HashSet<String> = originals.iter().map(|n| n.to_ascii_lowercase()).collect();
+    let mut renames = HashMap::new();
+    for name in &originals {
+        let lower = name.to_ascii_lowercase();
+        let keeper = originals
+            .iter()
+            .find(|other| ***other == lower)
+            .or_else(|| {
+                originals
+                    .iter()
+                    .find(|other| other.to_ascii_lowercase() == lower)
+            });
+        if keeper.is_some_and(|keeper| keeper != name) {
+            let mut renamed = format!("{lower}_");
+            while !taken.insert(renamed.clone()) {
+                renamed.push('_');
+            }
+            renames.insert(name.to_string(), renamed);
+        }
+    }
+    renames
+}
+
+// 読んだ変数（小文字）と、長さに使う名前に、case_renames を当てはめる
+fn apply_renames(
+    items: &mut [(String, Kind)],
+    names: &[Vec<String>],
+    renames: &HashMap<String, String>,
+) {
+    fn fix_len(kind: &mut Kind, renames: &HashMap<String, String>) {
+        if let Kind::Array(len, inner) = kind {
+            if let Some(name) = len.cpp.as_ref().and_then(|cpp| renames.get(cpp)) {
+                len.name = Some(name.clone());
+            }
+            fix_len(inner, renames);
+        }
+    }
+    for ((name, kind), originals) in items.iter_mut().zip(names) {
+        // 組の名前（items の側）は Rust だけが使い、変えない
+        if let [original] = originals.as_slice()
+            && let Some(renamed) = renames.get(original)
+        {
+            *name = renamed.clone();
+        }
+        fix_len(kind, renames);
+    }
 }
 
 // Rust の予約語（strict・reserved。edition 2024 の `gen` を含む）
@@ -753,10 +870,14 @@ fn strip_subscripts(text: &str) -> String {
     let mut i = 0;
     while i < chars.len() {
         if chars[i] == '_' && i + 1 < chars.len() {
-            i = if chars[i + 1] == '{' {
-                braced(&chars, i + 1).1
+            i += 1;
+            while i + 1 < chars.len() && chars[i].is_whitespace() {
+                i += 1;
+            }
+            i = if chars[i] == '{' {
+                braced(&chars, i).1
             } else {
-                i + 2
+                i + 1
             };
             continue;
         }
@@ -1383,6 +1504,37 @@ pub fn generate_styled(
         }
         _ => (None, top, "入力の形式"),
     };
+    let repeated = separate_repeats(&mut body, language != Language::Rust);
+    if !repeated.is_empty() {
+        notes.push(format!(
+            "同じ名前が 2 度出てくるので、後のものに番号を付けました：{}",
+            repeated
+                .iter()
+                .map(|(name, new)| format!("{name} → {new}"))
+                .collect::<Vec<_>>()
+                .join("、")
+        ));
+    }
+    // 小文字の名前で書くとき（Python・kp の設定）は、縦に並ぶ組の名前も 1 つずつ見る。ほかは、組を 1 つの変数とみなす
+    let lower_names = lowercase && matches!(language, Language::Python | Language::Kp);
+    let renames = case_renames(
+        body.cpp_names
+            .iter()
+            .filter(|names| lower_names || names.len() == 1),
+    );
+    apply_renames(&mut body.items, &body.cpp_names, &renames);
+    // 問題文のままの名前で書くときは、入力例との照合だけに使うので、知らせない
+    if !renames.is_empty() && (lower_names || language == Language::Rust) {
+        let mut pairs: Vec<String> = renames
+            .iter()
+            .map(|(name, renamed)| format!("{name} → {renamed}"))
+            .collect();
+        pairs.sort();
+        notes.push(format!(
+            "小文字にすると同じになる名前は、末尾に _ を付けました：{}",
+            pairs.join("、")
+        ));
+    }
     let complete = body.stop.is_none();
     // 入力例と合うか。Python は行の分かれ方も確かめる（D-227）
     let layouts = body.layouts.clone();
@@ -1439,7 +1591,7 @@ pub fn generate_styled(
         }
         Language::Python => {
             if lowercase {
-                cpp.lowercase();
+                cpp.lowercase(&renames);
             }
             renamed = cpp.avoid_keywords();
             (
@@ -1451,7 +1603,7 @@ pub fn generate_styled(
         // テストケースの数は `testcases { }` が自動で読むので、main の行は空（D-287）
         Language::Kp => {
             if lowercase {
-                cpp.lowercase();
+                cpp.lowercase(&renames);
             }
             renamed = cpp.avoid_keywords();
             (
@@ -1685,6 +1837,8 @@ pub(crate) struct Shape {
     pub chars: HashMap<String, Vec<String>>,
     // 負の値がありうると読めた名前（下限の数が読めないとき、−10〜10 にする）
     pub negative: HashSet<String>,
+    // 文字列の長さの合計の上限（例：S の長さの総和は 5×10^5 以下。E-21）
+    pub total_lengths: HashMap<String, i128>,
     // 自動では満たさない制約の行（コメントに書く）
     pub unmet: Vec<String>,
 }
@@ -1828,16 +1982,58 @@ fn read_bounds(constraints: &[String], bases: &HashSet<String>) -> HashMap<Strin
     bounds
 }
 
+// 文字列の長さの合計の上限（`\sum|S_i| \leq X`・「S_i の長さの総和は X 以下」。E-21）。2 つ以上の名前の合計なら、均等に分ける
+fn read_total_lengths(constraints: &[String], bases: &HashSet<String>) -> HashMap<String, i128> {
+    let is_total = |text: &str| {
+        ["\\sum", "総和", "合計"]
+            .iter()
+            .any(|word| text.contains(word))
+            && (text.contains('|') || text.contains("長さ"))
+    };
+    let mut totals = HashMap::new();
+    for line in constraints {
+        let marked = mark_relations(&strip_subscripts(line));
+        let segments: Vec<&str> = marked.split(LE).collect();
+        let found = segments
+            .windows(2)
+            .find(|pair| is_total(pair[0]))
+            .map(|pair| (pair[0], pair[1]))
+            .or_else(|| {
+                let (left, right) = marked.split_once("以下")?.0.rsplit_once('は')?;
+                is_total(left).then_some((left, right))
+            });
+        let Some((left, right)) = found else {
+            continue;
+        };
+        let number = right.split(['(', '（', '、', '。', '．']).next();
+        let Some(total) = number.and_then(parse_number) else {
+            continue;
+        };
+        let named: Vec<&String> = bases.iter().filter(|base| mentions(left, base)).collect();
+        for base in &named {
+            totals.insert(base.to_string(), total / named.len() as i128);
+        }
+    }
+    totals
+}
+
 // 文字の選択肢（「S_{i,j} は . または # である」「c は L, R のいずれか」「英小文字からなる」）。読めなければ入れない
 fn read_char_sets(constraints: &[String], bases: &HashSet<String>) -> HashMap<String, Vec<String>> {
     let mut sets = HashMap::new();
     for line in constraints {
         let line = strip_subscripts(line);
-        let Some(position) = line.find('は') else {
-            continue;
+        // 「S は . または #」は「は」で分ける。「S = . または S = #」には、「または」のほかに「は」がないので、行の全体を見る（E-17）
+        let position = line
+            .match_indices('は')
+            .map(|(position, _)| position)
+            .find(|&position| !line[..position].ends_with("また"));
+        let (head, tail) = match position {
+            Some(position) => (&line[..position], &line[position + 'は'.len_utf8()..]),
+            None => match line.find('=') {
+                Some(equal) if line.contains("または") => (&line[..equal], line.as_str()),
+                _ => continue,
+            },
         };
-        let (head, tail) = line.split_at(position);
-        let tail = &tail['は'.len_utf8()..];
         let mut set: Vec<String> = Vec::new();
         if let Some(list) = tail
             .split("のいずれか")
@@ -1853,8 +2049,19 @@ fn read_char_sets(constraints: &[String], bases: &HashSet<String>) -> HashMap<St
                 .map(str::to_string)
                 .collect();
         } else {
-            // 1 文字の記号（`.`・`#`・`?` など）
-            for token in tail.split([' ', ',', '、']) {
+            // 1 文字の記号（`.`・`#`・`?` など）。式の中の演算子（`10^5 - 1`・`A_i < B_i`・`C =  .`）は数えない（E-17）
+            let spaced = tail.replace(',', " , ").replace('、', " 、 ");
+            let tokens: Vec<&str> = spaced.split_whitespace().collect();
+            let operand = |index: Option<usize>| {
+                index
+                    .and_then(|index| tokens.get(index))
+                    .is_some_and(|token| token.contains(|c: char| c.is_ascii_alphanumeric()))
+            };
+            for (index, token) in tokens.iter().enumerate() {
+                let left = operand(index.checked_sub(1));
+                if *token == "," || left && (*token == "=" || operand(Some(index + 1))) {
+                    continue;
+                }
                 let mut chars = token.chars();
                 if let (Some(c), None) = (chars.next(), chars.next())
                     && c.is_ascii_punctuation()
@@ -1943,7 +2150,7 @@ fn shape_format(statement_html: &str) -> Result<ShapeFormat, String> {
             });
     }
     let top = read_format(&pres[0], &types, false);
-    let (cases, main, body, place) = match &top.stop {
+    let (cases, main, mut body, place) = match &top.stop {
         Some(Stop::Cases(count))
             if top.items.len() == 1 && top.items[0].0 == *count && pres.len() >= 2 =>
         {
@@ -1957,6 +2164,7 @@ fn shape_format(statement_html: &str) -> Result<ShapeFormat, String> {
         }
         _ => (None, None, top, "入力の形式"),
     };
+    separate_repeats(&mut body, true);
     Ok(ShapeFormat {
         constraints,
         bases,
@@ -2079,6 +2287,7 @@ pub(crate) fn read_shape(statement_html: &str, samples: &[Sample]) -> Result<Sha
         items,
         stop,
         bounds: read_bounds(&constraints, &bases),
+        total_lengths: read_total_lengths(&constraints, &bases),
         chars,
         negative,
         unmet: unmet_constraints(&constraints),
@@ -2315,8 +2524,9 @@ impl CppNames {
         }
     }
 
-    // 名前をすべて小文字にする（Python の設定。D-273）。予約語の `_` を付ける（avoid_keywords）前に呼ぶ
-    fn lowercase(&mut self) {
+    // 名前をすべて小文字にする（Python の設定。D-273）。予約語の `_` を付ける（avoid_keywords）前に呼ぶ。
+    // 長さの名前（len.name）には、renames を当てはめてある（apply_renames）
+    fn lowercase(&mut self, renames: &HashMap<String, String>) {
         let all = self
             .main
             .iter_mut()
@@ -2324,7 +2534,10 @@ impl CppNames {
             .flatten()
             .chain(self.lens.values_mut());
         for name in all {
-            *name = name.to_ascii_lowercase();
+            *name = renames
+                .get(name)
+                .cloned()
+                .unwrap_or_else(|| name.to_ascii_lowercase());
         }
         self.lower = true;
     }
@@ -2605,9 +2818,15 @@ impl CppNames {
                 (Layout::Column, Kind::Tuple(tys)) => {
                     let columns = of(index);
                     let row = self.fresh(&["i", "j", "k"].map(String::from));
+                    // 長さが式（N - 1）なら、かっこで囲む（`[0] * N - 1` は、リストから 1 を引く式になる。E-1）
+                    let count = if len.contains(' ') {
+                        format!("({len})")
+                    } else {
+                        len.clone()
+                    };
                     for (column, ty) in columns.iter().zip(tys) {
                         let zero = if python_number(*ty) { "0" } else { "\"\"" };
-                        lines.push(format!("{column} = [{zero}] * {len}"));
+                        lines.push(format!("{column} = [{zero}] * {count}"));
                     }
                     lines.push(format!("for {row} in range({len}):"));
                     let targets: Vec<(String, Ty)> = columns
@@ -4009,6 +4228,148 @@ fn main() {
         );
     }
 
+    // `a` と `A_i`、`N` と `n` は、小文字にするとぶつかるので分ける（E-19）
+    #[test]
+    fn separates_names_that_differ_only_in_case() {
+        let html = statement(
+            &[
+                "<var>N</var> <var>n</var> <var>a</var>\n<var>A_1</var> <var>\\ldots</var> <var>A_N</var>\n",
+            ],
+            &["1 \\leq N,n,a,A_i \\leq 10"],
+        );
+        let samples = [Sample {
+            input: "2 9 5\n3 4\n".to_string(),
+            output: String::new(),
+        }];
+        let rust = generate_for(&html, &samples, Language::Rust).unwrap();
+        assert_eq!(
+            rust.solve,
+            ["n_: usize,", "n: usize,", "a: usize,", "a_: [usize; n_],"]
+        );
+        assert_eq!(rust.samples_matched, 1);
+        let kp = generate_styled(&html, &samples, Language::Kp, true).unwrap();
+        assert_eq!(
+            kp.solve,
+            ["read n_: int, n: int, a: int", "read a_: [int; n_]"]
+        );
+        let python = generate_styled(&html, &samples, Language::Python, true).unwrap();
+        assert_eq!(
+            python.solve,
+            [
+                "n_, n, a = map(int, input().split())",
+                "a_ = list(map(int, input().split()))",
+            ]
+        );
+        // 問題文のままの名前なら、変えない
+        let cpp = generate_for(&html, &samples, Language::Cpp).unwrap();
+        assert_eq!(cpp.solve[0], "long long N, n, a;");
+        assert_eq!(cpp.samples_matched, 1);
+        assert!(!cpp.notes.iter().any(|note| note.contains("小文字")));
+    }
+
+    // 添字の前の空白（`S _ x`）と、2 度出てくる名前（E-18）。長さは、近いほうの値を指す
+    #[test]
+    fn separates_repeated_names() {
+        let html = statement(
+            &["<var>S _ x</var> <var>S _ {y}</var>\n"],
+            &["0 \\leq S _ x \\leq 5", "0 \\leq S _ y \\leq 5"],
+        );
+        let samples = |input: &str| {
+            [Sample {
+                input: input.to_string(),
+                output: String::new(),
+            }]
+        };
+        let made = generate_for(&html, &samples("1 2\n"), Language::Cpp).unwrap();
+        assert_eq!(made.solve[0], "long long S_x, S_y;");
+        assert_eq!(made.samples_matched, 1);
+
+        let html = statement(
+            &[
+                "<var>N</var>\n<var>A_1</var> <var>\\ldots</var> <var>A_N</var>\n<var>N</var>\n<var>B_1</var> <var>\\ldots</var> <var>B_N</var>\n",
+            ],
+            &["1 \\leq N,A_i,B_i \\leq 10"],
+        );
+        let samples = samples("1\n5\n2\n6 7\n");
+        let rust = generate_for(&html, &samples, Language::Rust).unwrap();
+        assert_eq!(
+            rust.solve,
+            [
+                "n: usize,",
+                "a: [usize; n],",
+                "n_2: usize,",
+                "b: [usize; n_2],"
+            ]
+        );
+        let python = generate_for(&html, &samples, Language::Python).unwrap();
+        assert_eq!(python.solve[2], "N_2 = int(input())");
+        for made in [rust, python] {
+            assert_eq!(made.samples_matched, 1);
+            assert!(made.notes.iter().any(|note| note.ends_with("N → N_2")));
+        }
+    }
+
+    // 文字列の長さの合計の制約（E-21）
+    #[test]
+    fn reads_total_lengths() {
+        let bases: HashSet<String> = ["N", "S", "T"].map(String::from).into();
+        let read = |line: &str| read_total_lengths(&[line.to_string()], &bases);
+        let total = |names: &[&str], value: i128| -> HashMap<String, i128> {
+            names.iter().map(|name| (name.to_string(), value)).collect()
+        };
+        assert_eq!(
+            read("\\sum_{1\\leq i\\leq N}|S_i|\\leq 5\\times 10^5"),
+            total(&["S"], 500_000)
+        );
+        assert_eq!(
+            read("S_1, S_2, \\ldots, S_N の長さの総和は 5 \\times 10^5 以下"),
+            total(&["S"], 500_000)
+        );
+        assert_eq!(
+            read("|S_i| + |T_i| の総和は 100 以下"),
+            total(&["S", "T"], 50)
+        );
+        assert!(read("全てのテストケースにおける N の総和は 10^5 以下").is_empty());
+        assert!(read("1 \\leq |S_i| \\leq 10").is_empty());
+    }
+
+    // 式の中の演算子を、文字の選択肢と読まない（E-17）
+    #[test]
+    fn does_not_read_operators_as_characters() {
+        let bases: HashSet<String> = ["N", "A", "S"].map(String::from).into();
+        let read = |line: &str| read_char_sets(&[line.to_string()], &bases);
+        assert!(read("N は 3 \\le N \\le 2 \\times 10^5 - 1 を満たす奇数").is_empty());
+        assert!(read("A_i は 1 \\le A_i < B_i を満たす").is_empty());
+        assert_eq!(read("S は < または >")["S"], ["<", ">"]);
+        assert_eq!(read("S は a, -, # からなる")["S"], ["-", "#"]);
+        let grid = read("S_i =  . または S_i =  # (1 \\le i \\le N)");
+        assert_eq!(grid["S"], [".", "#"]);
+        assert!(!grid.contains_key("N"));
+        assert!(read("A_i < A_j または N < A_i").is_empty());
+    }
+
+    // 長さが N - 1 の列（木の辺など）。`[0] * N - 1` は動かないので、かっこで囲む（E-1）
+    #[test]
+    fn wraps_python_lengths_in_parentheses() {
+        let html = statement(
+            &[
+                "<var>N</var>\n<var>U_1</var> <var>V_1</var>\n<var>\\vdots</var>\n<var>U_{N-1}</var> <var>V_{N-1}</var>\n",
+            ],
+            &["2 \\leq N \\leq 10", "1 \\leq U_i, V_i \\leq N"],
+        );
+        let generated = generate_for(&html, &[], Language::Python).unwrap();
+        assert_eq!(
+            generated.solve,
+            [
+                "N = int(input())",
+                "U = [0] * (N - 1)",
+                "V = [0] * (N - 1)",
+                "for i in range(N - 1):",
+                "    U[i], V[i] = map(int, input().split())",
+            ]
+        );
+    }
+
     #[test]
     fn avoids_python_keywords() {
         // 予約語（if）・作るコードで使う名前（map）・ループの変数（i）とぶつかる
@@ -4212,12 +4573,14 @@ fn main() {
         );
         let generated = generate_for(&html, &[], Language::Cpp).unwrap();
         assert!(
-            generated
-                .notes
-                .contains(&"名前 N が 2 度出てきます。片方の名前を変えてください".to_string()),
+            generated.notes.contains(
+                &"同じ名前が 2 度出てくるので、後のものに番号を付けました：N → N_2".to_string()
+            ),
             "{:?}",
             generated.notes
         );
+        assert_eq!(generated.solve[0], "long long M, N;");
+        assert_eq!(generated.solve[2], "vector<long long> F(M), N_2(M);");
         // Rust では fn・n で別の名前なので、知らせない
         let generated = generate(&html, &[]).unwrap();
         assert!(!generated.notes.iter().any(|note| note.contains("2 度")));

@@ -5,11 +5,14 @@
 // - 作業 1 では、場所の確認までを作る。変換・実行・提出・テストの雛形などは、後の作業で足す
 
 use std::path::{Path, PathBuf};
-use std::sync::OnceLock;
+use std::sync::atomic::AtomicBool;
+use std::sync::{Arc, Mutex, OnceLock};
+use std::time::Duration;
 
 use regex::Regex;
 
 use crate::language::Language;
+use crate::process::{self, Limits, OUTPUT_LIMIT, Outcome};
 use crate::run::Diagnostic;
 use crate::toolchain::Target;
 
@@ -24,6 +27,9 @@ pub const BIN: &str = "main";
 pub struct KpSettings {
     pub kpc: String,
 }
+
+// 1 つのファイルの変換にかける時間の上限。ふつうは 1 秒もかからない。終わらない kpc を待ち続けない（E-5）
+const CONVERT_TIME_LIMIT: Duration = Duration::from_secs(30);
 
 pub const KPC_HINT: &str = "settings.json の kp.kpc に、変換器 kpc の実行ファイルのパスを書いてください（ac_pgc で `cargo build --release` して作る kpc）";
 
@@ -73,10 +79,12 @@ pub fn debug_settings(dir: &Path) -> PathBuf {
 // ライブラリの挿入は、kp では対象外（D-286）
 pub const NO_LIBRARY: &str = "競プロ専用言語（kp）には、ライブラリの挿入はありません";
 
-// 変換した C++ の場所（パッケージの target/ の中。提出のときも同じ場所を使う予定。D-286）
+// 実行・テストのために変換した C++ の場所（パッケージの target/ の中。D-286）
 pub const GENERATED: &str = "target/kp/main.cpp";
 // 画面に見せるために変換した C++ の場所（パッケージの中。実行のビルドが使うものを書き換えないように分ける。D-287）
 const VIEW_DIR: &str = "target/kp/view";
+// 提出のために変換した C++ の場所。実行のビルドの途中で提出しても、ビルドが使うものを書き換えないように分ける（E-25）
+const SUBMIT_GENERATED: &str = "target/kp/submit/main.cpp";
 
 // examples/ の .kp の名前（拡張子を除く。名前の順）。ランダムテストの生成器・愚直解に使う（C++ と同じ。D-287）
 pub fn example_names(dir: &Path) -> Vec<String> {
@@ -113,22 +121,29 @@ fn has_gen(source: &str) -> bool {
 }
 
 // examples/ の .kp を C++ にする。生成器（gen ブロックだけを書くファイル）は gen ブロックを変換する
-pub fn convert_example(kpc: &Path, dir: &Path, name: &str) -> Result<(), ConvertError> {
+pub fn convert_example(
+    kpc: &Path,
+    dir: &Path,
+    name: &str,
+    cancel: &Arc<AtomicBool>,
+) -> Result<(), ConvertError> {
     let source = example_source(name);
     let text = std::fs::read_to_string(dir.join(&source))
         .map_err(|error| ConvertError::Failed(format!("{source} を読めません：{error}")))?;
     let options: &[&str] = if has_gen(&text) { &["--gen"] } else { &[] };
-    convert_file(kpc, dir, options, &source, &example_generated(name))
+    convert_file(kpc, dir, options, &source, &example_generated(name), cancel)
 }
 
-// 画面に見せる C++（場所と中身。D-287）。提出するものと同じ変換。examples/ の生成器は gen ブロックを変換する
+// 1 つの .kp を変換した C++（場所と中身。D-287）。「C++ を見る」と「コードをコピー」に使う。提出するものと同じ変換。examples/ の生成器は gen ブロックを変換する
 pub fn shown_source(kpc: &Path, file: &Path) -> Result<(PathBuf, String), String> {
     let parent = file.parent().ok_or("ファイルの場所が分かりません")?;
     let name = file
         .file_name()
         .and_then(|name| name.to_str())
         .ok_or("ファイルの名前を読めません")?;
-    let in_examples = parent.file_name().is_some_and(|name| name == "examples");
+    // examples という名前のパッケージ（main.kp が中にあり、1 つ上にはない）は、パッケージの examples/ ではない（E-26）
+    let in_examples = parent.file_name().is_some_and(|name| name == "examples")
+        && (parent.with_file_name(SOURCE).is_file() || !parent.join(SOURCE).is_file());
     let (dir, source) = match parent.parent() {
         Some(dir) if in_examples => (dir, format!("examples/{name}")),
         _ => (parent, name.to_string()),
@@ -141,58 +156,159 @@ pub fn shown_source(kpc: &Path, file: &Path) -> Result<(PathBuf, String), String
     };
     let stem = name.strip_suffix(".kp").unwrap_or(name);
     let output = format!("{VIEW_DIR}/{stem}.cpp");
-    convert_file(kpc, dir, options, &source, &output)
+    static VIEW: Mutex<()> = Mutex::new(());
+    let content = convert_and_read(&VIEW, kpc, dir, options, &source, &output)
         .map_err(|error| error.message("kp の変換に失敗しました"))?;
-    let path = dir.join(output);
-    let content =
-        std::fs::read_to_string(&path).map_err(|_| "変換した C++ を読めません".to_string())?;
-    Ok((path, content))
+    Ok((dir.join(output), content))
+}
+
+// 変換して、できた C++ を読む。同じ置き場所を使う変換が重ならないように、読み終わるまで lock を持つ（E-25）
+fn convert_and_read(
+    lock: &Mutex<()>,
+    kpc: &Path,
+    dir: &Path,
+    options: &[&str],
+    source: &str,
+    output: &str,
+) -> Result<String, ConvertError> {
+    // 守っているのはファイルだけなので、前の変換が panic していても続ける
+    let _guard = lock.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+    convert_file(kpc, dir, options, source, output, &Arc::default())?;
+    std::fs::read_to_string(dir.join(output))
+        .map_err(|_| ConvertError::Failed("変換した C++ を読めません".to_string()))
 }
 
 // kp の sample をテストケースに書き出すときの名前の前置き（`kp-sample-<数字>.in/.out`。Phase 50 作業 3。D-286）
 pub const SAMPLE_PREFIX: &str = "kp-sample-";
 
-// kp の sample の書き方（`sample """…""" -> """…"""`）を、入力と期待出力の組にする。
-// 三重引用符の中身の先頭の改行 1 つは書き方の改行なので除く。gen・brute は読まない
+// kp の sample（`sample """…""" -> """…"""`・`sample "…" -> "…"`）を、入力と期待出力の組にする。kpc と同じく、
+// 語の間の空白はなくてもよく、コメントを挟んでもよい。コメントと文字列の中の sample は数えない（E-9・E-10）。gen・brute は読まない
 pub fn sample_cases(source: &str) -> Vec<(String, String)> {
     static SAMPLE: OnceLock<Regex> = OnceLock::new();
-    let sample = SAMPLE
-        .get_or_init(|| Regex::new(r#"(?s)\bsample\s+"""(.*?)"""\s*->\s*"""(.*?)""""#).unwrap());
+    let sample = SAMPLE.get_or_init(|| Regex::new(r"\bsample\b").unwrap());
+    let masked = crate::input_kp::mask(source);
     sample
-        .captures_iter(source)
-        .map(|found| {
-            (
-                without_first_newline(&found[1]),
-                without_first_newline(&found[2]),
-            )
+        .find_iter(&masked)
+        .filter_map(|found| {
+            let (input, rest) = string_literal(skip_gap(&source[found.end()..]))?;
+            let (output, _) = string_literal(skip_gap(skip_gap(rest).strip_prefix("->")?))?;
+            Some((input, output))
         })
         .collect()
+}
+
+// 先頭の空白・改行とコメント（ブロックは入れ子にできる）を除く
+fn skip_gap(text: &str) -> &str {
+    let mut rest = text.trim_start();
+    loop {
+        if rest.starts_with("//") {
+            rest = rest.find('\n').map_or("", |n| &rest[n..]);
+        } else if rest.starts_with("/*") {
+            let mut depth = 0;
+            let mut end = rest.len();
+            let mut at = 0;
+            while let Some(n) = rest[at..].find(['/', '*']) {
+                at += n;
+                if rest[at..].starts_with("/*") {
+                    depth += 1;
+                    at += 2;
+                } else if rest[at..].starts_with("*/") {
+                    depth -= 1;
+                    at += 2;
+                    if depth == 0 {
+                        end = at;
+                        break;
+                    }
+                } else {
+                    at += 1;
+                }
+            }
+            rest = &rest[end..];
+        } else {
+            return rest;
+        }
+        rest = rest.trim_start();
+    }
+}
+
+// 先頭の文字列の中身と、その後ろ。`"""…"""` は書いたとおりで、先頭の改行 1 つは書き方の改行なので除く。
+// `"…"` は 1 行で、kpc と同じエスケープを戻す
+fn string_literal(text: &str) -> Option<(String, &str)> {
+    if let Some(body) = text.strip_prefix("\"\"\"") {
+        let end = body.find("\"\"\"")?;
+        return Some((without_first_newline(&body[..end]), &body[end + 3..]));
+    }
+    let body = text.strip_prefix('"')?;
+    let mut value = String::new();
+    let mut chars = body.char_indices();
+    while let Some((at, c)) = chars.next() {
+        match c {
+            '"' => return Some((value, &body[at + 1..])),
+            '\n' => return None,
+            '\\' => value.push(match chars.next()?.1 {
+                'n' => '\n',
+                't' => '\t',
+                'r' => '\r',
+                '0' => '\0',
+                c @ ('\\' | '"' | '\'') => c,
+                _ => return None,
+            }),
+            c => value.push(c),
+        }
+    }
+    None
 }
 
 fn without_first_newline(text: &str) -> String {
     text.strip_prefix('\n').unwrap_or(text).to_string()
 }
 
-// main.kp の sample を test/kp-sample-N.in・.out に書き出す（作り直す）。書いた数を返す。
-// 書き出すのは kp-sample-N のファイルだけで、ほかのファイルは消さない
+// IDE が書き出した sample のファイル（`kp-sample-<数字>.in`・`.out`）の名前か。`kp-sample-memo.in` などは利用者のもの（E-4）
+fn is_sample_file(name: &str) -> bool {
+    name.strip_prefix(SAMPLE_PREFIX)
+        .and_then(|rest| {
+            rest.strip_suffix(".in")
+                .or_else(|| rest.strip_suffix(".out"))
+        })
+        .is_some_and(|number| !number.is_empty() && number.bytes().all(|b| b.is_ascii_digit()))
+}
+
+// main.kp の sample を、テストケースのフォルダ（test/。test/main/ があればそちら。E-11）の kp-sample-N.in・.out に
+// 書き出す（作り直す）。書いた数を返す。書き出すのは kp-sample-N のファイルだけで、ほかのファイルは消さない
 pub fn write_sample_cases(dir: &Path) -> Result<usize, String> {
     let source = std::fs::read_to_string(dir.join(SOURCE))
         .map_err(|error| format!("main.kp を読めません：{error}"))?;
     let cases = sample_cases(&source);
-    let test = dir.join("test");
-    if std::fs::symlink_metadata(&test).is_ok_and(|meta| meta.file_type().is_symlink()) {
+    let is_link = |path: &Path| {
+        std::fs::symlink_metadata(path).is_ok_and(|meta| meta.file_type().is_symlink())
+    };
+    let direct = dir.join("test");
+    if is_link(&direct) {
         return Err("test/ がリンクなので、kp の sample を書き出しません".to_string());
+    }
+    let test = crate::toolchain::test_dir(dir, &[BIN.to_string()], BIN)
+        .dir
+        .unwrap_or_else(|| direct.clone());
+    if is_link(&test) {
+        return Err(format!(
+            "test/{BIN}/ がリンクなので、kp の sample を書き出しません"
+        ));
     }
     std::fs::create_dir_all(&test)
         .map_err(|error| format!("テストケースのフォルダを作れません：{error}"))?;
-    // 前に書き出したものを消す（番号が減ったときに古いものが残らないように）
-    for entry in std::fs::read_dir(&test).into_iter().flatten().flatten() {
-        let name = entry.file_name().to_string_lossy().into_owned();
-        let generated =
-            name.starts_with(SAMPLE_PREFIX) && (name.ends_with(".in") || name.ends_with(".out"));
-        if generated && entry.path().is_file() {
-            std::fs::remove_file(entry.path())
-                .map_err(|error| format!("「{name}」を消せません：{error}"))?;
+    // 前に書き出したものを消す（番号が減ったときに古いものが残らないように）。test/main/ を使うときは、前に test/ の直下に
+    // 書き出したものも消す
+    let mut folders = vec![&test];
+    if test != direct {
+        folders.push(&direct);
+    }
+    for folder in folders {
+        for entry in std::fs::read_dir(folder).into_iter().flatten().flatten() {
+            let name = entry.file_name().to_string_lossy().into_owned();
+            if is_sample_file(&name) && entry.path().is_file() {
+                std::fs::remove_file(entry.path())
+                    .map_err(|error| format!("「{name}」を消せません：{error}"))?;
+            }
         }
     }
     for (index, (input, output)) in cases.iter().enumerate() {
@@ -217,6 +333,8 @@ pub enum ConvertError {
         output: String,
     },
     Failed(String),
+    // 「停止」で止めた
+    Stopped,
 }
 
 impl ConvertError {
@@ -232,31 +350,39 @@ impl ConvertError {
                     .join("\n")
             ),
             ConvertError::Failed(message) => message,
+            ConvertError::Stopped => "変換を止めました".to_string(),
         }
     }
 }
 
-// 変換して、変換した C++ の中身を返す。提出とコピーで同じ（Phase 50 作業 4）。失敗の理由は、そのまま見せられる文にする
+// 変換して、変換した C++ の中身を返す。提出に使う（Phase 50 作業 4。コピーは、開いているファイルを変換する shown_source）。失敗の理由は、そのまま見せられる文にする
 pub fn converted_source(kpc: &Path, dir: &Path) -> Result<String, String> {
-    convert(kpc, dir, false).map_err(|error| error.message("kp の変換に失敗したので送りません"))?;
-    std::fs::read_to_string(dir.join(GENERATED))
-        .map_err(|_| "変換した C++ を読めません".to_string())
+    static SUBMIT: Mutex<()> = Mutex::new(());
+    convert_and_read(&SUBMIT, kpc, dir, &[], SOURCE, SUBMIT_GENERATED)
+        .map_err(|error| error.message("kp の変換に失敗したので送りません"))
 }
 
 // debug が真なら `kpc build --debug`（#line と、デバッグ用の設定を出す）。偽なら提出用（#line なし）
-pub fn convert(kpc: &Path, dir: &Path, debug: bool) -> Result<(), ConvertError> {
+pub fn convert(
+    kpc: &Path,
+    dir: &Path,
+    debug: bool,
+    cancel: &Arc<AtomicBool>,
+) -> Result<(), ConvertError> {
     let options: &[&str] = if debug { &["--debug"] } else { &[] };
-    convert_file(kpc, dir, options, SOURCE, GENERATED)
+    convert_file(kpc, dir, options, SOURCE, GENERATED, cancel)
 }
 
 // kp の 1 ファイルを C++ にする（`kpc build <options> -o <generated> <source>`）。dir はパッケージのディレクトリで、
-// source・generated はそこからの相対。出力は作り直す（前の結果を残さない）。変換できないときは、kpc の出力の診断を返す
+// source・generated はそこからの相対。出力は作り直す（前の結果を残さない）。変換できないときは、kpc の出力の診断を返す。
+// cancel が true になるか、CONVERT_TIME_LIMIT を過ぎたら止める
 fn convert_file(
     kpc: &Path,
     dir: &Path,
     options: &[&str],
     source: &str,
     generated: &str,
+    cancel: &Arc<AtomicBool>,
 ) -> Result<(), ConvertError> {
     let output = dir.join(generated);
     if let Some(parent) = output.parent() {
@@ -265,23 +391,42 @@ fn convert_file(
         })?;
     }
     let _ = std::fs::remove_file(&output);
-    let run = std::process::Command::new(kpc)
+    let mut command = std::process::Command::new(kpc);
+    command
         .current_dir(dir)
         .arg("build")
         .args(options)
-        .args(["-o", generated, source])
-        .output()
+        .args(["-o", generated, source]);
+    let limits = Limits {
+        time: Some(CONVERT_TIME_LIMIT),
+        output: OUTPUT_LIMIT,
+        memory: None,
+    };
+    let run = process::run(command, None, &limits, cancel, |_, _| {})
         .map_err(|error| ConvertError::Failed(format!("kpc を動かせません：{error}")))?;
     let text = String::from_utf8_lossy(&run.stderr).into_owned();
-    if run.status.success() && output.is_file() {
-        return Ok(());
-    }
+    let status = match run.outcome {
+        Outcome::Exited(0) if output.is_file() => return Ok(()),
+        Outcome::Exited(code) => format!("終了コード {code}"),
+        Outcome::Signaled(signal) => format!("シグナル {signal}"),
+        Outcome::Stopped => return Err(ConvertError::Stopped),
+        Outcome::TimedOut => {
+            return Err(ConvertError::Failed(format!(
+                "kpc の変換が {} 秒で終わらないので止めました",
+                CONVERT_TIME_LIMIT.as_secs()
+            )));
+        }
+        Outcome::OutputLimit(_) => {
+            return Err(ConvertError::Failed(
+                "kpc の出力が多すぎるので止めました".to_string(),
+            ));
+        }
+    };
     let items = parse_diagnostics(&text);
     if items.is_empty() {
         let head: String = text.lines().take(5).collect::<Vec<_>>().join("\n");
         return Err(ConvertError::Failed(format!(
-            "kpc が変換できませんでした（{}）：{head}",
-            run.status
+            "kpc が変換できませんでした（{status}）：{head}"
         )));
     }
     Err(ConvertError::Diagnostics {
@@ -355,7 +500,7 @@ mod tests {
         assert!(parse_diagnostics("kpc: 何か\n").is_empty());
     }
 
-    // 変換した C++ を返す（提出とコピーで使う）。kpc は KPC_TEST_KPC で渡したときだけ動かす
+    // 変換した C++ を返す（提出で使う）。kpc は KPC_TEST_KPC で渡したときだけ動かす
     #[test]
     fn returns_the_converted_cpp() {
         let Some(kpc) = std::env::var_os("KPC_TEST_KPC") else {
@@ -367,7 +512,14 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         std::fs::write(dir.join(SOURCE), "read N: int\nprint(N)\n").unwrap();
+        // 実行のビルドが使う C++ は書き換えない（E-25）
+        std::fs::create_dir_all(dir.join("target/kp")).unwrap();
+        std::fs::write(dir.join(GENERATED), "build\n").unwrap();
         let source = converted_source(std::path::Path::new(&kpc), &dir).unwrap();
+        assert_eq!(
+            std::fs::read_to_string(dir.join(GENERATED)).unwrap(),
+            "build\n"
+        );
         assert!(source.contains("int main()"));
         // 元の kp の文が、コメントとして残っている
         assert!(source.contains("// print(N)"));
@@ -407,9 +559,59 @@ mod tests {
         // 生成器は gen ブロックを変換する（seed の引数を読む main になる）
         let (_, source) = shown_source(kpc, &dir.join("examples/gen.kp")).unwrap();
         assert!(source.contains("argv[1]"));
+        // main.kp でないファイルは、そのファイルを変換する（「コードをコピー」。E-6）
+        std::fs::write(dir.join("other.kp"), "print(12345)\n").unwrap();
+        std::fs::write(dir.join("examples/naive.kp"), "print(67890)\n").unwrap();
+        for (name, text) in [("other.kp", "12345"), ("examples/naive.kp", "67890")] {
+            let (_, source) = shown_source(kpc, &dir.join(name)).unwrap();
+            assert!(source.contains(&format!("// print({text})")), "{name}");
+        }
+        assert!(!dir.join("examples/target").exists());
+        // 続けて押しても、互いの C++ を消さない（E-25）
+        std::thread::scope(|scope| {
+            for _ in 0..4 {
+                scope.spawn(|| {
+                    let (_, source) = shown_source(kpc, &dir.join(SOURCE)).unwrap();
+                    assert!(source.contains("int main()"));
+                });
+            }
+        });
+        // examples という名前のパッケージは、その中に置く（E-26）
+        let package = dir.join("contest/examples");
+        std::fs::create_dir_all(&package).unwrap();
+        std::fs::write(package.join(SOURCE), "print(1)\n").unwrap();
+        let (path, _) = shown_source(kpc, &package.join(SOURCE)).unwrap();
+        assert_eq!(path, package.join("target/kp/view/main.cpp"));
+        assert!(!dir.join("contest/target").exists());
         std::fs::write(dir.join(SOURCE), "print(N +)\n").unwrap();
         let error = shown_source(kpc, &dir.join(SOURCE)).unwrap_err();
         assert!(error.starts_with("kp の変換に失敗しました"), "{error}");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    // 終わらない kpc を「停止」で止められる（E-5）。子のプロセスも残さない
+    #[test]
+    fn stops_a_converter_that_does_not_end() {
+        use std::os::unix::fs::PermissionsExt;
+        use std::sync::atomic::Ordering;
+        let dir =
+            std::env::temp_dir().join(format!("atcoder-studio-kp-stop-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let kpc = dir.join("kpc");
+        std::fs::write(&kpc, "#!/bin/sh\nsleep 25\n").unwrap();
+        std::fs::set_permissions(&kpc, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let cancel = Arc::new(AtomicBool::new(false));
+        let stop = cancel.clone();
+        let started = std::time::Instant::now();
+        let stopper = std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(300));
+            stop.store(true, Ordering::SeqCst);
+        });
+        let result = convert(&kpc, &dir, false, &cancel);
+        stopper.join().unwrap();
+        assert!(matches!(result, Err(ConvertError::Stopped)));
+        assert!(started.elapsed() < Duration::from_secs(10));
         let _ = std::fs::remove_dir_all(&dir);
     }
 
@@ -459,7 +661,47 @@ mod tests {
             std::fs::read_to_string(dir.join("test/sample-1.in")).unwrap(),
             "AtCoder\n"
         );
+        // 数字でない名前は利用者のファイルなので、消さない（E-4）
+        std::fs::write(dir.join("test/kp-sample-memo.in"), "memo\n").unwrap();
+        // test/main/ があれば、そちらに書き出し、前に test/ の直下に書き出したものは消す（E-11）
+        std::fs::create_dir_all(dir.join("test/main")).unwrap();
+        assert_eq!(write_sample_cases(&dir), Ok(2));
+        assert!(dir.join("test/main/kp-sample-2.in").is_file());
+        assert!(!dir.join("test/kp-sample-2.in").exists());
+        assert!(dir.join("test/kp-sample-memo.in").is_file());
+        assert!(dir.join("test/sample-1.in").is_file());
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    // kpc が受け付ける書き方を読む（E-10）。コメントと文字列の中のものは読まない（E-9）
+    #[test]
+    fn reads_samples_as_kpc_does() {
+        let case = |input: &str, output: &str| vec![(input.to_string(), output.to_string())];
+        for (source, expected) in [
+            (
+                "sample\"\"\"\n1\n\"\"\"->\"\"\"\n2\n\"\"\"\n",
+                case("1\n", "2\n"),
+            ),
+            (
+                "sample /* a /* b */ */ \"\"\"1\"\"\" /* x */ -> // y\n\"\"\"2\"\"\"\n",
+                case("1", "2"),
+            ),
+            (
+                "sample \"1 2\\n\\\"a\\\"\" -> \"3\"\n",
+                case("1 2\n\"a\"", "3"),
+            ),
+            (
+                "// sample \"\"\"\n// 1\n// \"\"\" -> \"\"\"\n// 2\n// \"\"\"\nprint(1)\n",
+                Vec::new(),
+            ),
+            (
+                "/* sample \"\"\"1\"\"\" -> \"\"\"2\"\"\" */\nlet s = \"sample \"\n",
+                Vec::new(),
+            ),
+            ("sample = 3\nsamples \"1\" -> \"2\"\n", Vec::new()),
+        ] {
+            assert_eq!(sample_cases(source), expected, "{source}");
+        }
     }
 
     #[test]

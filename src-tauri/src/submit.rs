@@ -547,7 +547,7 @@ pub fn prepare_cpp(
 }
 
 // kp の main.kp を提出する（Phase 50 作業 4。D-286）。kpc で C++ にして、その C++ を送る。
-// 送るのは変換した C++（target/kp/main.cpp）。ファイルの名前と、変更の確かめは main.kp で行う。
+// 送るのは変換した C++（target/kp/submit/main.cpp）。ファイルの名前と、変更の確かめは main.kp で行う。
 // 変換できないときは送らない（診断を理由に出す）。check は変換した C++ の文法の確かめ（ACL と同じ場所を使う）
 pub fn prepare_kp(
     root: &Path,

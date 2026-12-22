@@ -335,6 +335,8 @@ pub struct CaseResult {
     pub elapsed_ms: Option<u64>,
     // 画面に出す分（それぞれ先頭 DISPLAY_LIMIT まで）
     pub input: String,
+    // 入力が DISPLAY_LIMIT を超えていて、input が先頭だけか（「グラフで見る」で、切れた入力を描かない。E-14）
+    pub input_truncated: bool,
     pub expected: Option<String>,
     pub actual: String,
     pub stderr: String,
@@ -826,7 +828,7 @@ fn prepare_kp<T>(
         format!("\n変換しています…（main.kp → {}）\n", crate::kp::GENERATED),
     );
     // デバッグ（release が偽）は、kpc のデバッグ用の変換（#line と、デバッグ用の設定）にする（Phase 50 作業 5）
-    converted_kp(crate::kp::convert(&kpc, dir, !release), channel)?;
+    converted_kp(crate::kp::convert(&kpc, dir, !release, cancel), channel)?;
     for name in &wanted_examples {
         info(
             channel,
@@ -836,7 +838,7 @@ fn prepare_kp<T>(
                 crate::kp::example_generated(name)
             ),
         );
-        converted_kp(crate::kp::convert_example(&kpc, dir, name), channel)?;
+        converted_kp(crate::kp::convert_example(&kpc, dir, name, cancel), channel)?;
     }
 
     info(channel, "\nビルドしています…\n");
@@ -937,6 +939,10 @@ fn converted_kp(
             Err(Finish::CompileError)
         }
         Err(crate::kp::ConvertError::Failed(message)) => Err(Finish::Failed { message }),
+        Err(crate::kp::ConvertError::Stopped) => {
+            info(channel, format!("変換を止めました。{NOT_CHECKED}\n"));
+            Err(Finish::BuildStopped)
+        }
     }
 }
 
@@ -1459,16 +1465,26 @@ fn run_case(
     )?;
     let verdict = verdict_of(&result, expected.as_deref(), settings);
     let completed = matches!(result.outcome, Outcome::Exited(0)) && !result.output_left_open;
+    // kp の sample から作ったケースは、テストのたびに作り直すので、保存しても残らない（E-4）
+    let save_blocked = if name.starts_with(crate::kp::SAMPLE_PREFIX) {
+        Some(
+            "main.kp の sample から作ったケースなので、保存できません（main.kp の sample を直してください）"
+                .to_string(),
+        )
+    } else {
+        save_block_reason(completed, &result.stdout)
+    };
     Ok(CaseResult {
         name,
         verdict,
         elapsed_ms: Some(millis(result.elapsed)),
         input: shown(&input_bytes),
+        input_truncated: input_bytes.len() > DISPLAY_LIMIT,
         expected: expected.as_deref().map(shown),
         actual: shown(&result.stdout),
         stderr: shown(&result.stderr),
         out_file: relative(dir, &expected_path),
-        save_blocked: save_block_reason(completed, &result.stdout),
+        save_blocked,
         memory_kib: result.max_rss_bytes.map(|bytes| bytes.div_ceil(1024)),
         interaction: None,
     })
@@ -1574,6 +1590,7 @@ fn test_target(
                         verdict: Verdict::NotRun,
                         elapsed_ms: None,
                         input: String::new(),
+                        input_truncated: false,
                         expected: None,
                         actual: String::new(),
                         stderr: String::new(),
@@ -1931,6 +1948,16 @@ mod tests {
             log.lock().unwrap()
         );
         assert!(dir.join("test/kp-sample-3.out").is_file());
+        // sample から作ったケースは、期待出力として保存できない（E-4）
+        let case = run_case(
+            &dir,
+            &Program::native(cpp::output_path(&dir, true)),
+            &dir.join("test/kp-sample-1.in"),
+            &TestSettings::default(),
+            &cancel,
+        )
+        .unwrap();
+        assert!(case.save_blocked.unwrap().contains("main.kp の sample"));
         log.lock().unwrap().clear();
 
         // 誤りのあるプログラム：変換で止まり、kpc の診断が一覧に出る（ビルドはしない）

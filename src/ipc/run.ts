@@ -132,6 +132,8 @@ export type CaseResult = {
   verdict: Verdict;
   elapsedMs: number | null;
   input: string;
+  // 入力が大きいので、input は先頭だけ（E-14）
+  inputTruncated: boolean;
   expected: string | null;
   actual: string;
   stderr: string;

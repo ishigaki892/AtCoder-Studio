@@ -187,16 +187,25 @@ export function useTabs(onError: (message: string) => void, onSaved?: (path: str
     activate(uri);
   }
 
-  // ファイルを読み直し、タブの内容を入れ替える（未保存の編集は捨てる）
-  async function reload(path: string) {
+  // ファイルを読み直し、タブの内容を入れ替える（呼んだときの未保存の編集は捨てる）。入れ替えたら true。
+  // 読んでいる間に編集されたら、入れ替えない（打った文字を消さない。E-3）。タブは古い更新日時のまま未保存なので、
+  // 次の保存のときに、再読み込みか上書きかを聞く（D-038）
+  async function reload(path: string): Promise<boolean> {
+    const before = states.current.get(path)?.doc;
     try {
       const { content, stamp } = await readTabFile(path);
+      // 読んでいる間に閉じたタブは、戻さない
+      if (states.current.get(path)?.doc !== before || !find(path)) {
+        return false;
+      }
       const { text, format } = fromFileContent(content);
       clearTimer(path);
       states.current.set(path, createEditorState(text, { snippets: path.endsWith(".rs") || isCppPath(path) || isPythonPath(path) || isKpPath(path), path }));
       patch(path, { format, stamp, dirty: false });
+      return true;
     } catch (e) {
       onError(String(e));
+      return false;
     }
   }
 
@@ -213,8 +222,8 @@ export function useTabs(onError: (message: string) => void, onSaved?: (path: str
     if (result.kind === "conflict") {
       // 外部で変更されていた。未保存の編集があるので、再読み込みか上書きかを選んでもらう（D-038）
       if (await ask(baseName(path))) {
-        await reload(path);
-        return true;
+        // 読み直せなければ、保存できなかったものとして扱う（閉じるときに、編集を黙って捨てない）
+        return reload(path);
       }
       return writeOnce(path, true);
     }

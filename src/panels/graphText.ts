@@ -27,11 +27,18 @@ export const MAX_EDGES = 2000;
 
 type Rows = string[][];
 
-// 行ごとに、空白で区切った語に分ける（空の行は、行の番号を保つために空の配列で残す）
+// 先頭の空行の数。頭の行（N）は、その次の行から読む。画面に出す行の番号には、これを足す（E-15）
+function leadingBlankLines(text: string): number {
+  const first = text.split("\n").findIndex((line) => line.trim() !== "");
+  return Math.max(first, 0);
+}
+
+// 先頭の空行を除き、行ごとに、空白で区切った語に分ける（間の空の行は、行の番号を保つために空の配列で残す）
 function toRows(text: string): Rows {
   return text
     .trimEnd()
     .split("\n")
+    .slice(leadingBlankLines(text))
     .map((line) => line.split(/\s+/).filter((word) => word !== ""));
 }
 
@@ -216,9 +223,16 @@ function guessStart(rows: Rows, format: GraphFormat): number {
 // 読み方を決める。利用者が直したもの（overrides）はそのまま使い、ほかは入力から推測する
 export function resolveOptions(text: string, overrides: Partial<GraphOptions>): GraphOptions {
   const rows = toRows(text);
+  const lead = leadingBlankLines(text);
   const guessed = guessShape(rows);
   const format = overrides.format ?? guessed.format;
-  const startLine = overrides.startLine ?? (format === guessed.format ? guessed.startLine : guessStart(rows, format));
+  // rows の中の行の番号（先頭の空行を除いたもの）
+  const startLine =
+    overrides.startLine !== undefined
+      ? Math.max(overrides.startLine - lead, 1)
+      : format === guessed.format
+        ? guessed.startLine
+        : guessStart(rows, format);
   const { n, m } = header(rows);
   let directed = false;
   let weighted = false;
@@ -245,7 +259,7 @@ export function resolveOptions(text: string, overrides: Partial<GraphOptions>): 
   }
   return {
     format,
-    startLine,
+    startLine: startLine + lead,
     directed: overrides.directed ?? directed,
     weighted: overrides.weighted ?? weighted,
     base: overrides.base ?? base,
@@ -262,7 +276,9 @@ export function readGraph(text: string, options: GraphOptions): ReadResult {
   if (n > MAX_VERTICES) {
     return fail(`頂点が ${n} 個あります。描けるのは ${MAX_VERTICES} 個までです`);
   }
-  const { format, base, startLine, directed, weighted } = options;
+  const { format, base, directed, weighted } = options;
+  const lead = leadingBlankLines(text);
+  const startLine = options.startLine - lead;
   const edges: GraphEdge[] = [];
   // 頂点の番号を 0 からの番号に直す。範囲の外なら null
   const vertex = (word: string | undefined): number | null => {
@@ -283,19 +299,19 @@ export function readGraph(text: string, options: GraphOptions): ReadResult {
       const line = startLine + i;
       const row = rows[line - 1];
       if (!row) {
-        return fail(`辺は ${count} 本のはずですが、${startLine} 行目から ${i} 本しかありません`);
+        return fail(`辺は ${count} 本のはずですが、${startLine + lead} 行目から ${i} 本しかありません`);
       }
       const from = vertex(row[0]);
       const to = vertex(row[1]);
       if (from === null || to === null) {
-        return fail(`${line} 行目「${shorten(row)}」の初めの 2 つを、${range}として読めません`);
+        return fail(`${line + lead} 行目「${shorten(row)}」の初めの 2 つを、${range}として読めません`);
       }
       edges.push({ from, to, label: weighted && row.length > 2 ? row.slice(2).join(" ") : null });
     }
   } else if (format === "parents") {
     const row = rows[startLine - 1] ?? [];
     if (row.length !== n - 1 && row.length !== n) {
-      return fail(`${startLine} 行目の数は ${row.length} 個です。${n - 1} 個（親 P_2…P_N）か ${n} 個（A_1…A_N）が要ります`);
+      return fail(`${startLine + lead} 行目の数は ${row.length} 個です。${n - 1} 個（親 P_2…P_N）か ${n} 個（A_1…A_N）が要ります`);
     }
     const isNone = (word: string) => word === "-1" || (base === 1 && word === "0");
     // N 個で、どこも指さないもの（根）があれば親の列、なければ行き先の列（i から A_i への辺）
@@ -307,7 +323,7 @@ export function readGraph(text: string, options: GraphOptions): ReadResult {
       }
       const other = vertex(row[i]);
       if (other === null) {
-        return fail(`${startLine} 行目の ${i + 1} 個目「${row[i]}」を、${range}として読めません`);
+        return fail(`${startLine + lead} 行目の ${i + 1} 個目「${row[i]}」を、${range}として読めません`);
       }
       const self = i + offset;
       edges.push(parents ? { from: other, to: self, label: null } : { from: self, to: other, label: null });
@@ -317,7 +333,7 @@ export function readGraph(text: string, options: GraphOptions): ReadResult {
     for (let i = 0; i < n; i++) {
       const row = matrixCells(rows[startLine - 1 + i], n);
       if (row === null) {
-        return fail(`${startLine + i} 行目を、行列の ${n} 個の値として読めません`);
+        return fail(`${startLine + i + lead} 行目を、行列の ${n} 個の値として読めません`);
       }
       cells.push(row);
     }

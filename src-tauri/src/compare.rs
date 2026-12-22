@@ -168,15 +168,30 @@ fn whitespace_equal(expected: &str, actual: &str) -> bool {
         && (!ends(expected) || ends(actual))
 }
 
-// 浮動小数点：各語を比べる。両方が数なら、指定した誤差のどちらかの範囲内で正解。数でない語は完全一致
+// 整数の語（符号と数字だけ）を、符号と先頭の 0 をそろえて返す。整数でなければ None
+fn integer(word: &str) -> Option<(bool, &str)> {
+    let (negative, digits) = match word.strip_prefix('-') {
+        Some(rest) => (true, rest),
+        None => (false, word.strip_prefix('+').unwrap_or(word)),
+    };
+    if digits.is_empty() || !digits.bytes().all(|b| b.is_ascii_digit()) {
+        return None;
+    }
+    let digits = digits.trim_start_matches('0');
+    Some((negative && !digits.is_empty(), digits))
+}
+
+// 浮動小数点：各語を比べる。両方が数なら、指定した誤差のどちらかの範囲内で正解。数でない語は完全一致。
+// 両方が整数なら、誤差を使わずに比べる（小数と一緒に出す個数などの間違いを見逃さない。f64 で表せない大きさの整数も。E-22）
 fn float_equal(expected: &str, actual: &str, abs: Option<f64>, rel: Option<f64>) -> bool {
     let expected = tokens(expected);
     let actual = tokens(actual);
     expected.len() == actual.len()
-        && expected
-            .iter()
-            .zip(&actual)
-            .all(|(e, a)| match (e.parse::<f64>(), a.parse::<f64>()) {
+        && expected.iter().zip(&actual).all(|(e, a)| {
+            if let (Some(e), Some(a)) = (integer(e), integer(a)) {
+                return e == a;
+            }
+            match (e.parse::<f64>(), a.parse::<f64>()) {
                 (Ok(e_value), Ok(a_value)) if e_value.is_finite() && a_value.is_finite() => {
                     let diff = (e_value - a_value).abs();
                     abs.is_some_and(|abs| diff <= abs)
@@ -184,7 +199,8 @@ fn float_equal(expected: &str, actual: &str, abs: Option<f64>, rel: Option<f64>)
                         || e == a
                 }
                 _ => e == a,
-            })
+            }
+        })
 }
 
 // 比べた結果。None は「比較不可・目視確認」
@@ -249,6 +265,21 @@ mod tests {
         assert_eq!(judge(&both, b"0.5\n", b"0.51\n"), Some(false));
         // 大きい値は相対誤差で正解
         assert_eq!(judge(&both, b"1000000\n", b"1000000.5\n"), Some(true));
+        // 両方が整数なら、誤差を使わない（E-22）
+        for (expected, actual, equal) in [
+            ("1000000007", "1000000008", false),
+            ("9007199254740993", "9007199254740992", false),
+            ("3 0.5", "3 0.5000001", true),
+            ("0 -5", "-0 -05", true),
+            ("3", "3.0000001", true),
+            ("3.0", "3", true),
+        ] {
+            assert_eq!(
+                judge(&both, expected.as_bytes(), actual.as_bytes()),
+                Some(equal),
+                "{expected} {actual}"
+            );
+        }
         // 数でない語は完全一致
         assert_eq!(judge(&both, b"Yes 0.5\n", b"Yes 0.5\n"), Some(true));
         assert_eq!(judge(&both, b"Yes 0.5\n", b"No 0.5\n"), Some(false));

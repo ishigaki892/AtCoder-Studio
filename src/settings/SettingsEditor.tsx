@@ -2,7 +2,7 @@
 // 上に「設定の検索」、左に分類の木、右に分類の見出しと項目（太字の名前・settings.json の名前・説明・部品）を縦に並べる。
 // 変えたらすぐ画面に出し（色・表示の試し見）、変えるのが止まってから 0.5 秒後に settings.json に書く（順番に 1 つずつ）。
 // 提出の確認を省く設定の OS の確認（D-162）でキャンセルしたら、元に戻す。外で settings.json が変わったら読み直す（D-159）
-import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { type MutableRefObject, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { ONLINE } from "../edition";
 import { applyAppearance, baseColor, COLOR_GROUPS, splitColor } from "../appearance";
 import {
@@ -62,6 +62,8 @@ type Props = {
   resetSeq: number;
   // 中央のほかのタブが手前で、隠れている（C-8）
   hidden: boolean;
+  // アプリを終える前に、待っている保存をすぐ行う関数を入れる（E-7）。保存できなかったら false を返す
+  flushRef: MutableRefObject<(() => Promise<boolean>) | null>;
   onSaved: (
     appearance: Appearance,
     submit: SubmitSettings,
@@ -178,18 +180,28 @@ function SettingsEditor(props: Props) {
   const timer = useRef<ReturnType<typeof setTimeout> | null>(null);
   const saving = useRef(false);
   const pending = useRef(false);
+  // 送っている保存と、保存に失敗したままの変更があるか
+  const running = useRef<Promise<boolean>>(Promise.resolve(true));
+  const failed = useRef(false);
   const onSavedRef = useRef(props.onSaved);
   onSavedRef.current = props.onSaved;
   const onReloadRef = useRef(props.onReload);
   onReloadRef.current = props.onReload;
 
   // 保存する。保存の途中で変わったら、終わってからもう一度保存する（順番に 1 つずつ）
-  async function flush() {
+  // 保存できたら true
+  function flush(): Promise<boolean> {
     if (saving.current) {
       pending.current = true;
-      return;
+      return running.current;
     }
     saving.current = true;
+    running.current = saveLatest();
+    return running.current;
+  }
+
+  async function saveLatest(): Promise<boolean> {
+    failed.current = false;
     try {
       do {
         pending.current = false;
@@ -234,8 +246,11 @@ function SettingsEditor(props: Props) {
           v.followDraft,
         );
       } while (pending.current);
+      return true;
     } catch (e) {
+      failed.current = true;
       setNotice(String(e));
+      return false;
     } finally {
       saving.current = false;
     }
@@ -251,6 +266,16 @@ function SettingsEditor(props: Props) {
     }, SAVE_DELAY_MS);
   }
 
+  // アプリを終える前に App が呼ぶ。待っている変更・失敗したままの変更があれば保存し、送っている保存を待つ
+  props.flushRef.current = () => {
+    if (timer.current !== null) {
+      clearTimeout(timer.current);
+      timer.current = null;
+      return flush();
+    }
+    return failed.current ? flush() : running.current;
+  };
+
   // タブを閉じたときに、まだ保存していない変更があれば、すぐ保存する
   useEffect(
     () => () => {
@@ -259,6 +284,8 @@ function SettingsEditor(props: Props) {
         timer.current = null;
         void flush();
       }
+      // 閉じたあとは、送っている保存を待つだけにする（失敗した古い中身を、後から書かない）
+      props.flushRef.current = () => (saving.current ? running.current : Promise.resolve(true));
     },
     [],
   );

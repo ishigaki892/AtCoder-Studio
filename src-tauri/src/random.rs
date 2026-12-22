@@ -461,6 +461,7 @@ fn report_failure(
             verdict,
             elapsed_ms: Some(millis(result.elapsed)),
             input: shown(input),
+            input_truncated: input.len() > crate::run::DISPLAY_LIMIT,
             expected: Some(shown(expected)),
             actual: shown(&result.stdout),
             stderr: shown(&result.stderr),

@@ -5,6 +5,7 @@
 import { useEffect, useRef, useState } from "react";
 import { ONLINE } from "../edition";
 import type { ProblemId } from "../ipc/problem";
+import { memoDraftOf, saveMemoDrafts, setMemoDraft, unsavedMemos } from "./memoDrafts";
 import { memoProblems, MEMO_LIMIT, type ProblemMarks, type RetryRow } from "../ipc/problemMarks";
 
 type Props = {
@@ -49,30 +50,23 @@ export function MemoEditor({
   const [text, setText] = useState("");
   const [error, setError] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
-  // まだ保存していない書きかけ（問題 ID と中身）。問題を切り替える・閉じるときに先に保存する
-  const pending = useRef<{ id: string; memo: string } | null>(null);
   const timer = useRef<number | null>(null);
-  // 送っている保存（保存は 1 つずつ、書いた順に送る。古い中身が後から書かれないように。B-9）
-  const inflight = useRef<Promise<void>>(Promise.resolve());
 
+  // 書きかけ（memoDrafts.ts）を保存する。失敗したものは残り、次のときに送り直す（E-8）
   async function flush() {
     if (timer.current !== null) {
       window.clearTimeout(timer.current);
       timer.current = null;
     }
-    const next = pending.current;
-    pending.current = null;
-    if (!next) {
+    if (unsavedMemos().length === 0) {
       return;
     }
     setSaving(true);
-    const run = inflight.current.then(() => onSave(next.id, next.memo));
-    inflight.current = run.catch(() => {});
     try {
-      await run;
+      await saveMemoDrafts(onSave);
       setError(null);
     } catch (e) {
-      setError(String(e));
+      setError(e instanceof Error ? e.message : String(e));
     } finally {
       setSaving(false);
     }
@@ -81,7 +75,7 @@ export function MemoEditor({
   // 問題が変わったら、書きかけを先に保存してから、その問題のメモを出す
   useEffect(() => {
     void flush();
-    setText(task ? (marks[task]?.memo ?? "") : "");
+    setText(task ? (memoDraftOf(task) ?? marks[task]?.memo ?? "") : "");
     setError(null);
     // marks は、問題が変わったときの中身だけを使う（書いている間に、保存の結果で欄を書き換えない）
   }, [task]);
@@ -94,7 +88,7 @@ export function MemoEditor({
     if (!task) {
       return;
     }
-    pending.current = { id: task, memo: value };
+    setMemoDraft(task, value);
     if (timer.current !== null) {
       window.clearTimeout(timer.current);
     }

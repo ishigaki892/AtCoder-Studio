@@ -2,7 +2,8 @@
 //
 // - 入力のコードは `read` の行だけで、目印のコメントは付けない（ユーザーの希望）。次の順に場所を決める
 //   1. 前の版が付けた目印（BEGIN・END）があれば、目印ごと置き換える
-//   2. `fn main() {`・`testcases {` があれば、その先頭の read を置き換える（なければ先頭に入れる）
+//   2. `fn main() {`・`testcases {` があれば、その中の read をすべて置き換える（なければ先頭に入れる。{ } の中の read は
+//      変えない）。空行・コメント・ほかの文を挟んでいてもよい
 //   3. 最上位の `read` の行（雛形の仮の入力）を、囲んだものに置き換える
 //   4. 先頭の設定とコメントの後に、囲んだものを入れる
 // - `read` は、テストケースが 1 つなら `fn main() { }`、複数なら `testcases { }` の中に書く（D-289。ケースの数 T は
@@ -38,79 +39,177 @@ fn block(header: &str, lines: &[String]) -> String {
     )
 }
 
-// 最上位の行の（始まり, 行）。ブロックコメントと三重引用符の文字列の中の行は含まない
+// 最上位の行の（始まり, 行）。ブロックコメント（入れ子も。E-13）と三重引用符の文字列の中の行は含まない
 fn top_lines(text: &str) -> Vec<(usize, &str)> {
+    let hidden = hidden_ranges(text);
     let mut found = Vec::new();
     let mut at = 0;
-    // 閉じるのを待っている印（*/ か """）
-    let mut open: Option<&str> = None;
     for line in text.split_inclusive('\n') {
-        if open.is_none() && !line.starts_with([' ', '\t']) && !line.trim().is_empty() {
+        if !line.starts_with([' ', '\t'])
+            && !line.trim().is_empty()
+            && !hidden.iter().any(|(start, end)| *start < at && at < *end)
+        {
             found.push((at, line.trim_end()));
-        }
-        let mut rest = line;
-        loop {
-            if let Some(close) = open {
-                let Some(n) = rest.find(close) else { break };
-                rest = &rest[n + close.len()..];
-                open = None;
-                continue;
-            }
-            let Some(n) = rest.find(['/', '"']) else {
-                break;
-            };
-            rest = &rest[n..];
-            if rest.starts_with("//") {
-                break;
-            } else if let Some(after) = rest.strip_prefix("/*") {
-                open = Some("*/");
-                rest = after;
-            } else if let Some(after) = rest.strip_prefix("\"\"\"") {
-                open = Some("\"\"\"");
-                rest = after;
-            } else if let Some(after) = rest.strip_prefix('"') {
-                // 1 行の文字列。閉じる " まで飛ばす（\" は閉じない）
-                let mut escaped = false;
-                let end = after.find(|c| {
-                    let close = c == '"' && !escaped;
-                    escaped = c == '\\' && !escaped;
-                    close
-                });
-                rest = end.map_or("", |n| &after[n + 1..]);
-            } else {
-                rest = &rest[1..];
-            }
         }
         at += line.len();
     }
     found
 }
 
-// 囲みの見出しの行（始まり, 終わり）。`testcases(n) {` も含む
-fn block_line(text: &str, cases: bool) -> Option<(usize, usize)> {
-    static MAIN_LINE: OnceLock<Regex> = OnceLock::new();
-    static CASES_LINE: OnceLock<Regex> = OnceLock::new();
-    let pattern = if cases {
-        CASES_LINE.get_or_init(|| Regex::new(r"^testcases\b[^{]*\{\s*(?://.*)?$").unwrap())
+// コメントと、文字列・文字の中身を空白にしたもの（長さと改行は同じ）。かっこの対応を数えるのに使う
+pub(crate) fn mask(text: &str) -> String {
+    let mut masked = text.as_bytes().to_vec();
+    for (start, end) in hidden_ranges(text) {
+        for byte in &mut masked[start..end] {
+            if *byte != b'\n' {
+                *byte = b' ';
+            }
+        }
+    }
+    String::from_utf8(masked).unwrap_or_else(|_| text.to_string())
+}
+
+// コメント・文字列・文字の範囲
+fn hidden_ranges(text: &str) -> Vec<(usize, usize)> {
+    let bytes = text.as_bytes();
+    let mut ranges = Vec::new();
+    let mut i = 0;
+    while i < bytes.len() {
+        let rest = &bytes[i..];
+        let len = if rest.starts_with(b"//") {
+            rest.iter().position(|b| *b == b'\n').unwrap_or(rest.len())
+        } else if rest.starts_with(b"/*") {
+            // 入れ子にできる
+            let mut depth = 0;
+            let mut n = 0;
+            while n < rest.len() {
+                if rest[n..].starts_with(b"/*") {
+                    depth += 1;
+                    n += 2;
+                } else if rest[n..].starts_with(b"*/") {
+                    depth -= 1;
+                    n += 2;
+                    if depth == 0 {
+                        break;
+                    }
+                } else {
+                    n += 1;
+                }
+            }
+            n
+        } else if rest.starts_with(b"\"\"\"") {
+            text[i + 3..].find("\"\"\"").map_or(rest.len(), |n| n + 6)
+        } else if rest[0] == b'"' {
+            let mut n = 1;
+            while n < rest.len() && rest[n] != b'"' && rest[n] != b'\n' {
+                n += if rest[n] == b'\\' { 2 } else { 1 };
+            }
+            (n + 1).min(rest.len())
+        } else if rest[0] == b'\'' {
+            // 1 文字（'{'・'\n'）だけ。ほかの ' はそのまま
+            let mut chars = text[i + 1..].char_indices();
+            if chars.next().is_some_and(|(_, c)| c == '\\') {
+                chars.next();
+            }
+            match chars.next() {
+                Some((n, '\'')) => n + 2,
+                _ => 0,
+            }
+        } else {
+            0
+        };
+        if len > 0 {
+            ranges.push((i, i + len));
+        }
+        i += len.max(1);
+    }
+    ranges
+}
+
+// 形を決められないので、書き換えない（範囲の終わりが分からない、1 行に read とほかの文があるなど）
+struct Unclear;
+
+// 囲み（`fn main() {`・`testcases {`）の範囲
+struct Block {
+    // 見出しの始まり
+    start: usize,
+    // { の次
+    open: usize,
+    // 対応する } の位置
+    close: usize,
+}
+
+// 最上位の囲み。`testcases(n) {`・`fn main() -> int {`・次の行の { も含む。なければ None
+fn find_block(masked: &str, cases: bool) -> Result<Option<Block>, Unclear> {
+    static PATTERNS: OnceLock<[Regex; 4]> = OnceLock::new();
+    let [main, main_open, testcases, testcases_open] = PATTERNS.get_or_init(|| {
+        [
+            r"(?m)^fn\s+main\b",
+            r"^fn\s+main\s*\(\s*\)[^{};]*\{",
+            r"(?m)^testcases\b\s*[({]",
+            r"^testcases\b[^{};]*\{",
+        ]
+        .map(|pattern| Regex::new(pattern).unwrap())
+    });
+    let (name, header) = if cases {
+        (testcases, testcases_open)
     } else {
-        MAIN_LINE.get_or_init(|| Regex::new(r"^fn\s+main\s*\(\s*\)\s*\{\s*(?://.*)?$").unwrap())
+        (main, main_open)
     };
-    top_lines(text)
-        .into_iter()
-        .find(|(_, line)| pattern.is_match(line))
-        .map(|(at, line)| (at, at + line.len()))
+    let Some(found) = name.find(masked) else {
+        return Ok(None);
+    };
+    let start = found.start();
+    let open = start + header.find(&masked[start..]).ok_or(Unclear)?.end();
+    let mut depth = 1;
+    for (n, byte) in masked[open..].bytes().enumerate() {
+        match byte {
+            b'{' => depth += 1,
+            b'}' => depth -= 1,
+            _ => {}
+        }
+        if depth == 0 {
+            return Ok(Some(Block {
+                start,
+                open,
+                close: open + n,
+            }));
+        }
+    }
+    Err(Unclear)
+}
+
+// 見出しの行に本体があれば（`fn main() { solve() }`・`fn main() {}`）、改行で分ける。分けるものがなければ None
+fn split_header(text: &str, masked: &str, block: &Block) -> Option<String> {
+    let line_end = masked[block.open..]
+        .find('\n')
+        .map_or(masked.len(), |n| block.open + n);
+    let (before, after) = text.split_at(block.open);
+    if block.close < line_end {
+        let body = text[block.open..block.close].trim();
+        let body = if body.is_empty() {
+            String::new()
+        } else {
+            format!("{INDENT}{body}\n")
+        };
+        return Some(format!("{before}\n{body}{}", &text[block.close..]));
+    }
+    (!masked[block.open..line_end].trim().is_empty())
+        .then(|| format!("{before}\n{INDENT}{}", after.trim_start()))
 }
 
 // 最上位に、`fn main` と一緒に書けない（か、main の中の変数を使っているかもしれない）行があるか。
 // except は、これから置き換える範囲
-fn has_top_statements(text: &str, except: (usize, usize)) -> bool {
+fn has_top_statements(text: &str, except: &[(usize, usize)]) -> bool {
     const DEFINITIONS: &[&str] = &[
         "fn ", "memo ", "memo[", "struct ", "enum ", "impl ", "const ", "mod ", "sample ",
         "sample\"", "gen ", "gen{", "brute ", "brute{", "@", "//", "/*", "*/", "\"\"\"", "}", ")",
         "]",
     ];
     top_lines(text).into_iter().any(|(at, line)| {
-        !(except.0 <= at && at < except.1)
+        !except
+            .iter()
+            .any(|(start, end)| (*start..*end).contains(&at))
             && !DEFINITIONS.iter().any(|start| line.starts_with(start))
     })
 }
@@ -127,39 +226,94 @@ fn marked(text: &str) -> Option<(usize, usize, String)> {
         .then(|| (begin, end, indent.to_string()))
 }
 
-// 1 行で閉じている `read` の行か
-fn is_read(line: &str) -> bool {
-    let code = line.split("//").next().unwrap_or_default().trim_end();
-    let count = |chars: &[char]| code.matches(chars).count();
-    code.starts_with("read ")
-        && !code.ends_with(',')
-        && count(&['(', '[', '{']) == count(&[')', ']', '}'])
-}
-
-// text の先頭から、`read` の行（行頭の空白は indent）が続く範囲（終わりの改行は含まない）
-fn read_run(text: &str, indent: &str) -> Option<usize> {
-    let mut end = None;
-    let mut at = 0;
-    for line in text.split_inclusive('\n') {
-        if !line.strip_prefix(indent).is_some_and(is_read) {
-            break;
+// from（行の始まり）から to までの、かっこの中でない `read` の文の範囲（行の始まり〜行の終わり。終わりの改行は
+// 含まない）。間に空行・コメント・ほかの文があってもよい。「,」で次の行に続く文は、続きも含める。
+// 繰り返しなどの { } の中の read は、含まない
+fn read_ranges(masked: &str, from: usize, to: usize) -> Result<Vec<(usize, usize)>, Unclear> {
+    static READ: OnceLock<Regex> = OnceLock::new();
+    let read = READ.get_or_init(|| Regex::new(r"^\s*read\s+[\p{L}_]").unwrap());
+    let mut ranges: Vec<(usize, usize)> = Vec::new();
+    let mut depth = 0i64;
+    let mut continues = false;
+    let mut at = from;
+    for line in masked[from..to].split_inclusive('\n') {
+        let end = at + line.trim_end_matches(['\n', '\r']).len();
+        let starts = depth == 0 && !continues && read.is_match(line);
+        for (n, byte) in line.bytes().enumerate() {
+            match byte {
+                b'(' | b'[' | b'{' => depth += 1,
+                b')' | b']' | b'}' => depth -= 1,
+                // 1 行に、read とほかの文がある（型の `[int; n]` の ; は数えない）
+                b';' if depth == 0 => {
+                    let after = &line[n + 1..];
+                    if read.is_match(after) || ((starts || continues) && !after.trim().is_empty()) {
+                        return Err(Unclear);
+                    }
+                }
+                _ => {}
+            }
         }
-        end = Some(at + line.trim_end().len());
+        if starts {
+            ranges.push((at, end));
+        } else if continues && let Some(last) = ranges.last_mut() {
+            last.1 = end;
+        }
+        // 間の空行・コメントだけの行では、続いているかを変えない
+        if (starts || continues) && !line.trim().is_empty() {
+            continues = depth > 0 || line.trim_end().ends_with(',');
+        }
         at += line.len();
     }
-    end
+    // 終わりの見つからない read
+    if continues { Err(Unclear) } else { Ok(ranges) }
 }
 
-// 最上位（行頭）の `read` の行が続く範囲の、最初のもの。Rust の雛形の input! と同じく、仮の入力として置き換える
-fn top_reads(text: &str) -> Option<(usize, usize)> {
-    let (at, _) = top_lines(text)
-        .into_iter()
-        .find(|(_, line)| line.starts_with("read "))?;
-    read_run(&text[at..], "").map(|end| (at, at + end))
+// 最初の範囲を code にし、残りの範囲は行ごと除く
+fn replace_ranges(text: &str, ranges: &[(usize, usize)], code: &str) -> String {
+    let mut result = String::new();
+    let mut at = 0;
+    for (index, (start, end)) in ranges.iter().enumerate() {
+        result.push_str(&text[at..*start]);
+        at = *end;
+        if index == 0 {
+            result.push_str(code);
+        } else if let Some(n) = text[at..].find('\n') {
+            at += n + 1;
+        }
+    }
+    result.push_str(&text[at..]);
+    result
 }
 
+// 設定の行（`mod 998244353`・`@eps 1e-6`）か。`mod = 7` は変数への代入なので、設定ではない
 fn is_setting(line: &str) -> bool {
-    line.starts_with('@') || line.starts_with("mod ")
+    line.starts_with('@')
+        || line
+            .strip_prefix("mod ")
+            .is_some_and(|value| !value.trim_start().starts_with('='))
+}
+
+// name（mod・@precision・@eps）の設定の範囲（行末のコメントは含まない）。コメント・文字列・{ } の中の行は、設定ではない（E-12）
+fn setting_range(text: &str, name: &str) -> Option<(usize, usize)> {
+    let masked = mask(text);
+    let mut depth = 0i64;
+    let mut at = 0;
+    for line in masked.split_inclusive('\n') {
+        let code = line.trim();
+        if depth == 0 && is_setting(code) && code.split_whitespace().next() == Some(name) {
+            let start = at + line.len() - line.trim_start().len();
+            return Some((start, start + code.len()));
+        }
+        for byte in line.bytes() {
+            match byte {
+                b'(' | b'[' | b'{' => depth += 1,
+                b')' | b']' | b'}' => depth -= 1,
+                _ => {}
+            }
+        }
+        at += line.len();
+    }
+    None
 }
 
 // 先頭の設定（mod・@…）と行コメントの終わり（続く空行は含まない）。空行の後のコメントは、次の設定がなければ
@@ -206,64 +360,99 @@ fn insert_lines(text: &str, at: usize, code: &str, blank: bool) -> String {
     result
 }
 
-// text に入力のコードを書いた結果。cases は、テストケースが複数の問題か
+// text に入力のコードを書いた結果。cases は、テストケースが複数の問題か。
+// main や read の形を決められないときは、変えずに理由を返す（同じ入力を 2 度読むコードにしない。E-2）
 pub fn fill(text: &str, solve: &[String], cases: bool) -> Filled {
-    // 1 行で書いた空の囲み（`fn main() {}`）は、2 行に分けてから入れる
-    static EMPTY: OnceLock<Regex> = OnceLock::new();
-    let empty = EMPTY.get_or_init(|| {
-        Regex::new(r"(?m)^(fn[ \t]+main[ \t]*\([ \t]*\)[ \t]*\{|testcases[ \t]*\{)[ \t]*\}[ \t]*$")
-            .unwrap()
-    });
-    let split = empty.replace(text, "$1\n}");
-    let text = split.as_ref();
-    let replaced = |start: usize, end: usize, code: &str| Filled {
-        text: format!("{}{code}{}", &text[..start], &text[end..]),
+    try_fill(text, solve, cases).unwrap_or_else(|Unclear| Filled {
+        text: text.to_string(),
+        message: "read か main() の書き方を読み取れないので、入力のコードは変えていません（read を 1 文ずつ別の行に書くと置き換えられます）"
+            .to_string(),
+    })
+}
+
+fn try_fill(text: &str, solve: &[String], cases: bool) -> Result<Filled, Unclear> {
+    let replaced = |text: String| Filled {
+        text,
         message: "入力のコードを置き換えました".to_string(),
     };
     let inserted = |text: String| Filled {
         text,
         message: "入力のコードを入れました".to_string(),
     };
+    let masked = mask(text);
+    let found = find_block(&masked, cases);
     // もう片方の囲みだけがあれば、見出しを書き換えてから入れる（雛形の `fn main() {` を、複数の問題でも使えるように）
-    if block_line(text, cases).is_none()
-        && let Some((start, end)) = block_line(text, !cases)
-        && (cases
-            || (text[start..end].starts_with(TESTCASES) && !has_top_statements(text, (start, end))))
+    if let Ok(None) = found
+        && let Some(other) = find_block(&masked, !cases)?
     {
-        let header = block_header(cases);
-        let text = format!("{}{header}{}", &text[..start], &text[end..]);
-        return fill(&text, solve, cases);
+        let (start, end) = (other.start, other.open);
+        if cases
+            || (text[start..end].starts_with(TESTCASES)
+                && !has_top_statements(text, &[(start, end)]))
+        {
+            let header = block_header(cases);
+            let text = format!("{}{header}{}", &text[..start], &text[end..]);
+            return try_fill(&text, solve, cases);
+        }
     }
     // 最上位の except の範囲に書くコード。実行文があれば、fn main では囲まない
-    let whole = |except: (usize, usize)| {
+    let whole = |except: &[(usize, usize)]| {
         if cases || !has_top_statements(text, except) {
             block(block_header(cases), solve)
         } else {
             solve.join("\n")
         }
     };
-    let found = block_line(text, cases);
     if let Some((begin, end, indent)) = marked(text) {
-        let code = if indent.is_empty() && found.is_none() {
-            whole((begin, end))
+        let code = if indent.is_empty() && matches!(found, Ok(None)) {
+            whole(&[(begin, end)])
         } else {
             solve.join(&format!("\n{indent}"))
         };
-        return replaced(begin, end, &code);
+        return Ok(replaced(format!(
+            "{}{code}{}",
+            &text[..begin],
+            &text[end..]
+        )));
     }
-    if let Some((_, header)) = found {
-        let code = format!("{INDENT}{}", solve.join(&format!("\n{INDENT}")));
-        let body = (header + 1).min(text.len());
-        if let Some(end) = read_run(&text[body..], INDENT) {
-            return replaced(body, body + end, &code);
+    if let Some(block) = found? {
+        if let Some(text) = split_header(text, &masked, &block) {
+            return try_fill(&text, solve, cases);
+        }
+        // 本体の行（見出しの次の行から、閉じる } の行の前まで）
+        let header = block.open + masked[block.open..].find('\n').ok_or(Unclear)?;
+        let body = header + 1;
+        let last = masked[..block.close].rfind('\n').map_or(body, |n| n + 1);
+        // 閉じる } の行に、文がある
+        if masked[last..block.close].contains("read") {
+            return Err(Unclear);
+        }
+        let ranges = read_ranges(&masked, body, last)?;
+        let indent_of = |line: &str| line[..line.len() - line.trim_start().len()].to_string();
+        let indent = match ranges.first() {
+            Some((start, end)) => indent_of(&text[*start..*end]),
+            None => masked[body..last]
+                .lines()
+                .find(|line| !line.trim().is_empty())
+                .map_or(INDENT.to_string(), indent_of),
+        };
+        let code = format!("{indent}{}", solve.join(&format!("\n{indent}")));
+        if !ranges.is_empty() {
+            return Ok(replaced(replace_ranges(text, &ranges, &code)));
         }
         let (before, after) = text.split_at(header);
-        return inserted(format!("{before}\n{code}{after}"));
+        return Ok(inserted(format!("{before}\n{code}{after}")));
     }
-    if let Some((start, end)) = top_reads(text) {
-        return replaced(start, end, &whole((start, end)));
+    let ranges = read_ranges(&masked, 0, masked.len())?;
+    if !ranges.is_empty() {
+        return Ok(replaced(replace_ranges(text, &ranges, &whole(&ranges))));
     }
-    inserted(insert_lines(text, header_end(text), &whole((0, 0)), true))
+    Ok(inserted(insert_lines(
+        text,
+        header_end(text),
+        &whole(&[]),
+        true,
+    )))
 }
 
 // 問題文の法（決まった値が 1 種類だけのとき）。998244353・10^9+7 は、「余り」「法」「mod」のどれかがあるとき。
@@ -336,17 +525,16 @@ pub fn settings(statement_html: &str) -> Vec<String> {
 // 設定の行を、ファイルの先頭（題のコメントと、今ある設定の後）に入れる。同じ設定があれば、mod と @eps は
 // 問題の値に置き換え、@precision は今のままにする
 pub fn with_settings(text: &str, settings: &[String]) -> String {
-    let key = |line: &str| line.split_whitespace().next().map(str::to_string);
-    let mut lines: Vec<String> = text.split('\n').map(str::to_string).collect();
+    let mut text = text.to_string();
     let mut added: Vec<&str> = Vec::new();
     for setting in settings {
-        match lines.iter_mut().find(|line| key(line) == key(setting)) {
-            Some(_) if setting.starts_with("@precision") => {}
-            Some(line) => *line = setting.clone(),
+        let name = setting.split_whitespace().next().unwrap_or_default();
+        match setting_range(&text, name) {
+            Some(_) if name == "@precision" => {}
+            Some((start, end)) => text.replace_range(start..end, setting),
             None => added.push(setting),
         }
     }
-    let text = lines.join("\n");
     if added.is_empty() {
         return text;
     }
@@ -487,6 +675,18 @@ mod tests {
         );
     }
 
+    // 入れ子のコメントの中の行を、最上位の文と数えない（E-13）
+    #[test]
+    fn skips_nested_comments_at_the_top_level() {
+        let text = "/* a /* b */ c\nx = 1\n*/\nread n: int\n";
+        let tops: Vec<&str> = top_lines(text).into_iter().map(|(_, line)| line).collect();
+        assert_eq!(tops, ["/* a /* b */ c", "read n: int"]);
+        assert_eq!(
+            fill(text, &lines(&["read N: int"]), false).text,
+            "/* a /* b */ c\nx = 1\n*/\nfn main() {\n    read N: int\n    \n}\n"
+        );
+    }
+
     #[test]
     fn wraps_multiple_cases_in_testcases_once() {
         let filled = fill("", &lines(&["read N: int"]), true).text;
@@ -593,6 +793,105 @@ mod tests {
         assert_eq!(
             fill(&text, &lines(&["read M: int", "read K: int"]), true).text,
             "testcases {\n    read M: int\n    read K: int\n}\n"
+        );
+    }
+
+    // main の中の read は、間に何があっても残さない（同じ入力を 2 度読まない。E-2）
+    #[test]
+    fn replaces_every_read_in_main() {
+        let solve = lines(&["read N: int", "read A: [int; N]"]);
+        for (text, expected) in [
+            // 空行・コメント・文を挟む
+            (
+                "fn main() {\n    let k = 1\n    read n: int\n\n    // 配列\n    read a: [int; n]\n    print(k)\n}\n",
+                "fn main() {\n    let k = 1\n    read N: int\n    read A: [int; N]\n\n    // 配列\n    print(k)\n}\n",
+            ),
+            // 字下げが 2 つ・タブ
+            (
+                "fn main() {\n  read n: int\n  read a: [int; n]\n}\n",
+                "fn main() {\n  read N: int\n  read A: [int; N]\n}\n",
+            ),
+            (
+                "fn main() {\n\tprint(1)\n}\n",
+                "fn main() {\n\tread N: int\n\tread A: [int; N]\n\tprint(1)\n}\n",
+            ),
+            // 次の行に続く read。繰り返しの中の read・コメントと文字列の中のものは変えない
+            (
+                "fn main() {\n    read n: int, // 数\n        a: [int; n]\n    /* }\n    read z: int */\n    let s = \"}\" + '}'\n    for i in 0..n {\n        read x: int\n    }\n}\n",
+                "fn main() {\n    read N: int\n    read A: [int; N]\n    /* }\n    read z: int */\n    let s = \"}\" + '}'\n    for i in 0..n {\n        read x: int\n    }\n}\n",
+            ),
+            // 最上位でも同じ
+            (
+                "read n: int\n\n// 配列\nread a: [int; n]\nprint(n)\n",
+                "read N: int\nread A: [int; N]\n\n// 配列\nprint(n)\n",
+            ),
+        ] {
+            assert_eq!(fill(text, &solve, false).text, expected);
+        }
+    }
+
+    // main の書き方が違っても、fn main を 2 つにしない（E-2）
+    #[test]
+    fn finds_main_in_other_styles() {
+        let solve = lines(&["read N: int"]);
+        for (text, expected) in [
+            (
+                "fn main() { solve() } // 終わり\n",
+                "fn main() {\n    read N: int\n    solve()\n} // 終わり\n",
+            ),
+            (
+                "fn main() -> int {\n    0\n}\n",
+                "fn main() -> int {\n    read N: int\n    0\n}\n",
+            ),
+            (
+                "fn main()\n{\n    read n: int\n}\n",
+                "fn main()\n{\n    read N: int\n}\n",
+            ),
+        ] {
+            assert_eq!(fill(text, &solve, false).text, expected);
+        }
+        // コメントの中の main は数えない
+        assert_eq!(
+            fill("/*\nfn main() {}\n*/\n", &solve, false)
+                .text
+                .matches("read N")
+                .count(),
+            1
+        );
+    }
+
+    // 形を決められなければ、変えない（E-2）
+    #[test]
+    fn leaves_unclear_reads_alone() {
+        for text in [
+            "fn main() {\n    read n: int; print(n)\n}\n",
+            "fn main() { read n: int; print(n) }\n",
+            "fn main() {\n    read n: int }\n",
+            "fn main() {\n    read n: int\n",
+        ] {
+            let filled = fill(text, &lines(&["read N: int"]), false);
+            assert_eq!(filled.text, text);
+            assert!(filled.message.contains("変えていません"));
+        }
+    }
+
+    // コメント・sample・関数の中の `mod` の行と、変数への代入は、設定ではないので変えない（E-12）
+    #[test]
+    fn changes_only_the_settings_at_the_top_level() {
+        let settings = lines(&["mod 998244353"]);
+        let rest = "/*\nmod 1000000007 の問題\n*/\n\nsample \"\"\"\nmod 5\n\"\"\" -> \"\"\"\n1\n\"\"\"\n\nfn main() {\n    mod = 7\n    print(mod)\n}\n";
+        assert_eq!(
+            with_settings(rest, &settings),
+            format!("mod 998244353\n\n{rest}")
+        );
+        // 設定があれば、値だけを変える（行末のコメントは残す）
+        assert_eq!(
+            with_settings(&format!("mod 7 // 法\n\n{rest}"), &settings),
+            format!("mod 998244353 // 法\n\n{rest}")
+        );
+        assert_eq!(
+            with_settings("mod = 7\nprint(mod)\n", &settings),
+            "mod 998244353\n\nmod = 7\nprint(mod)\n"
         );
     }
 }

@@ -560,8 +560,10 @@ fn kp_shown(text: &str) -> String {
 }
 
 // main.kp の名前で書いた式の、利用者の名前に `u_` を付ける（`p.x + N` → `u_p.u_x + u_N`。D-288）。
-// 文字列・数・C++ の語・`::` の前後・メンバー関数の呼び出し（`A.size()`）・kpc の補助の名前（kp_）はそのまま
-fn kp_expression(expression: &str) -> String {
+// 文字列・数・C++ の語・`::` の前後・メンバー関数の呼び出し（`A.size()`）・kpc の補助の名前（kp_）はそのまま。
+// 2 つの組は std::pair になるので、`p.0`・`p.1` は `u_p.first`・`u_p.second` にする。pair が真なら `p.first` の first も
+// そのまま（偽なら、構造体の要素とみて `u_first`。E-23）
+fn kp_expression(expression: &str, pair: bool) -> String {
     static TOKEN: LazyLock<Regex> = LazyLock::new(|| {
         Regex::new(r#""(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|\$?\b\d[\w.]*|\$?[A-Za-z_]\w*"#).unwrap()
     });
@@ -591,12 +593,22 @@ fn kp_expression(expression: &str) -> String {
             let before = expression[..token.start()].trim_end();
             let after = expression[token.end()..].trim_start();
             let member = before.ends_with('.') || before.ends_with("->");
+            // 値のあとの `.0`・`.1`（`p.0.1` も）。`.5` のような数は、前に値がない
+            let of_value = expression[..token.start()]
+                .strip_suffix('.')
+                .is_some_and(|value| {
+                    value.ends_with(|c: char| c.is_ascii_alphanumeric() || "_)]".contains(c))
+                });
+            if of_value && word.split('.').all(|index| index == "0" || index == "1") {
+                return word.replace('0', "first").replace('1', "second");
+            }
             let keep = !word.starts_with(|c: char| c.is_ascii_alphabetic() || c == '_')
                 || word.starts_with("kp_")
                 || CPP_WORDS.contains(&word)
                 || before.ends_with("::")
                 || after.starts_with("::")
-                || (member && after.starts_with('('));
+                || (member && after.starts_with('('))
+                || (pair && member && (word == "first" || word == "second"));
             if keep {
                 word.to_string()
             } else {
@@ -1290,7 +1302,8 @@ impl Client {
     }
 
     // 式を評価する（デバッグコンソール・ウォッチ式。D-145 の 3）。止まっているときだけ。
-    // kp では、main.kp の名前（u_ なし）として評価し、できなければ書いたとおりに評価する（u_N・LLDB のコマンド。D-288）
+    // kp では、main.kp の名前（u_ なし）として評価し、できなければ書いたとおりに評価する（u_N・LLDB のコマンド。D-288）。
+    // `.first`・`.second` は、組の要素、構造体の要素の順に試す（E-23）
     pub fn evaluate(
         &self,
         expression: &str,
@@ -1298,11 +1311,17 @@ impl Client {
         context: EvaluateContext,
     ) -> Result<EvaluateView, String> {
         if self.shared.kp && !expression.trim_start().starts_with('`') {
-            let named = kp_expression(expression);
+            let named = kp_expression(expression, true);
+            let field = kp_expression(expression, false);
             if named != expression {
                 return self
                     .evaluate_as_written(&named, frame_id, context)
                     .or_else(|error| {
+                        if field != named
+                            && let Ok(view) = self.evaluate_as_written(&field, frame_id, context)
+                        {
+                            return Ok(view);
+                        }
                         self.evaluate_as_written(expression, frame_id, context)
                             .map_err(|_| kp_shown(&error))
                     });
@@ -2524,7 +2543,32 @@ int main() {
             ("s == \"N\" && c == 'N'", "u_s == \"N\" && u_c == 'N'"),
             ("(long)x + kp_t1 + true", "(long)u_x + kp_t1 + true"),
         ] {
-            assert_eq!(kp_expression(written), sent);
+            assert_eq!(kp_expression(written, true), sent);
+            assert_eq!(kp_expression(written, false), sent);
+        }
+    }
+
+    // 組の要素（std::pair）と、構造体の要素（E-23）
+    #[test]
+    fn writes_pair_members_for_kp() {
+        for (written, pair, field) in [
+            ("p.first", "u_p.first", "u_p.u_first"),
+            ("q[i]->second", "u_q[u_i]->second", "u_q[u_i]->u_second"),
+            (
+                "p.0 + q[0].1",
+                "u_p.first + u_q[0].second",
+                "u_p.first + u_q[0].second",
+            ),
+            ("p.0.1", "u_p.first.second", "u_p.first.second"),
+            (
+                "first + 1.0 * .1",
+                "u_first + 1.0 * .1",
+                "u_first + 1.0 * .1",
+            ),
+            ("t.2", "u_t.2", "u_t.2"),
+        ] {
+            assert_eq!(kp_expression(written, true), pair);
+            assert_eq!(kp_expression(written, false), field);
         }
     }
 
@@ -2541,7 +2585,7 @@ int main() {
         let pkg = ws.0.join("pkg");
         write(
             &pkg.join("main.kp"),
-            "read N: int, A: [int; N]\nlet s = sum(A)\nprint(s)\n",
+            "struct P {\n    first: int\n}\n\nfn main() {\n    read N: int, A: [int; N]\n    p = (N, 7)\n    r = P { first: 9 }\n    let s = sum(A)\n    print(s, p.0, r.first)\n}\n",
         );
         write(&pkg.join("test/input.txt"), "3\n1 2 3\n");
         let target = Target {
@@ -2557,7 +2601,7 @@ int main() {
             None,
             vec![SourceBreakpoints {
                 path: "pkg/main.kp".to_string(),
-                lines: vec![2],
+                lines: vec![9],
             }],
             target,
             langs,
@@ -2570,13 +2614,20 @@ int main() {
         let client = session.client();
         let stack = client.stack().unwrap();
         assert_eq!(stack[0].workspace_path.as_deref(), Some("pkg/main.kp"));
-        assert_eq!(stack[0].line, 2);
+        assert_eq!(stack[0].line, 9);
         let scopes = client.scopes(stack[0].id).unwrap();
         let locals = client.variables(scopes[0].variables_reference).unwrap();
         let find = |name: &str| locals.iter().find(|v| v.name == name).unwrap().clone();
         assert_eq!(find("N").value, "3");
         assert_eq!(find("A").value, "size=3");
-        for (expression, expected) in [("N + 1", "4"), ("u_N + 1", "4"), ("A.size()", "3")] {
+        for (expression, expected) in [
+            ("N + 1", "4"),
+            ("u_N + 1", "4"),
+            ("A.size()", "3"),
+            ("p.first + 0", "3"),
+            ("p.1 + 0", "7"),
+            ("r.first + 0", "9"),
+        ] {
             for context in [EvaluateContext::Watch, EvaluateContext::Repl] {
                 let view = client
                     .evaluate(expression, Some(stack[0].id), context)

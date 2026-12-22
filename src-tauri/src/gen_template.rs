@@ -119,6 +119,10 @@ struct Writer<'a> {
     // 1 つの値として作った変数（問題文のままの名前 → 変数の名前。制約で使う名前 → 変数の名前）
     scalars: HashMap<String, String>,
     scalar_bases: HashMap<String, String>,
+    // 問題文のままの名前 → 変数の名前（W と w_i のように、小文字にすると同じになる名前を分ける。E-19）
+    idents: HashMap<String, String>,
+    // 長さの合計に制約がある文字列の、個数（縦の並び。E-21）
+    rows: HashMap<String, ShapeLen>,
     // 上限が値どうしの関係（A_i < B_i）で、満たしていない名前 → 相手の名前
     relations: HashMap<String, String>,
     body: Vec<String>,
@@ -158,18 +162,27 @@ impl<'a> Writer<'a> {
             cases_base: shape.cases.as_ref().map(|cases| cases.base.clone()),
             scalars: HashMap::new(),
             scalar_bases: HashMap::new(),
+            idents: HashMap::new(),
+            rows: HashMap::new(),
             relations: HashMap::new(),
             body: Vec::new(),
             indent: 1,
         }
     }
 
-    // 変数の名前。kp は、kp だけの予約語も避ける
-    fn ident(&self, name: &str) -> String {
+    // 変数の名前。kp は、kp だけの予約語も避ける。ほかの名前の変数と同じになるなら、末尾に _ を付ける
+    fn ident(&mut self, name: &str) -> String {
+        if let Some(text) = self.idents.get(name) {
+            return text.clone();
+        }
         let mut text = ident(name);
         if self.language == Language::Kp && KP_RESERVED.contains(&text.as_str()) {
             text.push('_');
         }
+        while self.idents.values().any(|used| *used == text) {
+            text.push('_');
+        }
+        self.idents.insert(name.to_string(), text.clone());
         text
     }
 
@@ -465,6 +478,11 @@ impl<'a> Writer<'a> {
                 }
                 ShapeItem::Column { fields, len } => {
                     let count = self.len(len);
+                    for field in fields {
+                        if self.shape.total_lengths.contains_key(&field.base) {
+                            self.rows.insert(field.base.clone(), len.clone());
+                        }
+                    }
                     self.repeat(&count, "_i");
                     let names: Vec<String> = fields
                         .iter()
@@ -513,6 +531,7 @@ impl<'a> Writer<'a> {
     }
 
     // 文字列の長さの、制約の下限と上限（大きさを測るとき。D-270）。`1 ≤ |S| ≤ 2×10^5` は S の範囲として読まれる
+    // 長さの合計に制約があれば、合計 ÷ 個数の上限までにする（E-21）
     fn string_len_bounds(&self, base: &str) -> (i128, Option<i128>) {
         let bound = self.shape.bounds.get(base).cloned().unwrap_or_default();
         let low = bound.lower.unwrap_or(1).max(1);
@@ -520,7 +539,29 @@ impl<'a> Writer<'a> {
             Some(Upper::Number(number)) if number >= low => Some(number),
             _ => None,
         };
-        (low, limit)
+        let Some(share) = self.length_share(base) else {
+            return (low, limit);
+        };
+        let share = share.max(low);
+        (low, Some(limit.map_or(share, |limit| limit.min(share))))
+    }
+
+    // 1 つの文字列に使える長さ（合計の上限 ÷ 個数の上限）。合計の制約がないか、個数の上限が分からなければ None
+    fn length_share(&self, base: &str) -> Option<i128> {
+        let rows = self.rows.get(base)?;
+        let total = self.shape.total_lengths.get(base)?;
+        let most = match &rows.name {
+            None => 0,
+            Some(name) => {
+                let base = name.split('_').next().unwrap_or(name);
+                match self.ranges.get(base)? {
+                    Range::Int { cap, limit, .. } => (*limit).or(*cap)?,
+                    _ => return None,
+                }
+            }
+        };
+        let count = i128::from(rows.coef) * most + i128::from(rows.offset);
+        Some(total / count.max(1))
     }
 
     // main の頭で、値の範囲（lo_*・hi_*）を決める行（大きさを測るときは rspan で広げる。D-270）
@@ -610,6 +651,9 @@ impl<'a> Writer<'a> {
                         Some(limit) if limit != 8 => format!("{head}_LEN_LIMIT"),
                         _ => format!("{head}_LEN_MAX"),
                     };
+                    // 合計を個数で割った長さは、割合をかけない（個数のほうに、もうかけている。E-21）
+                    let shared = self.length_share(base).is_some();
+                    let low_name = if shared { limit_name.clone() } else { low_name };
                     lines.push(declare(
                         &format!("lo_{local}_len"),
                         &format!("hi_{local}_len"),
@@ -618,7 +662,7 @@ impl<'a> Writer<'a> {
                             &format!("{head}_LEN_MAX"),
                             &low_name,
                             &limit_name,
-                            true,
+                            !shared,
                         ),
                     ));
                 }
@@ -699,7 +743,15 @@ impl<'a> Writer<'a> {
                         lines.push(int(format!("{head}_LEN_MIN"), 1));
                         lines.push(int(format!("{head}_LEN_MAX"), 8));
                         let (low, limit) = self.string_len_bounds(base);
-                        if sized && low != 1 {
+                        let shared = self.length_share(base).is_some();
+                        if sized && shared {
+                            lines.push(format!(
+                                "{} 大きさを測るときの {base} の長さは、合計の上限 {} ÷ 個数の上限です",
+                                self.comment(),
+                                self.shape.total_lengths[base]
+                            ));
+                        }
+                        if sized && !shared && low != 1 {
                             lines.push(int(format!("{head}_LEN_LOW"), low));
                         }
                         if let Some(limit) = limit

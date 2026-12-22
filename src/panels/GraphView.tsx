@@ -13,6 +13,8 @@ export type GraphRequest = {
   name: string | null;
   // どのテストケースのフォルダのものか。同じ問題の別のケースを開いたときは、直した読み方を引き継ぐ
   source: string | null;
+  // 入力が大きくて先頭しか届いていないので、text を空にした（E-14）
+  truncated: boolean;
 };
 
 const FORMATS: { value: GraphFormat; label: string; hint: string }[] = [
@@ -203,6 +205,7 @@ function GraphView({ request, hidden }: { request: GraphRequest; hidden: boolean
         <div className="graph-main">
           {empty ? (
             <div className="panel-empty">
+              {request.truncated && `${request.name} の入力は 256 KiB を超えるので、描けません。`}
               {`入力を貼り付けると、グラフを描きます（頂点 ${MAX_VERTICES} 個・辺 ${MAX_EDGES} 本まで）`}
             </div>
           ) : result.ok && picture ? (

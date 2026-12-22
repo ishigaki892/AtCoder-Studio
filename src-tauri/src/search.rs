@@ -113,7 +113,8 @@ pub struct SearchResult {
     pub cancelled: bool,
 }
 
-// 探す式を作る。正規表現でなければ文字どおりに探す。単語単位は \b で囲む
+// 探す式を作る。正規表現でなければ文字どおりに探す。単語単位は \b で囲む。文字どおりのときは、端が記号の側には付けない
+// （`+=`・`vec!` の外側は単語の境目にならず、見つからなくなるため。E-24）
 pub fn build_regex(query: &SearchQuery) -> Result<Regex, String> {
     if query.pattern.is_empty() {
         return Err("探す文字を入れてください".to_string());
@@ -124,7 +125,18 @@ pub fn build_regex(query: &SearchQuery) -> Result<Regex, String> {
         regex::escape(&query.pattern)
     };
     if query.whole_word {
-        pattern = format!(r"\b(?:{pattern})\b");
+        let edge = |c: Option<char>| {
+            if query.regex || c.is_some_and(|c| c.is_alphanumeric() || c == '_') {
+                r"\b"
+            } else {
+                ""
+            }
+        };
+        pattern = format!(
+            "{}(?:{pattern}){}",
+            edge(query.pattern.chars().next()),
+            edge(query.pattern.chars().next_back())
+        );
     }
     RegexBuilder::new(&pattern)
         .case_insensitive(!query.case_sensitive)
@@ -875,5 +887,27 @@ mod tests {
             undo_replace(&dir.0, &control).unwrap().restored,
             vec!["a.rs"]
         );
+    }
+
+    // 単語単位で、記号で始まる・終わる文字も見つける（E-24）
+    #[test]
+    fn finds_whole_words_with_symbols() {
+        let found = |pattern: &str, regex: bool, text: &str| {
+            build_regex(&SearchQuery {
+                pattern: pattern.to_string(),
+                case_sensitive: true,
+                whole_word: true,
+                regex,
+            })
+            .unwrap()
+            .is_match(text)
+        };
+        assert!(found("+=", false, "a += b"));
+        assert!(found("vec!", false, "let v = vec![1];"));
+        assert!(!found("vec!", false, "myvec![1]"));
+        assert!(found("&mut", false, "f(&mut x)"));
+        assert!(!found("&mut", false, "f(&mutable)"));
+        assert!(!found("ab", false, "abc"));
+        assert!(!found("a.", true, "xab"));
     }
 }

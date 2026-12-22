@@ -148,6 +148,7 @@ import { copyText } from "./panels/copyText";
 import { askRestartPackage, cancelReservation, copySource, createRandomPrograms, kpCppSource, restartPackage } from "./ipc/scaffold";
 import { problemMarks, setProblemMark, setProblemMemo, setProblemRetry, type ProblemMarks, type SolvedBy } from "./ipc/problemMarks";
 import MemoPanel from "./panels/MemoPanel";
+import { saveMemoDrafts, unsavedMemos } from "./panels/memoDrafts";
 import LibraryView from "./sidebar/LibraryView";
 import { addLibraryDependency, planLibraryInsert, type Library, type LibraryItem } from "./ipc/library";
 import { isCppPath, isKpPath, isPythonPath } from "./editor/language";
@@ -1557,9 +1558,11 @@ function App() {
   function showGraph(result: CaseResult | null) {
     if (result !== null) {
       const source = testTarget ? `${testTarget.package}:${testTarget.bin}` : null;
-      setGraphRequest({ text: result.input, name: result.name, source });
+      // 先頭だけの入力を描くと、違う図になる（E-14）
+      const truncated = result.inputTruncated;
+      setGraphRequest({ text: truncated ? "" : result.input, name: result.name, source, truncated });
     } else if (!extraOpen.includes("graph")) {
-      setGraphRequest({ text: "", name: null, source: null });
+      setGraphRequest({ text: "", name: null, source: null, truncated: false });
     }
     openExtra("graph");
   }
@@ -2139,13 +2142,20 @@ function App() {
     minimapVisible,
   ]);
 
-  // ウィンドウを閉じる・アプリを終える前に、未保存のタブと state.json を保存する（D-084）。
+  // ウィンドウを閉じる・アプリを終える前に、未保存のタブ・メモ・設定と state.json を保存する（D-084）。
   // Rust 側が閉じるのを止めて "close-requested" を送ってくる。保存できたら閉じる。保存できないタブがあれば、
   // 変更を捨てて終了するかを聞き、捨てないなら閉じるのをやめる。state.json を書けないだけなら閉じる
   // （レイアウトが次に戻らないだけで、データは失われない。Phase 10 作業 1。D-164）
+  const settingsFlushRef = useRef<(() => Promise<boolean>) | null>(null);
   const beforeCloseRef = useRef(async () => {});
   beforeCloseRef.current = async () => {
     const failed = await tabs.saveAllReporting();
+    // 待っている間のメモと設定も保存する（E-7）
+    await saveMemoDrafts(changeMemo).catch(() => {});
+    failed.push(...unsavedMemos().map((id) => `メモ（${id}）`));
+    if (settingsFlushRef.current && !(await settingsFlushRef.current())) {
+      failed.push("設定（settings.json）");
+    }
     try {
       await persistState();
     } catch (e) {
@@ -2511,6 +2521,7 @@ function App() {
               problem={problemSettings}
               python={pythonSettings}
               resetSeq={settingsSeq}
+              flushRef={settingsFlushRef}
               onSaved={saveSettingsState}
               onReload={reloadSettingsOnFocus}
               onOpenJson={openSettingsJson}
