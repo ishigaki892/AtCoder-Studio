@@ -149,6 +149,10 @@ type RunProps = {
   onRunCases: (names: string[]) => void;
   // そのケースの .in を標準入力にしてデバッグする（Phase 5 作業 3。D-146 2.4）
   onDebugCase: (name: string) => void;
+  // そのケースの入力で、行ごとの実行回数を測る（kp。Phase 53。D-290）。kp の結果でなければ null（ボタンを出さない）
+  onProfileCase: ((name: string) => void) | null;
+  // そのケースの入力で、watch の変数の移り変わりを見る（kp。Phase 53。D-291）。kp の結果でなければ null
+  onTraceCase: ((name: string) => void) | null;
   // このケースの実際の出力を期待出力として保存する（Phase 4a 作業 3。D-137）
   onSaveExpected: (result: CaseResult) => void;
   // このケースの入力を、中央の「グラフ」のタブに描く（Phase 49）
@@ -228,6 +232,8 @@ function CaseView({
   blocked,
   onRunCases,
   onDebugCase,
+  onProfileCase,
+  onTraceCase,
   onSaveExpected,
   onShowGraph,
 }: { result: CaseResult; running: boolean } & RunProps) {
@@ -283,6 +289,36 @@ function CaseView({
             }}
           >
             このケースをデバッグ
+          </button>
+        )}
+        {onProfileCase && isDebuggableCase(result.name) && (
+          <button
+            type="button"
+            className="case-action"
+            aria-disabled={blocked !== null}
+            title={blocked ?? "このケースの入力で動かし、行ごとの実行回数をエディタに色で出します"}
+            onClick={() => {
+              if (blocked === null) {
+                onProfileCase(result.name);
+              }
+            }}
+          >
+            回数を測る
+          </button>
+        )}
+        {onTraceCase && isDebuggableCase(result.name) && (
+          <button
+            type="button"
+            className="case-action"
+            aria-disabled={blocked !== null}
+            title={blocked ?? "このケースの入力で動かし、watch と書いた変数の値の移り変わりを見ます（中央の「移り変わり」のタブ）"}
+            onClick={() => {
+              if (blocked === null) {
+                onTraceCase(result.name);
+              }
+            }}
+          >
+            移り変わり
           </button>
         )}
         {/* 入力を見るだけなので、実行中・実行できないときも押せる。グラフの問題かどうかは決めず、いつも出す */}
@@ -341,6 +377,8 @@ export function AddCase({
   blocked,
   onAdd,
   onOpenGraph,
+  profileBlocked,
+  onProfileGenerator,
 }: {
   // 押せない理由。押せるなら null
   blocked: string | null;
@@ -348,6 +386,9 @@ export function AddCase({
   onAdd: (input: string, expected: string) => Promise<boolean>;
   // 「グラフ」のタブを、入力を貼り付けるために開く（Phase 49）
   onOpenGraph: () => void;
+  // 生成器の入力で、行ごとの実行回数を測る（kp。Phase 53。D-290）。対象が kp でなければ null。profileBlocked は押せない理由
+  profileBlocked: string | null;
+  onProfileGenerator: (() => void) | null;
 }) {
   const [open, setOpen] = useState(false);
   const [input, setInput] = useState("");
@@ -377,6 +418,24 @@ export function AddCase({
         >
           グラフを描く
         </button>
+        {onProfileGenerator && (
+          <button
+            type="button"
+            className="case-action"
+            aria-disabled={profileBlocked !== null}
+            title={
+              profileBlocked ??
+              "examples/gen.kp が作る入力で動かし、行ごとの実行回数をエディタに色で出します（大きさは生成器で決まります）"
+            }
+            onClick={() => {
+              if (profileBlocked === null) {
+                onProfileGenerator();
+              }
+            }}
+          >
+            生成器の入力で回数を測る
+          </button>
+        )}
         {blocked && <span className="test-note">{blocked}</span>}
       </div>
     );
@@ -439,6 +498,8 @@ function TestResults({
   blocked,
   onRunCases,
   onDebugCase,
+  onProfileCase,
+  onTraceCase,
   onSaveExpected,
   onShowGraph,
   notice,
@@ -522,6 +583,8 @@ function TestResults({
             blocked={blocked}
             onRunCases={onRunCases}
             onDebugCase={onDebugCase}
+            onProfileCase={onProfileCase}
+            onTraceCase={onTraceCase}
             onSaveExpected={onSaveExpected}
             onShowGraph={onShowGraph}
           />

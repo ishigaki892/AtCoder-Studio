@@ -192,16 +192,20 @@ pub(crate) fn pick_generator(
     examples: &[String],
     bin: &str,
 ) -> Result<String, String> {
+    generator_name(bins, examples, bin).ok_or_else(|| {
+        format!(
+            "計算量を測るには、生成器の example が要ります。examples/{bin}_gen.{extension} を作ってください（バイナリが 1 つなら、examples/gen.{extension} でも使えます）"
+        )
+    })
+}
+
+// `<bin>_gen`、なければ（バイナリが 1 つなら）`gen`
+pub(crate) fn generator_name(bins: &[String], examples: &[String], bin: &str) -> Option<String> {
     let own = format!("{bin}_gen");
     if examples.contains(&own) {
-        return Ok(own);
+        return Some(own);
     }
-    if bins.len() == 1 && examples.iter().any(|name| name == "gen") {
-        return Ok("gen".to_string());
-    }
-    Err(format!(
-        "計算量を測るには、生成器の example が要ります。examples/{bin}_gen.{extension} を作ってください（バイナリが 1 つなら、examples/gen.{extension} でも使えます）"
-    ))
+    (bins.len() == 1 && examples.iter().any(|name| name == "gen")).then(|| "gen".to_string())
 }
 
 // 測る材料

@@ -1,6 +1,7 @@
 // サイドバーの「メモ」（Phase 39。D-263）。上は、問題文の欄に出している問題のメモの欄（問題が変われば、その問題のメモに
 // 切り替わる）。書くのが止まってから 1 秒で保存する（ソースの自動保存と同じ。D-037・D-075）。
-// 下は、メモのある問題の一覧（最後に書いた日の新しい順）。押すと、その問題を問題文の欄に出す。
+// 下は、メモのある問題の一覧（最後に書いた日の新しい順）。押すと、その問題のコードを開く
+// （フォルダがなければ、問題文の欄に出す）。
 // 記録は Rust 側（problem_marks.rs の memo・memoOn）。一覧の場所・diff は、保存してある AtCoder Problems のデータだけで出す
 import { useEffect, useRef, useState } from "react";
 import { ONLINE } from "../edition";
@@ -16,7 +17,8 @@ type Props = {
   // サイドバーで「メモ」を出しているか（出したときに一覧を読み直す）
   visible: boolean;
   onSave: (id: string, memo: string) => Promise<void>;
-  onSelect: (id: ProblemId) => void;
+  // contests は、その問題が入っているコンテスト（共通の問題では 2 つ以上）
+  onSelect: (id: ProblemId, contests: string[]) => void;
 };
 
 // 保存を待つ時間（ミリ秒）
@@ -175,7 +177,12 @@ function MemoPanel({ current, marks, visible, onSave, onSelect }: Props) {
                 <button
                   type="button"
                   title={`${row.problem}\n${marks[row.problem]?.memo ?? ""}`}
-                  onClick={() => onSelect({ contest: row.contest, task: row.problem })}
+                  onClick={() =>
+                    onSelect(
+                      { contest: row.contest, task: row.problem },
+                      row.places.map((place) => place.contest),
+                    )
+                  }
                 >
                   <span className="memo-place">{placeText(row)}</span>
                   <span className="memo-date">{row.since ?? "—"}</span>

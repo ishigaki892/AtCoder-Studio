@@ -200,6 +200,10 @@ pub enum Finish {
     },
     // 計算量を測った（Phase 45。D-270）。実行履歴には残さない。大きいので箱に入れる
     Measured(Box<crate::complexity::Measured>),
+    // 行ごとの実行回数を測った（kp。Phase 53。D-290）。実行履歴には残さない
+    Profiled(Box<crate::profile::Profiled>),
+    // watch の変数の移り変わりを記録した（kp。Phase 53。D-291）。実行履歴には残さない
+    Traced(Box<crate::profile::Traced>),
     // AtCoder に提出した（Phase 6 作業 2。D-147・D-148）。実行履歴の「提出」に残す。
     // ほかの終わり方より大きいので、箱に入れる（JSON の形は、ほかと同じく kind と項目が並ぶ）
     Submitted(Box<SubmittedRecord>),
@@ -719,7 +723,10 @@ pub(crate) fn prepare<T>(
 // C++ の準備（Phase 16 作業 1。D-205）：コンパイラと版を示し、g++ でビルドする。
 // バイナリの一覧は main だけ。example は examples/*.cpp（ランダムテスト・対話テスト。Phase 17 作業 7。D-212）
 // C++ の版と設定を画面に出す（ビルドの前）。GCC が見つからないか版が分からないときは、ビルドしない
-fn announce_cpp(settings: &CppSettings, channel: &Channel<RunEvent>) -> Result<PathBuf, Finish> {
+pub(crate) fn announce_cpp(
+    settings: &CppSettings,
+    channel: &Channel<RunEvent>,
+) -> Result<PathBuf, Finish> {
     let compiler = cpp::find_compiler(settings).map_err(|message| Finish::Failed { message })?;
     // 版の表示（D-097 と同じ）。GCC でなければビルドしない
     let (line, number) = cpp::version(&compiler).map_err(|message| Finish::Failed { message })?;
@@ -926,7 +933,7 @@ pub(crate) fn build_judge(
     Ok(Program::native(output))
 }
 
-fn converted_kp(
+pub(crate) fn converted_kp(
     result: Result<(), crate::kp::ConvertError>,
     channel: &Channel<RunEvent>,
 ) -> Result<(), Finish> {
@@ -1069,7 +1076,7 @@ fn check_python(
 }
 
 // g++ で 1 つビルドする（パッケージのディレクトリで動かす）。診断は diagnostics に足してエラー一覧に送る
-fn build_cpp(
+pub(crate) fn build_cpp(
     compiler: &Path,
     dir: &Path,
     args: Vec<String>,
@@ -1324,7 +1331,7 @@ pub fn has_test_cases(test_dir: &Path) -> bool {
 }
 
 // テストのフォルダの sample-N.in と random-N.in を並べる（D-090・D-143）。sample が先、それぞれ N の数値の順
-fn test_cases(test_dir: &Path) -> Vec<(CaseKey, PathBuf)> {
+pub(crate) fn test_cases(test_dir: &Path) -> Vec<(CaseKey, PathBuf)> {
     let mut cases: Vec<(CaseKey, PathBuf)> = std::fs::read_dir(test_dir)
         .map(|entries| {
             entries
@@ -1344,7 +1351,7 @@ fn test_cases(test_dir: &Path) -> Vec<(CaseKey, PathBuf)> {
 
 // 実行するケースを選ぶ（Phase 4a 作業 2。D-137）。wanted が None なら全部。名前（`sample-N`・`random-N`）で指定し、
 // テストのフォルダにあるケースの名前と照らす（パスとしては使わない）。ないケースがあれば、実行しない
-fn select_cases(
+pub(crate) fn select_cases(
     all: Vec<(CaseKey, PathBuf)>,
     wanted: Option<&[String]>,
 ) -> Result<Vec<(CaseKey, PathBuf)>, String> {
@@ -1732,6 +1739,44 @@ pub fn start_complexity(
     let guard = RunGuard(control);
     let finish =
         crate::complexity::complexity_target(&dir, &target, &langs, start_seed, &cancel, &channel);
+    drop(guard);
+    send(
+        &channel,
+        RunEvent::Finished {
+            finish: finish.clone(),
+        },
+    );
+    Ok(finish)
+}
+
+// kp の行ごとの実行回数（D-290）か、watch の変数の移り変わり（trace が true。D-291）を記録し始め、終わるまで待つ（Phase 53）。
+// dir はパッケージのディレクトリ（作業領域の中で確かめ済み）
+#[allow(clippy::too_many_arguments)]
+pub fn start_recording(
+    dir: PathBuf,
+    target: Target,
+    trace: bool,
+    input: crate::profile::ProfileInput,
+    langs: LangSettings,
+    seed: u64,
+    control: &RunControl,
+    channel: Channel<RunEvent>,
+) -> Result<Finish, String> {
+    let cancel = control.begin()?;
+    let guard = RunGuard(control);
+    let request = crate::profile::Request {
+        dir: &dir,
+        target: &target,
+        input: &input,
+        langs: &langs,
+        seed,
+        limit: crate::profile::LIMIT,
+    };
+    let finish = if trace {
+        crate::profile::trace_target(&request, &cancel, &channel)
+    } else {
+        crate::profile::profile_target(&request, &cancel, &channel)
+    };
     drop(guard);
     send(
         &channel,

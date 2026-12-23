@@ -1,4 +1,4 @@
-import type { WheelEvent } from "react";
+import { useEffect, useRef, type WheelEvent } from "react";
 import FileIcon from "../sidebar/FileIcon";
 import type { Tab } from "./useTabs";
 import { appName, isAppKey } from "./readOnlyKey";
@@ -86,12 +86,18 @@ function scrollSideways(event: WheelEvent<HTMLDivElement>) {
 
 // エディタのタブの列（作業 4b、原典 §4.5「複数ファイルのタブ」）
 function TabBar({ tabs, activePath, extras, onSelect, onClose }: Props) {
+  // 手前のタブが替わったら、列の見えるところまで動かす（多いと、名前と「×」が右にはみ出す）
+  const barRef = useRef<HTMLDivElement>(null);
+  const front = extras.find((extra) => extra.active)?.label ?? activePath;
+  useEffect(() => {
+    barRef.current?.querySelector(".tab.active")?.scrollIntoView({ block: "nearest", inline: "nearest" });
+  }, [front]);
   if (tabs.length === 0 && extras.length === 0) {
     return null;
   }
   const extraActive = extras.some((extra) => extra.active);
   return (
-    <div className="tab-bar" role="tablist" onWheel={scrollSideways}>
+    <div className="tab-bar" role="tablist" ref={barRef} onWheel={scrollSideways}>
       {tabs.map((tab) => {
         const { name, folder } = label(tab, tabs);
         const active = tab.path === activePath && !extraActive;

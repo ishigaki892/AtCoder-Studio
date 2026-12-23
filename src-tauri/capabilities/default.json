@@ -51,6 +51,7 @@
     "allow-start-run",
     "allow-start-random",
     "allow-start-complexity",
+    "allow-start-recording",
     "allow-start-interactive",
     "allow-stop-run",
     "allow-start-debug",

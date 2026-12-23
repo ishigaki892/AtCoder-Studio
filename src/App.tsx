@@ -1,3 +1,4 @@
+import type { EditorState, Text } from "@codemirror/state";
 import { useCallback, useEffect, useRef, useState } from "react";
 import "./styles/tokens.css";
 import "./App.css";
@@ -71,6 +72,9 @@ import { setSnippets } from "./editor/snippets";
 import TabBar from "./editor/TabBar";
 import Breadcrumbs from "./editor/Breadcrumbs";
 import ContestView from "./sidebar/ContestView";
+import type { LensId, LensItem } from "./editor/codeLens";
+import HeatBanner from "./panels/HeatBanner";
+import TraceView from "./panels/TraceView";
 import { useTabs } from "./editor/useTabs";
 import {
   askDiscardChanges,
@@ -118,12 +122,16 @@ import GraphView, { type GraphRequest } from "./panels/GraphView";
 import {
   startComplexity,
   startInteractive,
+  startRecording,
   startRandom,
   startRun,
   stopRun,
   type CaseResult,
   type Diagnostic,
+  type Profiled,
+  type ProfileInput,
   type RunEvent,
+  type Traced,
 } from "./ipc/run";
 import { clearHistory, loadHistory, type HistoryEntry } from "./ipc/history";
 import { startDebug, type FrameView, type StepAction } from "./ipc/debug";
@@ -134,6 +142,7 @@ import {
   copyButton,
   debugButtons,
   runButtons,
+  type ButtonView,
   submitButton,
   type RunState,
 } from "./panels/runState";
@@ -332,10 +341,10 @@ const LSP_STATUS_TEXT: Record<Exclude<LspStatus, "none">, string> = {
 };
 
 // 中央のファイルでないタブの種類（D-242・D-246・Phase 49）と、タブの名前
-type ExtraKind = "past" | "settings" | "graph";
-const EXTRA_KINDS: ExtraKind[] = ["past", "settings", "graph"];
+type ExtraKind = "past" | "settings" | "graph" | "trace";
+const EXTRA_KINDS: ExtraKind[] = ["past", "settings", "graph", "trace"];
 // ローカル版の past は「記録」（「解き直し」「解説 AC」の一覧だけ。D-280）
-const EXTRA_LABELS: Record<ExtraKind, string> = { past: ONLINE ? "過去問" : "記録", settings: "設定", graph: "グラフ" };
+const EXTRA_LABELS: Record<ExtraKind, string> = { past: ONLINE ? "過去問" : "記録", settings: "設定", graph: "グラフ", trace: "移り変わり" };
 
 // 横幅を変えられる列（ファイル一覧・右列）の状態
 type ColumnState = { width: number; visible: boolean };
@@ -432,6 +441,8 @@ function App() {
   });
   // エディタのミニマップを開いているか（D-279。すべてのタブで共通）
   const [minimapVisible, setMinimapVisible] = useState(true);
+  // 「移り変わり」のタブの、左のコードの幅の割合（D-291）
+  const [traceRatio, setTraceRatio] = useState(0.4);
 
   const centerColumnRef = useRef<HTMLDivElement>(null);
   const rightColumnRef = useRef<HTMLDivElement>(null);
@@ -575,6 +586,17 @@ function App() {
   });
   const activeTab = tabs.tabs.find((tab) => tab.path === tabs.activePath) ?? null;
 
+  // 行ごとの実行回数（kp。Phase 53。D-290）。測ったときの文書のままのタブにだけ出し、編集したら消す
+  const [heat, setHeat] = useState<{ path: string; doc: Text; profiled: Profiled } | null>(null);
+  const heatShown =
+    heat !== null && tabs.activePath === heat.path && tabs.stateOf(heat.path)?.doc.eq(heat.doc) ? heat.profiled : null;
+  function updateTab(key: string, state: EditorState, docChanged: boolean) {
+    tabs.update(key, state, docChanged);
+    if (docChanged) {
+      setHeat((current) => (current?.path === key ? null : current));
+    }
+  }
+
   // 実行の状態（D-013）
   const [runState, setRunState] = useState<RunState>("idle");
   // 下部パネル（作業 4）
@@ -626,6 +648,8 @@ function App() {
   );
   // 実行の対象（D-088）。開いているファイルから決まらなければ、直前の対象を使い続ける（D-088 の 3）
   const [target, setTarget] = useState<Target | null>(null);
+  // 実行の対象になると分かったファイル（1 行目の上の行を出す。D-292）。タブを行き来したときに、調べ直すのを待たずに出す
+  const [targetFiles, setTargetFiles] = useState<ReadonlySet<string>>(new Set());
   // 問題（D-117・D-155）：パッケージのフォルダから決まればそれ、決まらなければ選択欄で選んだもの
   const [folderProblem, setFolderProblem] = useState<ProblemId | null>(null);
   const [chosenProblem, setChosenProblem] = useState<ProblemId | null>(null);
@@ -715,12 +739,15 @@ function App() {
   }
   // サイドバーの「コンテスト」で問題を押した。その問題のフォルダ（<コンテスト>/<問題 ID>/）に
   // src/main.rs・main.cpp・main.py・main.kp があれば、それを開く（開けば、問題はフォルダから決まる。D-117）。
-  // なければ（作業領域を開いていないときも）、問題文の欄でその問題を選ぶ
-  async function openContestTask(id: ProblemId) {
-    const folder = `${id.contest}/${id.task}`;
-    const candidates = [`${folder}/src/main.rs`, `${folder}/main.cpp`, `${folder}/main.py`, `${folder}/main.kp`];
+  // なければ（作業領域を開いていないときも）、問題文の欄でその問題を選ぶ。
+  // others は、同じ問題が入っているほかのコンテスト（ABC と ARC の共通の問題など）。id のフォルダになければ、そちらも探す
+  async function openContestTask(chosen: ProblemId, others: string[] = []) {
+    const contests = [chosen.contest, ...others.filter((contest) => contest !== chosen.contest)];
+    const files = ["src/main.rs", "main.cpp", "main.py", "main.kp"];
+    const candidates = contests.flatMap((contest) => files.map((file) => `${contest}/${chosen.task}/${file}`));
     const stamps = await fileStamps(candidates).catch(() => null);
     const index = stamps?.findIndex((stamp) => stamp !== null) ?? -1;
+    const id = index >= 0 ? { ...chosen, contest: contests[Math.floor(index / files.length)] } : chosen;
     if (index >= 0) {
       // 紐付けを外して別の問題を出している間に、今の対象のフォルダの問題を押したときは、フォルダの問題に戻す
       // （対象のパッケージが変わらないので、ファイルを開くだけでは戻らない）。対象が変わるときは、変わったときに戻る。
@@ -817,6 +844,11 @@ function App() {
       .then((resolved) => {
         if (!cancelled && resolved) {
           setTarget(resolved);
+          // テストケース（test/）・生成器など（examples/）は、対象は決まるが、解答のコードではない
+          const inside = resolved.package === "" ? path : path.slice(resolved.package.length + 1);
+          if (!/^(test|examples)\//.test(inside)) {
+            setTargetFiles((current) => (current.has(path) ? current : new Set(current).add(path)));
+          }
         }
       })
       // 決められないとき（cargo が見つからない、Cargo.toml が壊れているなど）は理由を表示し、
@@ -841,11 +873,14 @@ function App() {
   // cases を渡すと、その名前（`sample-N`・`random-N`）のケースだけをテストし直す（結果の一部を入れ替える。Phase 4a 作業 2。D-137）。
   // ランダムテスト（Phase 4b 作業 3。D-143）は、結果を「テスト結果」のタブに出す。
   // デバッグ（Phase 5 作業 2。D-146）は、dev でビルドして lldb-dap で動かす。出力と経過は実行ログに出す
+  // profile（kp の行ごとの実行回数。Phase 53。D-290）は、profileInput の入力で測り、結果を main.kp のエディタに出す。
+  // trace（watch の変数の移り変わり。D-291）も、profileInput の入力で動かし、結果を中央の「移り変わり」のタブに出す。
   // debugCase は、デバッグの標準入力にするケース（テスト結果の「このケースをデバッグ」。D-146 2.4）
   async function handleStart(
-    kind: "run" | "test" | "random" | "interactive" | "complexity" | "debug",
+    kind: "run" | "test" | "random" | "interactive" | "complexity" | "profile" | "trace" | "debug",
     cases?: string[],
     debugCase?: string,
+    profileInput: ProfileInput = { kind: "file" },
   ) {
     const test = kind === "test" || kind === "random" || kind === "interactive" || kind === "complexity";
     if (runningRef.current) {
@@ -854,7 +889,7 @@ function App() {
       return;
     }
     // 一部のケースの再実行と、ケースを選んだデバッグは、その結果を出した対象で行う
-    const runOn = cases || debugCase ? testTarget : target;
+    const runOn = cases || debugCase || profileInput.kind === "case" ? testTarget : target;
     if (runState !== "idle" || !runOn || (cases && kind !== "test" && kind !== "interactive")) {
       return;
     }
@@ -873,13 +908,39 @@ function App() {
               ? "interactiveTesting"
               : kind === "complexity"
                 ? "measuring"
-                : "debugging",
+                : kind === "profile"
+                  ? "profiling"
+                  : kind === "trace"
+                    ? "tracing"
+                    : "debugging",
     );
     // 未保存のタブを保存してから始める（D-089）。保存できないか、その間に止められたら始めない
     if (!(await tabs.saveAll()) || stopRequestedRef.current) {
       runningRef.current = false;
       setRunState("idle");
       return;
+    }
+    // 実行回数は main.kp の行に出すので、開いて手前に出し、測るときの文書を覚えておく
+    const profilePath = runOn.package === "" ? "main.kp" : `${runOn.package}/main.kp`;
+    let profileDoc: Text | null = null;
+    if (kind === "profile" || kind === "trace") {
+      if (kind === "profile") {
+        setHeat(null);
+      }
+      await handleOpenFile(profilePath);
+      profileDoc = tabs.stateOf(profilePath)?.doc ?? null;
+      if (profileDoc === null || stopRequestedRef.current) {
+        runningRef.current = false;
+        setRunState("idle");
+        return;
+      }
+      // watch がどこにもなければ、ビルドせずに書き方を案内する
+      if (kind === "trace" && !/\bwatch[ \t]+[A-Za-z_]/.test(profileDoc.toString())) {
+        showTrace(profilePath, profileDoc, null);
+        runningRef.current = false;
+        setRunState("idle");
+        return;
+      }
     }
     setRunLog([]);
     setDiagnostics(null);
@@ -958,6 +1019,19 @@ function App() {
               : finish,
         );
         setRunLog((log) => appendLog(log ?? [], "info", `\n${summary}\n`));
+        if (finish.kind === "traced" && profileDoc !== null) {
+          showTrace(profilePath, profileDoc, finish);
+        }
+        if (finish.kind === "profiled" && profileDoc !== null) {
+          // 測っている間に編集されていたら、行がずれるので出さない
+          if (tabs.stateOf(profilePath)?.doc.eq(profileDoc)) {
+            setHeat({ path: profilePath, doc: profileDoc, profiled: finish });
+          } else {
+            setRunLog((log) =>
+              appendLog(log ?? [], "info", "測っている間に main.kp が変わったので、エディタには出しません。もう一度測ってください\n"),
+            );
+          }
+        }
         if (test) {
           const compileError = finish.kind === "compileError";
           setTestState(
@@ -988,6 +1062,10 @@ function App() {
         await startRandom(runOn, onEvent);
       } else if (kind === "complexity") {
         await startComplexity(runOn, onEvent);
+      } else if (kind === "profile") {
+        await startRecording(runOn, false, profileInput, onEvent);
+      } else if (kind === "trace") {
+        await startRecording(runOn, true, profileInput, onEvent);
       } else if (kind === "debug") {
         const breakpoints = allBreakpoints().map(({ path, entries }) => ({
           path,
@@ -1493,10 +1571,14 @@ function App() {
         // 別のフォルダでは、前のフォルダの対象・テスト結果・エラー一覧・問題・ブレークポイントを使わない
         // （「このケースだけ実行」などが、新しいフォルダの同じ相対パスに対して動かないように。D-166）
         setTarget(null);
+        setTargetFiles(new Set());
         setRunTarget(null);
         setTestState(null);
         setTestTarget(null);
         setDiagnostics(null);
+        setHeat(null);
+        setTrace(null);
+        closeExtra("trace");
         setFolderProblem(null);
         setChosenProblem(null);
         setUnlinked(false);
@@ -1520,6 +1602,7 @@ function App() {
     past: "closed",
     settings: "closed",
     graph: "closed",
+    trace: "closed",
   });
   // 「過去問」の「JOI」で選んでいる小分け（D-260）。過去問のタブを閉じても、アプリを開き直しても残す
   const [pastJoi, setPastJoi] = useState<JoiKind>("joi-yo1");
@@ -1568,6 +1651,23 @@ function App() {
     }
     openExtra("graph");
   }
+  // 中央の「移り変わり」のタブ（kp。Phase 53。D-291）。記録したときの main.kp と一緒に持つ。seq は記録ごとの番号
+  const [trace, setTrace] = useState<{ path: string; doc: Text; traced: Traced | null; seq: number } | null>(null);
+  // タブを離れたときに見ていた行。main.kp が記録したときのままなら、エディタで強調する
+  const [traceLine, setTraceLine] = useState<number | null>(null);
+  function showTrace(path: string, doc: Text, traced: Traced | null) {
+    setTrace((current) => ({ path, doc, traced, seq: (current?.seq ?? 0) + 1 }));
+    setTraceLine(null);
+    openExtra("trace");
+  }
+  const tracedLine: StoppedLine | null =
+    trace !== null &&
+    traceLine !== null &&
+    extraOpen.includes("trace") &&
+    tabs.activePath === trace.path &&
+    tabs.stateOf(trace.path)?.doc.eq(trace.doc)
+      ? { key: trace.path, line: traceLine }
+      : null;
   const extraState = (kind: ExtraKind) =>
     extraOpen.includes(kind) ? (extraActive === kind ? "active" : "open") : "closed";
   // ローカル版の「コードをコピー」（「提出」の場所。D-280）でコピーするファイル。作業領域の、展開できる言語のものだけ
@@ -1581,6 +1681,48 @@ function App() {
       : null;
   // 「C++ を見る」の対象（開いている .kp。D-287）
   const kpPath = copyPath !== null && isKpPath(copyPath) ? copyPath : null;
+  // コードの 1 行目の上に出すもの（D-292）。テスト・計測は、実行の対象のコードだけ。
+  // 「C++」は、どの .kp にも出す
+  const lens: LensItem[] = [];
+  const lensPath = activeTab && !activeTab.readOnly && !isAppKey(activeTab.path) ? activeTab.path : null;
+  if (
+    lensPath !== null &&
+    targetFiles.has(lensPath) &&
+    (editorLanguageOf(lensPath) !== null || isKpPath(lensPath))
+  ) {
+    const add = (id: LensId, view: ButtonView, label: string, title: string) =>
+      lens.push({
+        id,
+        label: view.label === "停止" ? "停止" : label,
+        title: view.disabledReason ?? (view.label === "停止" ? withShortcut("停止", "stop") : title),
+        disabled: view.disabledReason !== null,
+      });
+    add("random", buttons.random, "ランダム", "ランダムテスト：生成器の入力で、解答と愚直解の出力を比べます");
+    add("interactive", buttons.interactive, "対話", "対話テスト：ジャッジのプログラムとやり取りさせて確かめます");
+    add("complexity", buttons.complexity, "計算量", "生成器に大きさの割合を渡し、解答の時間の伸び方を測ります");
+    if (isKpPath(lensPath)) {
+      add("profile", buttons.profile, "回数", "回数を測る：input.txt で動かし、行ごとの実行回数を色で出します");
+    }
+  }
+  if (kpPath !== null) {
+    lens.push({
+      id: "cpp",
+      label: "C++",
+      title: "C++ を見る：この .kp を変換した C++（提出するもの）を、読み取り専用のタブで開きます",
+      disabled: false,
+    });
+  }
+  function pressLens(id: LensId) {
+    if (id !== "cpp") {
+      void handleStart(id);
+    } else if (kpPath !== null) {
+      void showKpCpp(kpPath);
+    }
+  }
+  function stopCurrent() {
+    stopRequestedRef.current = true;
+    void stopRun();
+  }
   const submitView = ONLINE
     ? submitButton(runState, target !== null, !untrusted, currentProblem !== null, sending)
     : copyButton(runState, copyPath !== null, sending);
@@ -1614,14 +1756,16 @@ function App() {
           savedExtraRef.current = {
             past: l.pastProblems ?? "closed",
             settings: l.settingsTab ?? "closed",
-            // 「グラフ」のタブは、再起動では戻さない（元の入力を保存していない）
+            // 「グラフ」「移り変わり」のタブは、再起動では戻さない（元の入力・記録を保存していない）
             graph: "closed",
+            trace: "closed",
           };
           setPastJoi(joiKindOf(l.pastJoi ?? ""));
           setRightColumn({ width: l.rightWidth, visible: l.rightVisible });
           setBottomPanel({ ratio: l.bottomRatio, visible: l.bottomVisible });
           setBottomRightPanel({ ratio: l.bottomRightRatio, visible: l.bottomRightVisible });
           setMinimapVisible(l.minimapVisible);
+          setTraceRatio(clamp(l.traceRatio, 0.1, 0.9));
         }
         if (startup.workspaceName) {
           setWorkspaceName(startup.workspaceName);
@@ -2107,6 +2251,7 @@ function App() {
         settingsTab: extraState("settings"),
         pastJoi,
         minimapVisible,
+        traceRatio,
       },
       // 読み取り専用のタブ（作業領域の外のソース）と、アプリのフォルダのファイルのタブ（D-247）は、再起動では戻さない
       tabs.tabs.filter((tab) => !tab.readOnly && !isAppKey(tab.path)).map((tab) => tab.path),
@@ -2142,6 +2287,7 @@ function App() {
     extraActive,
     pastJoi,
     minimapVisible,
+    traceRatio,
   ]);
 
   // ウィンドウを閉じる・アプリを終える前に、未保存のタブ・メモ・設定と state.json を保存する（D-084）。
@@ -2375,7 +2521,7 @@ function App() {
               marks={marks}
               visible={sidebar.visible && sidebarView === "memo"}
               onSave={changeMemo}
-              onSelect={ONLINE ? showProblem : (id) => void openContestTask(id)}
+              onSelect={(id, contests) => void openContestTask(id, contests)}
             />
           </PaneBoundary>
         </div>
@@ -2429,11 +2575,10 @@ function App() {
           onError={showError}
         />}
         <RunButtons
-          run={buttons.run}
           test={buttons.test}
-          random={buttons.random}
-          complexity={buttons.complexity}
-          interactive={buttons.interactive}
+          // 記録している間は、対象が変わっても「停止」を残す
+          trace={target?.language === "kp" || runState === "tracing" ? buttons.trace : null}
+          stoppable={["running", "randomTesting", "interactiveTesting", "measuring", "profiling"].includes(runState)}
           debug={buttons.debug}
           submit={submitView}
           submitHint={submitHint}
@@ -2441,26 +2586,14 @@ function App() {
             runState === "debugging" && debug.view.phase !== null ? debugButtons(debug.view.phase) : null
           }
           targetLabel={targetLabel}
-          onRun={() => void handleStart("run")}
           onTest={() => void handleStart("test")}
-          onRandom={() => void handleStart("random")}
-          onComplexity={() => void handleStart("complexity")}
-          onInteractive={() => void handleStart("interactive")}
+          onTrace={() => void handleStart("trace")}
+          onStop={stopCurrent}
           onDebug={() => void handleStart("debug")}
           onDebugAction={(action: StepAction) => debug.step(action)}
-          onDebugStop={() => {
-            stopRequestedRef.current = true;
-            void stopRun();
-          }}
+          onDebugStop={stopCurrent}
           onSubmit={() => void (ONLINE ? handleSubmit() : handleCopySource())}
         />
-        {kpPath !== null && (
-          <span className="run-button-wrap" data-tip="この .kp を変換した C++（提出するもの）を、読み取り専用のタブで開きます">
-            <button type="button" className="run-button" onClick={() => void showKpCpp(kpPath)}>
-              C++ を見る
-            </button>
-          </span>
-        )}
         {/* 右端：コンテストの開始までの時間・残り時間（Phase 22。D-238） */}
         {ONLINE && <span className="toolbar-right">
         <VirtualClock current={virtualFile?.current ?? null} />
@@ -2540,6 +2673,19 @@ function App() {
           {extraOpen.includes("graph") && graphRequest && (
             <GraphView request={graphRequest} hidden={extraActive !== "graph"} />
           )}
+          {/* 見ていた位置を残すため、開いている間は置いたままにする */}
+          {extraOpen.includes("trace") && trace && (
+            <TraceView
+              key={trace.seq}
+              source={trace.doc.toString()}
+              traced={trace.traced}
+              hidden={extraActive !== "trace"}
+              onLeave={setTraceLine}
+              onClose={() => closeExtra("trace")}
+              ratio={traceRatio}
+              onRatio={setTraceRatio}
+            />
+          )}
           {!ONLINE && extraActive === "past" && (
             <RecordsView
               current={currentProblem}
@@ -2566,13 +2712,17 @@ function App() {
             </div>
           )}
           {extraActive === null && <Breadcrumbs tab={activeTab} onOpenFile={(path) => void handleOpenFile(path)} />}
+          {extraActive === null && heatShown && <HeatBanner profiled={heatShown} onClear={() => setHeat(null)} />}
           <Editor
             activeKey={activeTab?.path ?? null}
             stateOf={tabs.stateOf}
             lspEnabled={!untrusted}
-            onUpdate={tabs.update}
+            onUpdate={updateTab}
             reveal={reveal}
-            stoppedLine={stoppedLine}
+            stoppedLine={stoppedLine ?? tracedLine}
+            heat={heatShown?.lines ?? null}
+            lens={lens}
+            onLens={pressLens}
             minimapOpen={minimapVisible}
             onMinimapToggle={setMinimapVisible}
           />
@@ -2605,6 +2755,22 @@ function App() {
               void handleStart(testState?.mode === "interactive" ? "interactive" : "test", names)
             }
             onDebugCase={(name) => void handleStart("debug", undefined, name)}
+            onProfileCase={
+              testTarget?.language === "kp"
+                ? (name) => void handleStart("profile", undefined, undefined, { kind: "case", name })
+                : null
+            }
+            onTraceCase={
+              testTarget?.language === "kp"
+                ? (name) => void handleStart("trace", undefined, undefined, { kind: "case", name })
+                : null
+            }
+            profileBlocked={caseRunBlock(runState, target !== null, trusted)}
+            onProfileGenerator={
+              target?.language === "kp"
+                ? () => void handleStart("profile", undefined, undefined, { kind: "generator" })
+                : null
+            }
             consoleEntries={consoleEntries}
             consoleBlocked={
               runState !== "debugging"

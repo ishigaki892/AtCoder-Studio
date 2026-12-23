@@ -58,6 +58,9 @@ pub struct Layout {
     // エディタのミニマップを開いているか（D-279）。前の版の state.json にはないので、なければ開いている
     #[serde(default = "default_minimap_visible")]
     pub minimap_visible: bool,
+    // 「移り変わり」のタブの、左のコードの幅の割合（D-291）。前の版の state.json にはないので、なければ 0.4
+    #[serde(default = "default_trace_ratio")]
+    pub trace_ratio: f64,
 }
 
 fn default_sidebar_view() -> String {
@@ -66,6 +69,10 @@ fn default_sidebar_view() -> String {
 
 fn default_minimap_visible() -> bool {
     true
+}
+
+fn default_trace_ratio() -> f64 {
+    0.4
 }
 
 // state.json の中身。作業領域のパスは Rust 側だけが扱う（WebView には名前だけを渡す。D-065）
@@ -1202,6 +1209,7 @@ mod tests {
                 settings_tab: "open".to_string(),
                 past_joi: "joi-ho".to_string(),
                 minimap_visible: false,
+                trace_ratio: 0.55,
             },
             workspace: Some(PathBuf::from("/tmp/ws")),
             tabs: vec!["src/main.rs".to_string()],
@@ -1253,11 +1261,17 @@ mod tests {
             .as_object_mut()
             .unwrap()
             .remove("minimapVisible");
+        value["layout"]
+            .as_object_mut()
+            .unwrap()
+            .remove("traceRatio");
         fs::write(dir.0.join(STATE_FILE), value.to_string()).unwrap();
         let Ok(Loaded::Ok(state)) = load_state(&dir.0) else {
             panic!("読めない");
         };
         assert!(state.layout.minimap_visible);
+        // 「移り変わり」の幅（D-291）も同じ
+        assert_eq!(state.layout.trace_ratio, 0.4);
     }
 
     #[test]

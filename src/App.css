@@ -1216,6 +1216,59 @@ button.breadcrumb:focus-visible {
   white-space: nowrap;
 }
 
+/* 行ごとの実行回数の説明（Phase 53。D-290） */
+.heat-banner {
+  display: flex;
+  flex: none;
+  gap: 12px;
+  align-items: center;
+  padding: 4px 12px;
+  background: var(--bg-toolbar);
+  border-bottom: 1px solid var(--border);
+  color: var(--fg-secondary);
+  font-size: 12px;
+}
+
+.heat-banner-text {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.heat-legend {
+  display: flex;
+  flex: none;
+  gap: 2px;
+  align-items: center;
+}
+
+.heat-swatch {
+  width: 14px;
+  height: 12px;
+}
+
+.heat-swatch-0 {
+  background: var(--heat-0);
+}
+
+.heat-swatch-1 {
+  background: var(--heat-1);
+}
+
+.heat-swatch-2 {
+  background: var(--heat-2);
+}
+
+.heat-swatch-3 {
+  background: var(--heat-3);
+}
+
+.heat-swatch-4 {
+  background: var(--heat-4);
+}
+
 .tab-dirty {
   color: var(--fg-secondary);
   font-size: 10px;
@@ -3844,6 +3897,194 @@ body.hide-breadcrumbs .breadcrumbs {
   stroke-width: 4;
   paint-order: stroke;
   font-size: 13px;
+}
+
+/* 中央の「移り変わり」のタブ（kp。Phase 53 作業 2。D-291）。上に再生の操作、左にコード、右に変数の値 */
+.trace-view {
+  display: flex;
+  flex: 1 1 0;
+  flex-direction: column;
+  min-height: 0;
+  padding: 8px 12px;
+  gap: 6px;
+}
+
+.trace-bar {
+  display: flex;
+  flex: none;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+}
+
+.trace-bar .case-action:disabled {
+  color: var(--fg-muted);
+  cursor: default;
+}
+
+.trace-play {
+  min-width: 72px;
+}
+
+.trace-jump {
+  margin-right: 6px;
+  padding: 0;
+  border: none;
+  background: none;
+  color: var(--fg-strong);
+  font-family: var(--font-code);
+  text-decoration: underline;
+  cursor: pointer;
+}
+
+.trace-slider {
+  flex: 1 1 120px;
+  min-width: 80px;
+  accent-color: var(--accent-focus);
+}
+
+.trace-speed {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  color: var(--fg-secondary);
+}
+
+.trace-body {
+  display: flex;
+  flex: 1 1 0;
+  min-height: 0;
+}
+
+/* コードと値の幅の割合は TraceView.tsx が決める。境目はドラッグで動かせる */
+.trace-side {
+  display: flex;
+  flex: 1 1 0;
+  min-width: 0;
+  padding-right: 6px;
+}
+
+.trace-splitter {
+  width: 1px;
+}
+
+.trace-code {
+  flex: 1 1 0;
+  min-width: 0;
+  overflow: hidden;
+  border: 1px solid var(--border);
+}
+
+.trace-values {
+  display: flex;
+  flex: 1 1 0;
+  padding-left: 6px;
+  flex-direction: column;
+  min-width: 0;
+  overflow-y: auto;
+  gap: 8px;
+}
+
+.trace-card {
+  flex: none;
+  border: 1px solid var(--border);
+  border-radius: 4px;
+}
+
+.trace-card.fresh {
+  border-color: var(--accent-focus);
+}
+
+.trace-card-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 2px 10px;
+  padding: 4px 8px;
+}
+
+.trace-name {
+  color: var(--fg-strong);
+  font-family: var(--font-code);
+}
+
+.trace-type {
+  color: var(--fg-secondary);
+  font-size: 12px;
+}
+
+.trace-card-body {
+  max-height: 340px;
+  padding: 2px 8px 8px;
+  overflow: auto;
+}
+
+.trace-list {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+}
+
+.trace-item {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+}
+
+.trace-index,
+.trace-grid th {
+  color: var(--fg-muted);
+  font-family: var(--font-code);
+  font-size: 11px;
+  font-weight: normal;
+}
+
+.trace-key {
+  color: var(--syntax-variable);
+  font-family: var(--font-code);
+}
+
+.trace-cell {
+  box-sizing: border-box;
+  min-width: 26px;
+  padding: 1px 6px;
+  border: 1px solid var(--border);
+  color: var(--fg-default);
+  font-family: var(--font-code);
+  text-align: center;
+  white-space: pre;
+}
+
+.trace-cell.changed {
+  background: var(--trace-changed);
+  color: var(--fg-strong);
+}
+
+.trace-grid {
+  border-collapse: collapse;
+}
+
+.trace-grid th {
+  padding: 0 6px;
+}
+
+.trace-graph {
+  display: flex;
+  flex-direction: column;
+  height: 240px;
+}
+
+.trace-heap {
+  display: block;
+}
+
+.trace-marked .graph-node {
+  fill: var(--trace-changed);
+  stroke: var(--fg-strong);
+}
+
+.trace-guide {
+  padding: 12px;
 }
 
 /* VS Code 風の設定の画面（Phase 26。D-246）。中央の「設定」のタブ。上に検索、左に分類の木、右に項目の一覧 */

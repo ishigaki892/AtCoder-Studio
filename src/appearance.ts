@@ -125,6 +125,17 @@ const ALL_COLOR_GROUPS: { title: string; items: { name: string; label: string }[
     ],
   },
   {
+    title: "実行回数・移り変わり（kp）",
+    items: [
+      { name: "heat-0", label: "実行回数のいちばん少ない段" },
+      { name: "heat-1", label: "実行回数の少ない段" },
+      { name: "heat-2", label: "実行回数の中くらいの段" },
+      { name: "heat-3", label: "実行回数の多い段" },
+      { name: "heat-4", label: "実行回数のいちばん多い段" },
+      { name: "trace-changed", label: "移り変わりで変わった要素" },
+    ],
+  },
+  {
     title: "ミニマップ",
     items: [
       { name: "minimap-slider", label: "見えている範囲" },

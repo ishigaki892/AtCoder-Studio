@@ -73,7 +73,35 @@ export type Finish =
     }
   | { kind: "ran"; outcome: RunOutcome; elapsedMs: number; outputLeftOpen: boolean }
   // 計算量を測った（Phase 45。D-270。実行履歴には残さない）
-  | ({ kind: "measured" } & Measured);
+  | ({ kind: "measured" } & Measured)
+  // 行ごとの実行回数を測った（kp。Phase 53。D-290。実行履歴には残さない）
+  | ({ kind: "profiled" } & Profiled)
+  // watch の変数の移り変わりを記録した（kp。Phase 53。D-291。実行履歴には残さない）
+  | ({ kind: "traced" } & Traced);
+
+// 1 行の実行回数。line は main.kp の行（1 始まり）
+export type LineCount = { line: number; count: number };
+
+export type Profiled = {
+  // 文のある行だけ。一度も通らなかった行は 0
+  lines: LineCount[];
+  // 最後まで動いたか（false なら、時間切れで打ち切ったところまでの回数）
+  finished: boolean;
+  // 入力の説明（「test/input.txt」「sample-1」など）
+  input: string;
+  exitCode: number;
+};
+
+export type Traced = {
+  // kpc の書いた記録（1 行 1 つの JSON。panels/traceData.ts で読む）
+  text: string;
+  input: string;
+  // 最後まで動かなかったときの理由。記録は、そこまでのもの
+  problem: string | null;
+};
+
+// 実行回数・移り変わりをどの入力で測るか：input.txt・テストケース・生成器
+export type ProfileInput = { kind: "file" } | { kind: "case"; name: string } | { kind: "generator" };
 
 // 計算量の 1 段（Phase 45。D-270）。scale は大きさの割合（1/128〜1）、時間はミリ秒、メモリは KiB
 export type ComplexityStep = {
@@ -209,6 +237,18 @@ export function startComplexity(target: Target, onEvent: (event: RunEvent) => vo
   const channel = new Channel<RunEvent>();
   channel.onmessage = onEvent;
   return invoke<void>("start_complexity", { target, onEvent: channel });
+}
+
+// 行ごとの実行回数（kp。D-290）か、watch の変数の移り変わり（trace が true。D-291）を記録する（Phase 53）。終わるまで返らない。経過は onEvent で受け取る
+export function startRecording(
+  target: Target,
+  trace: boolean,
+  input: ProfileInput,
+  onEvent: (event: RunEvent) => void,
+): Promise<void> {
+  const channel = new Channel<RunEvent>();
+  channel.onmessage = onEvent;
+  return invoke<void>("start_recording", { target, trace, input, onEvent: channel });
 }
 
 // 実行中の処理を止める

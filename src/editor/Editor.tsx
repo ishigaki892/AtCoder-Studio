@@ -1,7 +1,7 @@
 import { useEffect, useRef } from "react";
 import { basicSetup } from "codemirror";
 import { EditorState } from "@codemirror/state";
-import { EditorView, keymap } from "@codemirror/view";
+import { EditorView, keymap, lineNumbers } from "@codemirror/view";
 import { indentWithTab } from "@codemirror/commands";
 import { acceptCompletion } from "@codemirror/autocomplete";
 import { snippetCompletions } from "./snippets";
@@ -21,6 +21,9 @@ import type { Language } from "../ipc/workspace";
 import { japanesePhrases } from "./phrases";
 import { indentRainbow } from "./indentRainbow";
 import { errorLens } from "./errorLens";
+import { heatEffect, heatField } from "./heat";
+import { lensEffect, lensField, setLensHandler, type LensId, type LensItem } from "./codeLens";
+import type { LineCount } from "../ipc/run";
 import { fullWidthSpace } from "./fullWidthSpace";
 import { minimap, setMinimapOpen, setMinimapToggle } from "./minimap";
 import { SYNTAX_COLORS } from "./syntaxColors";
@@ -106,6 +109,37 @@ const editorTheme = EditorView.theme(
       outline: "1px dashed var(--fullwidth-space)",
       outlineOffset: "-1px",
       backgroundColor: "var(--fullwidth-space-bg)",
+    },
+    // 行ごとの実行回数（kp。Phase 53。D-290）。診断の行の色のほうを優先する（先に書く）
+    ...Object.fromEntries(
+      [0, 1, 2, 3, 4].map((level) => [
+        `.cm-heat-${level}`,
+        { backgroundImage: `linear-gradient(var(--heat-${level}), var(--heat-${level}))` },
+      ]),
+    ),
+    // 1 行目の上の、押せる文字の行（D-292）
+    ".cm-code-lens": {
+      padding: "0 6px",
+      color: "var(--fg-muted)",
+      fontFamily: "var(--font-ui)",
+      fontSize: "0.9em",
+      whiteSpace: "nowrap",
+      userSelect: "none",
+    },
+    ".cm-code-lens button": {
+      padding: "0",
+      border: "none",
+      background: "none",
+      color: "var(--fg-secondary)",
+      font: "inherit",
+      cursor: "pointer",
+    },
+    ".cm-code-lens button:hover": { color: "var(--accent-focus)" },
+    ".cm-code-lens button[aria-disabled=true]": { color: "var(--fg-muted)", cursor: "default" },
+    ".cm-heat-count": {
+      marginLeft: "2em",
+      color: "var(--fg-secondary)",
+      whiteSpace: "pre",
     },
     // 診断のある行の色と行末のメッセージ（Phase 8 作業 5。D-158）。行の色は背景の画像として重ね、
     // 今いる行の色と合わせて見えるようにする
@@ -271,11 +305,29 @@ export function createEditorState(
       syntaxHighlighting(highlightStyle),
       indentRainbow,
       fullWidthSpace,
+      heatField,
+      lensField,
       errorLens,
       minimap,
       keepScrollOnClickFocus,
       lspCompartment.of([]),
       options?.snippets === true && !readOnly ? snippetCompletions(language) : [],
+    ],
+  });
+}
+
+// 「移り変わり」のタブに出す、記録したときの main.kp（見るだけ。Phase 53 作業 2。D-291）。色分けと、止まった行の強調だけを付ける
+export function createCodeState(text: string): EditorState {
+  return EditorState.create({
+    doc: text,
+    extensions: [
+      EditorState.readOnly.of(true),
+      EditorView.editable.of(false),
+      debugExtensions({ breakpoints: false }),
+      lineNumbers(),
+      kpSupport,
+      editorTheme,
+      syntaxHighlighting(highlightStyle),
     ],
   });
 }
@@ -293,6 +345,11 @@ type Props = {
   reveal: Reveal | null;
   // デバッグで止まった行（D-146 2.6）。なければ null
   stoppedLine: StoppedLine | null;
+  // 開いているタブに出す、行ごとの実行回数（Phase 53。D-290）。なければ null
+  heat: readonly LineCount[] | null;
+  // 開いているタブの 1 行目の上に出す、押せる文字（D-292）。なければ空
+  lens: readonly LensItem[];
+  onLens: (id: LensId) => void;
   // ミニマップを開いているか（D-279。すべてのタブで共通）と、ミニマップのボタンで開く・畳むときに呼ぶもの
   minimapOpen: boolean;
   onMinimapToggle: (open: boolean) => void;
@@ -337,7 +394,7 @@ export function toggleBreakpointAtCursor() {
 }
 
 // コードエディタ（CodeMirror 6）。エディタは 1 つだけ置き、タブを切り替えるときに状態を入れ替える
-function Editor({ activeKey, stateOf, lspEnabled, onUpdate, reveal, stoppedLine, minimapOpen, onMinimapToggle }: Props) {
+function Editor({ activeKey, stateOf, lspEnabled, onUpdate, reveal, stoppedLine, heat, lens, onLens, minimapOpen, onMinimapToggle }: Props) {
   const containerRef = useRef<HTMLDivElement>(null);
   const viewRef = useRef<EditorView | null>(null);
   const keyRef = useRef(activeKey);
@@ -355,6 +412,13 @@ function Editor({ activeKey, stateOf, lspEnabled, onUpdate, reveal, stoppedLine,
   useEffect(() => {
     setMinimapOpen(minimapOpen);
   }, [minimapOpen]);
+
+  const onLensRef = useRef(onLens);
+  onLensRef.current = onLens;
+  useEffect(() => {
+    setLensHandler((id) => onLensRef.current(id));
+    return () => setLensHandler(null);
+  }, []);
 
   // エディタを一度だけ作る
   useEffect(() => {
@@ -466,6 +530,24 @@ function Editor({ activeKey, stateOf, lspEnabled, onUpdate, reveal, stoppedLine,
       view.dispatch({ effects: effect });
     }
   }, [stoppedLine, activeKey, stateOf]);
+
+  // 行ごとの実行回数を出す・消す（タブを切り替えたとき、読み直して状態が入れ替わったときも合わせる）
+  useEffect(() => {
+    const view = viewRef.current;
+    const effect = view && activeKey ? heatEffect(view.state, heat) : null;
+    if (view && effect) {
+      view.dispatch({ effects: effect });
+    }
+  }, [heat, activeKey, stateOf]);
+
+  // 1 行目の上の行を合わせる。中身が同じなら何もしない（lens は描くたびに作り直される）
+  useEffect(() => {
+    const view = viewRef.current;
+    const effect = view && activeKey ? lensEffect(view.state, lens) : null;
+    if (view && effect) {
+      view.dispatch({ effects: effect });
+    }
+  }, [lens, activeKey, stateOf]);
 
   return (
     <div className="editor-stack">

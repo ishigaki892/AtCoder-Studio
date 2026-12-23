@@ -43,6 +43,7 @@ const COMMANDS: &[&str] = &[
     "start_run",
     "start_random",
     "start_complexity",
+    "start_recording",
     "start_interactive",
     "stop_run",
     "start_debug",

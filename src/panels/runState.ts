@@ -10,6 +10,10 @@ export type RunState =
   | "interactiveTesting"
   // 計算量を測っている（Phase 45。D-270）
   | "measuring"
+  // 行ごとの実行回数を測っている（kp。Phase 53。D-290）
+  | "profiling"
+  // watch の変数の移り変わりを記録している（kp。Phase 53。D-291）
+  | "tracing"
   | "debugging";
 
 // デバッグ中の段階：ビルド・起動の途中、プログラムが動いている、止まっている
@@ -50,6 +54,8 @@ export function runButtons(
   random: ButtonView;
   interactive: ButtonView;
   complexity: ButtonView;
+  profile: ButtonView;
+  trace: ButtonView;
   debug: ButtonView;
 } {
   // 動いている処理のボタンだけが「停止」になり、ほかは押せない
@@ -71,6 +77,14 @@ export function runButtons(
       label: active === "measuring" ? "停止" : "計算量",
       disabledReason: active === "measuring" ? null : BUSY,
     },
+    profile: {
+      label: active === "profiling" ? "停止" : "回数を測る",
+      disabledReason: active === "profiling" ? null : BUSY,
+    },
+    trace: {
+      label: active === "tracing" ? "停止" : "移り変わり",
+      disabledReason: active === "tracing" ? null : BUSY,
+    },
     // デバッグ中は、このボタンの代わりにデバッグの操作のボタンを並べる（debugButtons）
     debug: { label: "デバッグ", disabledReason: BUSY },
   });
@@ -84,6 +98,8 @@ export function runButtons(
     random: { label: "ランダムテスト", disabledReason: reason },
     interactive: { label: "対話テスト", disabledReason: reason },
     complexity: { label: "計算量", disabledReason: reason },
+    profile: { label: "回数を測る", disabledReason: reason },
+    trace: { label: "移り変わり", disabledReason: reason },
     debug: { label: "デバッグ", disabledReason: reason },
   };
 }

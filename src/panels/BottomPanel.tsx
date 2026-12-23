@@ -42,6 +42,11 @@ type Props = {
   onRunCases: (names: string[]) => void;
   // テスト結果の「このケースをデバッグ」（Phase 5 作業 3。D-146 2.4）。押せない理由は caseRunBlocked と同じ
   onDebugCase: (name: string) => void;
+  // 行ごとの実行回数を測る（kp。Phase 53。D-290）。kp でなければ null
+  onProfileCase: ((name: string) => void) | null;
+  onTraceCase: ((name: string) => void) | null;
+  profileBlocked: string | null;
+  onProfileGenerator: (() => void) | null;
   // デバッグコンソール（Phase 5 作業 3。D-146 2.8）。entries が null ならまだデバッグしていない。
   // consoleBlocked は入力欄を使えない理由
   consoleEntries: ConsoleEntry[] | null;
@@ -206,6 +211,10 @@ function BottomPanel({
   caseRunBlocked,
   onRunCases,
   onDebugCase,
+  onProfileCase,
+  onTraceCase,
+  profileBlocked,
+  onProfileGenerator,
   consoleEntries,
   consoleBlocked,
   onEvaluate,
@@ -329,13 +338,21 @@ function BottomPanel({
           <DiagnosticsView diagnostics={diagnostics} onOpen={onOpenLocation} />
         ) : selected === "results" ? (
           <>
-            <AddCase blocked={addCaseBlocked} onAdd={onAddCase} onOpenGraph={() => onShowGraph(null)} />
+            <AddCase
+              blocked={addCaseBlocked}
+              onAdd={onAddCase}
+              onOpenGraph={() => onShowGraph(null)}
+              profileBlocked={profileBlocked}
+              onProfileGenerator={onProfileGenerator}
+            />
             {testState ? (
               <TestResults
                 state={testState}
                 blocked={caseRunBlocked}
                 onRunCases={onRunCases}
                 onDebugCase={onDebugCase}
+                onProfileCase={onProfileCase}
+                onTraceCase={onTraceCase}
                 onSaveExpected={onSaveExpected}
                 onShowGraph={onShowGraph}
                 notice={testNotice}

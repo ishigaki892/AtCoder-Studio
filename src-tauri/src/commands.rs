@@ -732,6 +732,45 @@ pub async fn start_complexity(
     Ok(())
 }
 
+// 行ごとの実行回数（kp。D-290）か、watch の変数の移り変わり（trace が true。D-291）。記録するためのビルドをして 1 回動かす
+// （Phase 53）。終わるまで返らない。
+// 解答・生成器は利用者のコードなので、信頼していない作業領域では拒否する（D-128）。実行履歴には残さない
+#[tauri::command]
+pub async fn start_recording(
+    target: Target,
+    trace: bool,
+    input: crate::profile::ProfileInput,
+    on_event: tauri::ipc::Channel<RunEvent>,
+    app: AppHandle,
+    workspace: State<'_, Workspace>,
+) -> Result<(), String> {
+    let root = workspace.trusted_root()?;
+    let dir = package_dir(&root, &target)?;
+    let langs = lang_settings_of(&app);
+    // 生成器に渡す seed（計算量と同じ決め方）
+    let time_ms = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|elapsed| elapsed.as_millis() as u64)
+        .unwrap_or(0);
+    let seed = time_ms % run::SEED_RANGE;
+    let runner = app.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        run::start_recording(
+            dir,
+            target,
+            trace,
+            input,
+            langs,
+            seed,
+            &runner.state::<RunControl>(),
+            on_event,
+        )
+    })
+    .await
+    .map_err(|_| "実行できません".to_string())??;
+    Ok(())
+}
+
 // 対話テスト（Phase 4c 作業 1。D-144）。ビルドして、解答とジャッジをつないでケースごとに動かす。終わるまで返らない。
 // cases は、実行するケースの名前（`interactive-N`。1 ケースだけ・失敗したケースだけの再実行）。経過は on_event で送る。
 // 終わったら、結果を実行履歴に残す。解答・ジャッジは利用者のコードなので、信頼していない作業領域では拒否する（D-128）

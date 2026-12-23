@@ -30,6 +30,7 @@ mod problem;
 mod problem_marks;
 mod problem_times;
 mod process;
+mod profile;
 mod py_bundle;
 mod python;
 mod random;
@@ -206,6 +207,7 @@ pub fn run() {
             commands::start_run,
             commands::start_random,
             commands::start_complexity,
+            commands::start_recording,
             commands::start_interactive,
             commands::stop_run,
             commands::start_debug,

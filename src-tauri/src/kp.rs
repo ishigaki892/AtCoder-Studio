@@ -373,6 +373,26 @@ pub fn convert(
     convert_file(kpc, dir, options, SOURCE, GENERATED, cancel)
 }
 
+// 行ごとの実行回数を数える C++（`kpc build --profile`。D-290）か、watch の変数を記録する C++（`--trace`。D-291）にする。
+// どちらの指定も kpc 0.1.6 から
+pub fn convert_recording(
+    kpc: &Path,
+    dir: &Path,
+    option: &str,
+    generated: &str,
+    cancel: &Arc<AtomicBool>,
+) -> Result<(), ConvertError> {
+    convert_file(kpc, dir, &[option], SOURCE, generated, cancel).map_err(|error| match error {
+        ConvertError::Failed(message) if message.contains("知らないオプション") => {
+            ConvertError::Failed(
+                "この kpc では、実行回数や変数の移り変わりを見られません。kpc 0.1.6 以上が要ります（kp.kpc の kpc を新しくしてください）"
+                    .to_string(),
+            )
+        }
+        error => error,
+    })
+}
+
 // kp の 1 ファイルを C++ にする（`kpc build <options> -o <generated> <source>`）。dir はパッケージのディレクトリで、
 // source・generated はそこからの相対。出力は作り直す（前の結果を残さない）。変換できないときは、kpc の出力の診断を返す。
 // cancel が true になるか、CONVERT_TIME_LIMIT を過ぎたら止める

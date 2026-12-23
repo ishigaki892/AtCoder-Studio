@@ -1,6 +1,6 @@
 // 「グラフ」のタブの絵（Phase 49）。頂点はドラッグで動かせ、スクロールで拡大・縮小し、何もないところのドラッグで全体が動く。
 // 置き方が変わったとき（別のグラフ・根の変更など）は、呼ぶ側が key を変えて作り直す
-import { memo, useEffect, useLayoutEffect, useMemo, useRef, useState, type PointerEvent } from "react";
+import { memo, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type PointerEvent } from "react";
 import { MARGIN, NODE_RADIUS, type Point } from "./graphLayout";
 import type { Graph } from "./graphText";
 
@@ -94,12 +94,17 @@ const Drawing = memo(function Drawing({
   edges,
   groups,
   colored,
+  marked,
+  arrow,
 }: {
   graph: Graph;
   points: Point[];
   edges: DrawnEdge[];
   groups: number[][];
   colored: boolean;
+  marked?: ReadonlySet<number>;
+  // 矢印の印の id
+  arrow: string;
 }) {
   // 頂点ごとの、色の class と、マウスを乗せたときの説明
   const looks = useMemo(() => {
@@ -118,10 +123,10 @@ const Drawing = memo(function Drawing({
   return (
     <>
       {edges.map((edge, i) => (
-        <path key={i} className="graph-edge" d={edge.path} markerEnd={graph.directed ? "url(#graph-arrow)" : undefined} />
+        <path key={i} className="graph-edge" d={edge.path} markerEnd={graph.directed ? `url(#${arrow})` : undefined} />
       ))}
       {points.map((p, i) => (
-        <g key={i} className={`graph-vertex${colored ? looks[i].group : ""}`} data-vertex={i}>
+        <g key={i} className={`graph-vertex${colored ? looks[i].group : ""}${marked?.has(i) ? " trace-marked" : ""}`} data-vertex={i}>
           <title>{looks[i].title}</title>
           <circle className="graph-node" cx={p.x} cy={p.y} r={NODE_RADIUS} />
           <text className="graph-node-label" x={p.x} y={p.y} dominantBaseline="central" textAnchor="middle">
@@ -153,6 +158,8 @@ function GraphPicture({
   groups,
   place,
   colored,
+  marked,
+  pinchOnly = false,
 }: {
   graph: Graph;
   // 連結成分
@@ -160,7 +167,13 @@ function GraphPicture({
   // 頂点の初めの置き方
   place: () => Point[];
   colored: boolean;
+  // 目立たせる頂点（「移り変わり」のタブの、変わったもの。D-291）
+  marked?: ReadonlySet<number>;
+  // ふつうのスクロールでは拡大しない（スクロールする欄の中に置くとき）。ピンチと ⌘ ＋スクロールは拡大する
+  pinchOnly?: boolean;
 }) {
+  // 1 つの画面にいくつも描くので、矢印の印の id を分ける
+  const arrow = `graph-arrow-${useId().replace(/[^\w-]/g, "")}`;
   const [initial] = useState(place);
   const [points, setPoints] = useState(initial);
   const edges = useMemo(() => drawEdges(graph, points), [graph, points]);
@@ -206,6 +219,9 @@ function GraphPicture({
     const svg = svgRef.current;
     // React の onWheel は preventDefault できないので、自分で付ける
     const onWheel = (event: WheelEvent) => {
+      if (pinchOnly && !event.ctrlKey && !event.metaKey) {
+        return;
+      }
       event.preventDefault();
       const box = event.currentTarget instanceof Element ? event.currentTarget.getBoundingClientRect() : null;
       // 1 行ずつ送るマウスは、行を画素に直す。トラックパッドのピンチ（ctrlKey が付く）は、動く量が小さい
@@ -215,7 +231,7 @@ function GraphPicture({
     };
     svg?.addEventListener("wheel", onWheel, { passive: false });
     return () => svg?.removeEventListener("wheel", onWheel);
-  }, []);
+  }, [pinchOnly]);
 
   // ドラッグしているもの。vertex が null なら、全体
   const dragRef = useRef<{ vertex: number | null; x: number; y: number } | null>(null);
@@ -262,7 +278,7 @@ function GraphPicture({
       <div className="graph-bar">
         <span
           className="test-note"
-          title="頂点をドラッグすると動かせます。スクロールで拡大・縮小し、何もないところをドラッグすると全体が動きます"
+          title="頂点をドラッグすると動かせます。スクロール（「移り変わり」ではピンチか ⌘ ＋スクロール）で拡大・縮小し、何もないところをドラッグすると全体が動きます"
         >
           {`頂点 ${graph.count} 個・辺 ${graph.edges.length} 本・連結成分 ${groups.length} 個${
             graph.directed ? "（向きを見ないで数えたもの）" : ""
@@ -295,13 +311,21 @@ function GraphPicture({
         onLostPointerCapture={endDrag}
       >
         <defs>
-          <marker id="graph-arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="8" markerHeight="8" orient="auto">
+          <marker id={arrow} viewBox="0 0 10 10" refX="9" refY="5" markerWidth="8" markerHeight="8" orient="auto">
             <path className="graph-arrow" d="M0,0 L10,5 L0,10 z" />
           </marker>
         </defs>
         {current && (
           <g transform={`translate(${current.x} ${current.y}) scale(${current.scale})`}>
-            <Drawing graph={graph} points={points} edges={edges} groups={groups} colored={colored} />
+            <Drawing
+              graph={graph}
+              points={points}
+              edges={edges}
+              groups={groups}
+              colored={colored}
+              marked={marked}
+              arrow={arrow}
+            />
           </g>
         )}
       </svg>

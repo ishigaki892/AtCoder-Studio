@@ -3,12 +3,11 @@ import type { ButtonView, debugButtons } from "./runState";
 import { withShortcut, type Command } from "../keybindings";
 
 type Props = {
-  run: ButtonView;
   test: ButtonView;
-  random: ButtonView;
-  // 計算量（Phase 45。D-270）
-  complexity: ButtonView;
-  interactive: ButtonView;
+  // watch の変数の移り変わり（Phase 53。D-291）。対象が kp でなければ null（ボタンを出さない）
+  trace: ButtonView | null;
+  // ここにボタンのない処理（⌘R の実行・ランダムテストなど）が動いているか。動いていれば「停止」を出す
+  stoppable: boolean;
   debug: ButtonView;
   // 「提出」（Phase 6。D-148 §2.2）。「デバッグ」の右に、少し間をあけて置く
   submit: ButtonView;
@@ -18,11 +17,9 @@ type Props = {
   debugging: ReturnType<typeof debugButtons> | null;
   // 有効なボタンのツールチップに出す実行の対象（例：「abc の a」）
   targetLabel: string | null;
-  onRun: () => void;
   onTest: () => void;
-  onRandom: () => void;
-  onComplexity: () => void;
-  onInteractive: () => void;
+  onTrace: () => void;
+  onStop: () => void;
   onDebug: () => void;
   onDebugAction: (action: StepAction) => void;
   onDebugStop: () => void;
@@ -65,31 +62,28 @@ function RunButton({
   );
 }
 
-// ボタンゾーンの「実行」「サンプルテスト」「ランダムテスト」「対話テスト」「計算量」「デバッグ」「提出」（D-044・D-100・D-143・D-144・D-270・D-146・D-148）。
+// ボタンゾーンの「サンプルテスト」「デバッグ」「移り変わり」「提出」（D-100・D-146・D-291・D-148）。ほかは、コードの 1 行目の上に出す
+// （editor/codeLens.ts。D-292）。通常の実行はキー（⌘R）だけ。
 // デバッグ中は「デバッグ」の位置に、続行／一時停止・ステップオーバー・ステップイン・ステップアウト・停止を並べる
 function RunButtons({
-  run,
   test,
-  random,
-  interactive,
-  complexity,
+  trace,
+  stoppable,
   debug,
   submit,
   submitHint,
   debugging,
   targetLabel,
-  onRun,
   onTest,
-  onRandom,
-  onInteractive,
-  onComplexity,
+  onTrace,
+  onStop,
   onDebug,
   onDebugAction,
   onDebugStop,
   onSubmit,
 }: Props) {
   // マウスを乗せたときの説明：ボタンの名前と今のキー（設定で変えたものに合わせる。D-245）と、実行の対象。
-  // 実行中で「停止」になっているボタンは、停止のキーを出す。キーのないもの（ランダムテストなど）は名前だけ
+  // 実行中で「停止」になっているボタンは、停止のキーを出す。キーのないもの（移り変わり）は名前だけ
   const hint = (view: ButtonView, command: Command | null) => {
     const name =
       view.label === "停止" ? withShortcut("停止", "stop") : command ? withShortcut(view.label, command) : view.label;
@@ -97,15 +91,10 @@ function RunButtons({
   };
   return (
     <div className="run-buttons">
-      <RunButton view={run} hint={hint(run, "run")} onClick={onRun} />
+      {stoppable && (
+        <RunButton view={{ label: "停止", disabledReason: null }} hint={withShortcut("停止", "stop")} onClick={onStop} />
+      )}
       <RunButton view={test} hint={hint(test, "test")} onClick={onTest} />
-      <RunButton view={random} hint={hint(random, null)} onClick={onRandom} />
-      <RunButton view={interactive} hint={hint(interactive, null)} onClick={onInteractive} />
-      <RunButton
-        view={complexity}
-        hint={`${hint(complexity, null)}・生成器に大きさの割合を渡し、解答の時間の伸び方を測ります`}
-        onClick={onComplexity}
-      />
       {debugging ? (
         <span className="debug-buttons" role="group" aria-label="デバッグの操作">
           <RunButton
@@ -132,6 +121,13 @@ function RunButtons({
         </span>
       ) : (
         <RunButton view={debug} hint={hint(debug, "debug")} onClick={onDebug} />
+      )}
+      {trace && (
+        <RunButton
+          view={trace}
+          hint={`${hint(trace, null)}・input.txt で動かし、watch と書いた変数の値の移り変わりを見ます`}
+          onClick={onTrace}
+        />
       )}
       {/* プルダウンは付けない（D-016）。送る前に、サンプルテストと Rust 側の確認のダイアログで確かめる（D-162） */}
       <span className="submit-gap">

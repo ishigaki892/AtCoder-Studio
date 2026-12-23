@@ -75,6 +75,10 @@ const kpParser: StreamParser<KpState> = {
     if (stream.match(/^\d+(?:\.\d+)?/)) {
       return "number";
     }
+    // watch は、行の先頭で、同じ行の次が変数の名前のときだけ、専用の文（kpc 0.1.6）。ほかでは、ふつうの名前
+    if (stream.string.slice(0, stream.start).trim() === "" && stream.match(/^watch(?=[ \t]+[A-Za-z_])/)) {
+      return "keyword";
+    }
     if (stream.match(/^[A-Za-z_]\w*/)) {
       const word = stream.current();
       if (KEYWORDS.has(word)) {

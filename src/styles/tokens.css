@@ -123,6 +123,16 @@
   --minimap-slider: rgba(121, 121, 121, 0.2);
   --minimap-slider-hover: rgba(121, 121, 121, 0.35);
 
+  /* 行ごとの実行回数（kp。Phase 53。D-290。仮の値）。少ない順に、緑・黄緑・黄・橙・赤。利用者が設定で変えられる */
+  --heat-0: rgba(63, 185, 80, 0.16);
+  --heat-1: rgba(160, 200, 60, 0.2);
+  --heat-2: rgba(224, 200, 50, 0.24);
+  --heat-3: rgba(240, 140, 50, 0.3);
+  --heat-4: rgba(240, 70, 60, 0.38);
+
+  /* 変数の移り変わりで、変わった要素（kp。Phase 53。D-291。仮の値）。利用者が設定で変えられる */
+  --trace-changed: rgba(240, 173, 78, 0.42);
+
   /* 検索の当たり（Phase 12 作業 2。D-183。Dark Modern の editor.findMatchBackground を半透明にしたもの） */
   --search-hit: rgba(158, 106, 3, 0.55);
 

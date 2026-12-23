@@ -1,5 +1,6 @@
 // 実行ログの中身と、終わり方の説明（Phase 2 作業 4）
 import type { Finish, LogKind } from "../ipc/run";
+import { countText, hottest } from "../editor/heat";
 
 // lsp は rust-analyzer の状態・失敗の理由・標準エラー（画面で足す行。Phase 3b-2 作業 3。D-130）
 export type LogEntryKind = LogKind | "lsp";
@@ -83,6 +84,17 @@ export function describeFinish(finish: Finish): string {
           : `。最大の大きさで${finish.estimated ? "約 " : " "}${finish.fullMs} ms（時間の制限 ${finish.timeLimitMs} ms）`;
       return `計算量：${growth}${full}`;
     }
+    case "profiled": {
+      // 行ごとの実行回数（kp。Phase 53。D-290）
+      const top = hottest(finish.lines);
+      const most = top ? `最多は ${top.line} 行目の ${countText(top.count)}` : "文のある行がありません";
+      return `実行回数（${finish.input}）：${most}${finish.finished ? "" : "。時間切れで打ち切ったので、そこまでの回数です"}`;
+    }
+    case "traced":
+      // watch の変数の移り変わり（kp。Phase 53。D-291）
+      return finish.problem === null
+        ? `変数の移り変わりを記録しました（${finish.input}）`
+        : `変数の移り変わりを、途中まで記録しました（${finish.input}。${finish.problem}）`;
     case "submitted":
       // AtCoder への提出（Phase 6。D-148 §2.8）
       if (finish.error) {

@@ -21,6 +21,8 @@ export type Layout = {
   pastJoi: string;
   // エディタのミニマップを開いているか（D-279）。前の版の state.json にはないが、Rust 側でなければ開いているとする
   minimapVisible: boolean;
+  // 「移り変わり」のタブの、左のコードの幅の割合（D-291）
+  traceRatio: number;
 };
 
 export type LoadedKeyBinding = {
