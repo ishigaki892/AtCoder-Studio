@@ -23,6 +23,7 @@ import { indentRainbow } from "./indentRainbow";
 import { errorLens } from "./errorLens";
 import { heatEffect, heatField } from "./heat";
 import { lensEffect, lensField, setLensHandler, type LensId, type LensItem } from "./codeLens";
+import { stickyScroll } from "./stickyScroll";
 import type { LineCount } from "../ipc/run";
 import { fullWidthSpace } from "./fullWidthSpace";
 import { minimap, setMinimapOpen, setMinimapToggle } from "./minimap";
@@ -165,6 +166,31 @@ const editorTheme = EditorView.theme(
       backgroundColor: "var(--debug-stopped-line)",
       backgroundImage: "none",
     },
+    // 上端に固定する行（D-293）。行番号の列（z-index 200）より上、候補などの窓（500）より下に重ねる
+    ".cm-sticky": {
+      position: "absolute",
+      left: "0",
+      zIndex: "210",
+      overflow: "hidden",
+      backgroundColor: "var(--bg-base)",
+      borderBottom: "1px solid var(--border)",
+      boxShadow: "0 3px 6px rgba(0, 0, 0, 0.35)",
+      fontFamily: "var(--font-code)",
+      lineHeight: "calc(var(--font-size-editor) * 20 / 13)",
+      userSelect: "none",
+    },
+    ".cm-sticky-line": { position: "relative", whiteSpace: "pre", cursor: "pointer" },
+    ".cm-sticky-line:hover": { backgroundColor: "var(--bg-active-line)" },
+    ".cm-sticky-number": {
+      position: "absolute",
+      left: "0",
+      boxSizing: "border-box",
+      paddingRight: "3px",
+      color: "var(--fg-line-number)",
+      textAlign: "right",
+    },
+    ".cm-sticky-clip": { position: "absolute", top: "0", right: "0", bottom: "0", overflow: "hidden" },
+    ".cm-sticky-text": { display: "inline-block", paddingLeft: "6px", tabSize: "4" },
     // ミニマップ（D-279）。エディタの右に置き（位置と幅は minimap.ts が決める）、畳むと細い帯にする
     ".cm-minimap": {
       position: "absolute",
@@ -309,6 +335,7 @@ export function createEditorState(
       lensField,
       errorLens,
       minimap,
+      isJson ? [] : stickyScroll(language === "kp"),
       keepScrollOnClickFocus,
       lspCompartment.of([]),
       options?.snippets === true && !readOnly ? snippetCompletions(language) : [],

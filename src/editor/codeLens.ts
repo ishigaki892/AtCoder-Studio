@@ -19,6 +19,32 @@ export function setLensHandler(handler: ((id: LensId) => void) | null) {
   onPress = handler;
 }
 
+// 押せる文字の行を作る（上端に固定する行でも使う。stickyScroll.ts）
+export function lensRow(items: readonly LensItem[]): HTMLElement {
+  const row = document.createElement("div");
+  row.className = "cm-code-lens";
+  items.forEach((item, i) => {
+    if (i > 0) {
+      row.append(" | ");
+    }
+    const button = document.createElement("button");
+    button.type = "button";
+    button.textContent = item.label;
+    button.title = item.title;
+    // 押せないときも説明が出るように、disabled にはしない（D-023）
+    button.setAttribute("aria-disabled", String(item.disabled));
+    // 押しても、カーソルと入力の場所を動かさない
+    button.addEventListener("mousedown", (event) => event.preventDefault());
+    button.addEventListener("click", () => {
+      if (!item.disabled) {
+        onPress?.(item.id);
+      }
+    });
+    row.append(button);
+  });
+  return row;
+}
+
 class LensWidget extends WidgetType {
   constructor(
     readonly items: readonly LensItem[],
@@ -36,28 +62,7 @@ class LensWidget extends WidgetType {
   }
 
   toDOM() {
-    const row = document.createElement("div");
-    row.className = "cm-code-lens";
-    this.items.forEach((item, i) => {
-      if (i > 0) {
-        row.append(" | ");
-      }
-      const button = document.createElement("button");
-      button.type = "button";
-      button.textContent = item.label;
-      button.title = item.title;
-      // 押せないときも説明が出るように、disabled にはしない（D-023）
-      button.setAttribute("aria-disabled", String(item.disabled));
-      // 押しても、カーソルと入力の場所を動かさない
-      button.addEventListener("mousedown", (event) => event.preventDefault());
-      button.addEventListener("click", () => {
-        if (!item.disabled) {
-          onPress?.(item.id);
-        }
-      });
-      row.append(button);
-    });
-    return row;
+    return lensRow(this.items);
   }
 
   ignoreEvent() {
@@ -65,8 +70,8 @@ class LensWidget extends WidgetType {
   }
 }
 
-type Shown = { key: string; decorations: DecorationSet };
-const NOTHING: Shown = { key: "[]", decorations: Decoration.none };
+type Shown = { key: string; items: readonly LensItem[]; decorations: DecorationSet };
+const NOTHING: Shown = { key: "[]", items: [], decorations: Decoration.none };
 
 const setLens = StateEffect.define<readonly LensItem[]>();
 
@@ -81,7 +86,7 @@ export const lensField = StateField.define<Shown>({
     }
     // 先頭に書き足しても、いつも文書の先頭に置く
     return next === shown && tr.docChanged && shown !== NOTHING
-      ? { key: shown.key, decorations: atTop(shown.decorations) }
+      ? { ...shown, decorations: atTop(shown.decorations) }
       : next;
   },
   provide: (field) => EditorView.decorations.from(field, (shown) => shown.decorations),
@@ -93,7 +98,7 @@ function build(items: readonly LensItem[]): Shown {
   }
   const key = JSON.stringify(items);
   const widget = Decoration.widget({ widget: new LensWidget(items, key), block: true, side: -1 });
-  return { key, decorations: Decoration.set(widget.range(0)) };
+  return { key, items, decorations: Decoration.set(widget.range(0)) };
 }
 
 function atTop(decorations: DecorationSet): DecorationSet {
