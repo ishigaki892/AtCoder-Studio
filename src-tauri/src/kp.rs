@@ -10,6 +10,7 @@ use std::sync::{Arc, Mutex, OnceLock};
 use std::time::Duration;
 
 use regex::Regex;
+use serde::Serialize;
 
 use crate::language::Language;
 use crate::process::{self, Limits, OUTPUT_LIMIT, Outcome};
@@ -26,6 +27,9 @@ pub const BIN: &str = "main";
 #[derive(Debug, Clone, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct KpSettings {
     pub kpc: String,
+    // サンプルテストのあとに、検査付きでも動かすか（settings.json の problem.kpCheck。D-295）。kp の欄にはない
+    #[serde(skip)]
+    pub check: bool,
 }
 
 // 1 つのファイルの変換にかける時間の上限。ふつうは 1 秒もかからない。終わらない kpc を待ち続けない（E-5）
@@ -83,6 +87,9 @@ pub const NO_LIBRARY: &str = "競プロ専用言語（kp）には、ライブラ
 pub const GENERATED: &str = "target/kp/main.cpp";
 // 画面に見せるために変換した C++ の場所（パッケージの中。実行のビルドが使うものを書き換えないように分ける。D-287）
 const VIEW_DIR: &str = "target/kp/view";
+// 検査付きの実行（Phase 54。D-294）の C++ と実行ファイル。通常実行・デバッグ・提出のものとは分ける
+pub const CHECKED_GENERATED: &str = "target/kp/checked/main.cpp";
+pub const CHECKED_EXECUTABLE: &str = "target/kp/checked/main";
 // 提出のために変換した C++ の場所。実行のビルドの途中で提出しても、ビルドが使うものを書き換えないように分ける（E-25）
 const SUBMIT_GENERATED: &str = "target/kp/submit/main.cpp";
 
@@ -339,7 +346,7 @@ pub enum ConvertError {
 
 impl ConvertError {
     // そのまま見せられる文。診断なら、見出し（title）のあとに並べる
-    fn message(self, title: &str) -> String {
+    pub(crate) fn message(self, title: &str) -> String {
         match self {
             ConvertError::Diagnostics { items, .. } => format!(
                 "{title}：\n{}",
@@ -371,6 +378,15 @@ pub fn convert(
 ) -> Result<(), ConvertError> {
     let options: &[&str] = if debug { &["--debug"] } else { &[] };
     convert_file(kpc, dir, options, SOURCE, GENERATED, cancel)
+}
+
+// 実行時の検査を付けた C++ にする（`kpc build --debug`。検査付きの実行。D-294）
+pub fn convert_checked(
+    kpc: &Path,
+    dir: &Path,
+    cancel: &Arc<AtomicBool>,
+) -> Result<(), ConvertError> {
+    convert_file(kpc, dir, &["--debug"], SOURCE, CHECKED_GENERATED, cancel)
 }
 
 // 行ごとの実行回数を数える C++（`kpc build --profile`。D-290）か、watch の変数を記録する C++（`--trace`。D-291）にする。
@@ -483,6 +499,40 @@ pub fn parse_diagnostics(output: &str) -> Vec<Diagnostic> {
     items
 }
 
+// 検査付きの実行で止まった理由（D-294）。line・column は main.kp の位置（1 始まり）
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RuntimeError {
+    // 番号（X0001 など）
+    pub code: String,
+    pub line: u32,
+    pub column: u32,
+    pub message: String,
+}
+
+// kpc の検査が止めたときの終了コード
+const CHECK_FAILED: i32 = 101;
+
+// 検査が標準エラーに書いた理由（`main.kp:5:10: 実行時エラー[X0001]: …`）を読む。書いてすぐ終わるので、最後のものを使う。
+// 終了コードが違えば、利用者のプログラムが同じ形の行を書いただけなので、理由とみなさない
+pub fn runtime_error(outcome: Outcome, stderr: &[u8]) -> Option<RuntimeError> {
+    static LINE: OnceLock<Regex> = OnceLock::new();
+    if outcome != Outcome::Exited(CHECK_FAILED) {
+        return None;
+    }
+    let pattern = LINE.get_or_init(|| {
+        Regex::new(r"^main\.kp:(\d+):(\d+): 実行時エラー\[(\w+)\]: (.*)$").unwrap()
+    });
+    let text = String::from_utf8_lossy(stderr);
+    let found = text.lines().rev().find_map(|line| pattern.captures(line))?;
+    Some(RuntimeError {
+        code: found[3].to_string(),
+        line: found[1].parse().ok()?,
+        column: found[2].parse().ok()?,
+        message: found[4].to_string(),
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -493,6 +543,7 @@ mod tests {
         assert!(error.contains("kp.kpc"));
         let blank = KpSettings {
             kpc: "   ".to_string(),
+            ..KpSettings::default()
         };
         assert!(find_kpc(&blank).is_err());
     }
@@ -501,6 +552,7 @@ mod tests {
     fn reports_a_missing_kpc_with_its_path() {
         let missing = KpSettings {
             kpc: "/nonexistent/kpc-for-test".to_string(),
+            ..KpSettings::default()
         };
         let error = find_kpc(&missing).unwrap_err();
         assert!(error.contains("/nonexistent/kpc-for-test"));
@@ -518,6 +570,24 @@ mod tests {
         assert!(items[0].rendered.contains("print(N +)"));
         // 見出しがなければ診断はない
         assert!(parse_diagnostics("kpc: 何か\n").is_empty());
+    }
+
+    #[test]
+    fn reads_the_reason_of_a_failed_check() {
+        let stderr = "main.kp:1:1: 警告[X1002]: 深い\nmain.kp:5:10: 実行時エラー[X0001]: 添字 3 が範囲外です (len = 3)\n";
+        let error = runtime_error(Outcome::Exited(101), stderr.as_bytes()).unwrap();
+        assert_eq!(
+            (error.code.as_str(), error.line, error.column),
+            ("X0001", 5, 10)
+        );
+        assert_eq!(error.message, "添字 3 が範囲外です (len = 3)");
+        // 検査で止まっていないとき・理由の行がないとき
+        assert_eq!(runtime_error(Outcome::Exited(0), stderr.as_bytes()), None);
+        assert_eq!(
+            runtime_error(Outcome::Signaled(11), stderr.as_bytes()),
+            None
+        );
+        assert_eq!(runtime_error(Outcome::Exited(101), b"panic\n"), None);
     }
 
     // 変換した C++ を返す（提出で使う）。kpc は KPC_TEST_KPC で渡したときだけ動かす
@@ -741,6 +811,7 @@ mod tests {
         let exe = std::env::current_exe().unwrap();
         let settings = KpSettings {
             kpc: format!(" {} ", exe.display()),
+            ..KpSettings::default()
         };
         assert_eq!(find_kpc(&settings).unwrap(), exe);
     }

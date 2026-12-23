@@ -1938,6 +1938,43 @@ button.breadcrumb:focus-visible {
   padding: 0 0 8px;
 }
 
+/* 検査付きの実行の印と、止まった行・理由（kp。D-294） */
+.case-checked {
+  padding: 0 6px;
+  border: 1px solid var(--fg-secondary);
+  border-radius: 3px;
+  color: var(--fg-secondary);
+}
+
+.case-reason {
+  padding: 0 0 4px;
+  overflow-wrap: anywhere;
+}
+
+/* 引数のヒント（D-297）。今の引数は、太字に加えて色でも分かるようにする */
+.cm-tooltip.cm-lsp-signature-tooltip {
+  max-width: 48em;
+  overflow-y: auto;
+}
+
+.cm-lsp-signature-tooltip .cm-lsp-active-parameter {
+  color: var(--accent-focus);
+}
+
+/* 名前の変更の入力欄の「×」（D-297）。既定の黒だと、暗い背景で見えない */
+.cm-panel.cm-lsp-rename-panel [name="close"] {
+  color: inherit;
+}
+
+/* サンプルテストに続けて行った検査で、問題が見つかった印（kp。D-295） */
+.case-found {
+  margin-right: 8px;
+  padding: 0 6px;
+  border: 1px solid currentColor;
+  border-radius: 3px;
+  color: var(--lens-warning);
+}
+
 /* 対話テストの、解答とジャッジのやり取り（時系列。向きの印を左に付ける。Phase 4c 作業 2） */
 .exchange {
   margin-top: 2px;

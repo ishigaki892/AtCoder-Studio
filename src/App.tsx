@@ -104,7 +104,7 @@ import {
   type ProblemId,
 } from "./ipc/problem";
 import { appendLog, describeFinish, type LogEntry } from "./panels/runLog";
-import { mergeCase, summarizeCases, summarizeInteractive } from "./panels/testCases";
+import { mergeCase, summarizeCases, summarizeInteractive, testTitle } from "./panels/testCases";
 import { appKey, appName, isAppKey, isReadOnlyKey } from "./editor/readOnlyKey";
 import {
   findAllReferences,
@@ -112,6 +112,8 @@ import {
   formatBeforeSave,
   setPythonFormatOnSave,
   goToDefinition,
+  renameAtCursor,
+  showSignature,
   restartLsp,
   setFileOpener,
   subscribeLsp,
@@ -872,17 +874,19 @@ function App() {
   // 実行中は、押したボタンが「停止」なので、止める（D-009・D-013）。
   // cases を渡すと、その名前（`sample-N`・`random-N`）のケースだけをテストし直す（結果の一部を入れ替える。Phase 4a 作業 2。D-137）。
   // ランダムテスト（Phase 4b 作業 3。D-143）は、結果を「テスト結果」のタブに出す。
+  // check（kp。Phase 54。D-294）は、サンプルテストと同じケースを、実行時の検査付きで動かす。
   // デバッグ（Phase 5 作業 2。D-146）は、dev でビルドして lldb-dap で動かす。出力と経過は実行ログに出す
   // profile（kp の行ごとの実行回数。Phase 53。D-290）は、profileInput の入力で測り、結果を main.kp のエディタに出す。
   // trace（watch の変数の移り変わり。D-291）も、profileInput の入力で動かし、結果を中央の「移り変わり」のタブに出す。
   // debugCase は、デバッグの標準入力にするケース（テスト結果の「このケースをデバッグ」。D-146 2.4）
   async function handleStart(
-    kind: "run" | "test" | "random" | "interactive" | "complexity" | "profile" | "trace" | "debug",
+    kind: "run" | "test" | "check" | "random" | "interactive" | "complexity" | "profile" | "trace" | "debug",
     cases?: string[],
     debugCase?: string,
     profileInput: ProfileInput = { kind: "file" },
   ) {
-    const test = kind === "test" || kind === "random" || kind === "interactive" || kind === "complexity";
+    const test =
+      kind === "test" || kind === "check" || kind === "random" || kind === "interactive" || kind === "complexity";
     if (runningRef.current) {
       stopRequestedRef.current = true;
       void stopRun();
@@ -890,7 +894,7 @@ function App() {
     }
     // 一部のケースの再実行と、ケースを選んだデバッグは、その結果を出した対象で行う
     const runOn = cases || debugCase || profileInput.kind === "case" ? testTarget : target;
-    if (runState !== "idle" || !runOn || (cases && kind !== "test" && kind !== "interactive")) {
+    if (runState !== "idle" || !runOn || (cases && kind !== "test" && kind !== "check" && kind !== "interactive")) {
       return;
     }
     // 結果のケースの一覧（一部のケースの再実行では、前の結果に入れ替えていく）
@@ -902,17 +906,19 @@ function App() {
         ? "running"
         : kind === "test"
           ? "testing"
-          : kind === "random"
-            ? "randomTesting"
-            : kind === "interactive"
-              ? "interactiveTesting"
-              : kind === "complexity"
-                ? "measuring"
-                : kind === "profile"
-                  ? "profiling"
-                  : kind === "trace"
-                    ? "tracing"
-                    : "debugging",
+          : kind === "check"
+            ? "checking"
+            : kind === "random"
+              ? "randomTesting"
+              : kind === "interactive"
+                ? "interactiveTesting"
+                : kind === "complexity"
+                  ? "measuring"
+                  : kind === "profile"
+                    ? "profiling"
+                    : kind === "trace"
+                      ? "tracing"
+                      : "debugging",
     );
     // 未保存のタブを保存してから始める（D-089）。保存できないか、その間に止められたら始めない
     if (!(await tabs.saveAll()) || stopRequestedRef.current) {
@@ -969,6 +975,8 @@ function App() {
                 ? "complexity"
                 : "sample",
         progress: null,
+        shrinking: null,
+        inspecting: null,
         complexity: kind === "complexity" ? { steps: [], result: null } : undefined,
       }));
     }
@@ -982,6 +990,9 @@ function App() {
         setDiagnostics(event.items);
       } else if (event.type === "caseStarted") {
         setTestState((state) => state && { ...state, running: event.name });
+      } else if (event.type === "inspecting") {
+        const inspecting = { name: event.name };
+        setTestState((state) => state && { ...state, running: null, inspecting });
       } else if (event.type === "complexityStep") {
         const step = event.step;
         setTestState(
@@ -994,6 +1005,9 @@ function App() {
       } else if (event.type === "randomProgress") {
         const progress = { index: event.index, total: event.total, seed: event.seed };
         setTestState((state) => state && { ...state, progress });
+      } else if (event.type === "randomShrinking") {
+        const shrinking = { seed: event.seed, firstWords: event.firstWords, words: event.words };
+        setTestState((state) => state && { ...state, progress: null, shrinking });
       } else if (event.type === "debug") {
         debug.onEvent(event.event);
         // プログラムの出力（標準出力と標準エラーは混ざって届く）と終わり方は、デバッグコンソールに出す（D-146 2.8）
@@ -1017,6 +1031,7 @@ function App() {
             : cases && finish.kind === "interactiveTested"
               ? summarizeInteractive(merged)
               : finish,
+          testTitle(merged),
         );
         setRunLog((log) => appendLog(log ?? [], "info", `\n${summary}\n`));
         if (finish.kind === "traced" && profileDoc !== null) {
@@ -1039,7 +1054,9 @@ function App() {
               state && {
                 ...state,
                 running: null,
+                inspecting: null,
                 progress: null,
+                shrinking: null,
                 summary,
                 compileError,
                 complexity:
@@ -1075,7 +1092,7 @@ function App() {
       } else if (kind === "interactive") {
         await startInteractive(runOn, onEvent, cases);
       } else {
-        await startRun(runOn, test, onEvent, cases);
+        await startRun(runOn, test, onEvent, cases, kind === "check");
       }
     } catch (e) {
       setRunLog((log) => appendLog(log ?? [], "info", `\n実行できませんでした：${String(e)}\n`));
@@ -1086,7 +1103,11 @@ function App() {
         debug.end();
       }
       // 失敗などで終わりのイベントが届かなかったときも、「実行中」の表示を消す
-      setTestState((state) => (state?.progress ? { ...state, progress: null } : state));
+      setTestState((state) =>
+        state?.progress || state?.shrinking || state?.inspecting
+          ? { ...state, progress: null, shrinking: null, inspecting: null }
+          : state,
+      );
       // 結果は Rust 側が履歴に残したので、読み直す
       void refreshHistory();
     }
@@ -1339,9 +1360,10 @@ function App() {
 
   // エラー一覧の項目・実行ログの場所（ファイル名:行:列）を押したとき、そのファイルをタブで開いて、場所へ移る。
   // 作業領域の外（標準ライブラリなど）や見つからないファイルは、理由を表示する（Phase 4a 作業 1。D-137）
-  async function handleOpenLocation(file: string, line: number, column: number | null) {
+  // from は、file の元になる対象（テスト結果では、そのテストの対象）
+  async function handleOpenLocation(file: string, line: number, column: number | null, from = runTarget ?? target) {
     try {
-      const path = await locateSource((runTarget ?? target)?.package ?? "", file);
+      const path = await locateSource(from?.package ?? "", file);
       if (path === null) {
         showError(
           `作業領域の中に見つからないファイルです：${file}（作業領域の外のファイルは、ここからは開けません）`,
@@ -1697,6 +1719,15 @@ function App() {
         title: view.disabledReason ?? (view.label === "停止" ? withShortcut("停止", "stop") : title),
         disabled: view.disabledReason !== null,
       });
+    // サンプルテストで検査もする設定なら、要らない（D-295）
+    if (isKpPath(lensPath) && !problemSettings.kpCheck) {
+      add(
+        "check",
+        buttons.check,
+        "検査",
+        "検査付きで実行：すべてのテストケースを、範囲外・オーバーフローなどの検査を付けて動かし、止まった行と理由を出します",
+      );
+    }
     add("random", buttons.random, "ランダム", "ランダムテスト：生成器の入力で、解答と愚直解の出力を比べます");
     add("interactive", buttons.interactive, "対話", "対話テスト：ジャッジのプログラムとやり取りさせて確かめます");
     add("complexity", buttons.complexity, "計算量", "生成器に大きさの割合を渡し、解答の時間の伸び方を測ります");
@@ -1989,6 +2020,12 @@ function App() {
     } else if (command === "formatDocument") {
       // 整形（⇧⌥F。D-133）
       formatActiveDocument();
+    } else if (command === "renameSymbol") {
+      // 名前の変更（F2。kp だけ。D-297）
+      renameAtCursor();
+    } else if (command === "showSignature") {
+      // 引数のヒント（⇧⌘Space。D-297）
+      showSignature();
     } else if (command === "openSettings") {
       // 設定（⌘,。D-159）
       void openSettings();
@@ -2578,7 +2615,7 @@ function App() {
           test={buttons.test}
           // 記録している間は、対象が変わっても「停止」を残す
           trace={target?.language === "kp" || runState === "tracing" ? buttons.trace : null}
-          stoppable={["running", "randomTesting", "interactiveTesting", "measuring", "profiling"].includes(runState)}
+          stoppable={["running", "checking", "randomTesting", "interactiveTesting", "measuring", "profiling"].includes(runState)}
           debug={buttons.debug}
           submit={submitView}
           submitHint={submitHint}
@@ -2755,6 +2792,14 @@ function App() {
               void handleStart(testState?.mode === "interactive" ? "interactive" : "test", names)
             }
             onDebugCase={(name) => void handleStart("debug", undefined, name)}
+            onOpenCaseLocation={(file, line, column) =>
+              void handleOpenLocation(file, line, column, testTarget ?? undefined)
+            }
+            onCheckCase={
+              testTarget?.language === "kp" && !problemSettings.kpCheck
+                ? (name) => void handleStart("check", [name])
+                : null
+            }
             onProfileCase={
               testTarget?.language === "kp"
                 ? (name) => void handleStart("profile", undefined, undefined, { kind: "case", name })

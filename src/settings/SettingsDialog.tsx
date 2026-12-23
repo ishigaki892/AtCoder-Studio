@@ -748,6 +748,18 @@ function ProblemSection({
         kp の入力のコードで、read N: int を read n: int のように書きます。名前の決まりは Python と同じです。
       </p>
       </>}
+      {/* kp のサンプルテストで検査もするか（D-295） */}
+      <label className="settings-check">
+        <input
+          type="checkbox"
+          checked={draft.kpCheck}
+          onChange={(event) => onChange({ ...draft, kpCheck: event.target.checked })}
+        />
+        サンプルテストで検査もする（kp）
+      </label>
+      <p className="settings-note">
+        判定を出したあとに、範囲外・オーバーフローなどの検査を付けて同じケースをもう一度動かし、問題のある行と理由を出します。オフにすると、「検査」「検査付きで実行」を押したときだけ検査します。
+      </p>
       {/* 問題ごとの経過時間（Phase 42。D-266） */}
       <label className="settings-check">
         <input

@@ -164,6 +164,9 @@ pub enum Finish {
         interrupted: bool,
         // 実行したケースのうち、最も長い実行時間（ミリ秒。止めたケースは含めない）。実行履歴に出す（Phase 4a 作業 4）
         max_elapsed_ms: Option<u64>,
+        // 続けて行った検査で問題が見つかったケースの数（kp。D-295）。前の版の履歴にはない
+        #[serde(default)]
+        check_failed: usize,
     },
     // 対話テストをした（Phase 4c 作業 1。D-144）。各ケースの結果は Case で送る
     InteractiveTested {
@@ -236,6 +239,7 @@ pub struct SubmittedRecord {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct RandomFailure {
+    // 最初に合わなかった回の seed
     pub seed: u64,
     // 解答の判定の略語（WA・RE・TLE・MLE・OLE など。D-140）。全体の結果と履歴に出す
     pub verdict: String,
@@ -243,6 +247,22 @@ pub struct RandomFailure {
     pub case: Option<String>,
     // 同じ入力がすでに保存されていたので、新しくは保存しなかった（case はその名前）
     pub already_saved: bool,
+    // より小さい反例を探した結果（D-296）。探していなければ None。前の版の履歴にはない
+    #[serde(default)]
+    pub shrunk: Option<Box<Shrunk>>,
+}
+
+// 反例の縮小の結果（D-296）。大きさは、空白で区切った語の数
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Shrunk {
+    // 保存した反例の seed。より小さいものが見つからなければ、最初の失敗の seed と同じ
+    pub seed: u64,
+    // 最初の反例と、保存した反例の語の数
+    pub first_words: usize,
+    pub words: usize,
+    // 入力を作って比べた seed の数
+    pub tried: usize,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -274,6 +294,10 @@ pub enum RunEvent {
     Diagnostics {
         items: Vec<Diagnostic>,
     },
+    // サンプルテストに続けて検査している（kp。D-295）。name は今のケース（準備の間は None）
+    Inspecting {
+        name: Option<String>,
+    },
     // サンプルテストのケースを始めた
     CaseStarted {
         name: String,
@@ -287,6 +311,12 @@ pub enum RunEvent {
         index: usize,
         total: usize,
         seed: u64,
+    },
+    // より小さい反例を探している（D-296）。seed は今試しているもの、語の数は初めの反例と、今の最小のもの
+    RandomShrinking {
+        seed: u64,
+        first_words: usize,
+        words: usize,
     },
     // デバッグの知らせ（Phase 5 作業 1。D-146）
     Debug {
@@ -352,6 +382,29 @@ pub struct CaseResult {
     pub memory_kib: Option<u64>,
     // 対話テストの、やり取りなど（Phase 4c。D-144）。サンプルテスト・ランダムテストでは None
     pub interaction: Option<Interaction>,
+    // kp の検査付きの実行の結果か（Phase 54。D-294）
+    pub checked: bool,
+    // 検査が止めた理由。検査付きの実行で、検査に止められたときだけ
+    pub runtime_error: Option<Box<crate::kp::RuntimeError>>,
+    // サンプルテストに続けて行った検査の結果（kp。D-295）。検査していなければ None。判定・出力・時間は、検査なしのもの
+    pub inspection: Option<Box<Inspection>>,
+}
+
+// 1 つのケースを検査付きで動かした結果（D-295）
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase", tag = "kind")]
+pub enum Inspection {
+    // 検査に止められずに終わった（答えが合っているかは見ない）
+    Passed,
+    // 問題が見つかった。error は、検査が場所と理由を知らせたとき。なければ、reason に終わり方
+    Failed {
+        error: Option<Box<crate::kp::RuntimeError>>,
+        reason: String,
+    },
+    // 最後まで動かせなかったので、分からない
+    Unclear {
+        reason: String,
+    },
 }
 
 // 対話テストの 1 ケースの、解答とジャッジのやり取りと補足
@@ -583,7 +636,12 @@ pub(crate) fn prepare<T>(
             return prepare_python(dir, &langs.python, cancel, channel, before_build);
         }
         Language::Kp => {
-            return prepare_kp(dir, release, langs, cancel, channel, before_build);
+            let build = if release {
+                KpBuild::Release
+            } else {
+                KpBuild::Debug
+            };
+            return prepare_kp(dir, build, langs, cancel, channel, before_build);
         }
     }
 
@@ -810,11 +868,22 @@ fn prepare_cpp<T>(
     ))
 }
 
+// kp の解答の変換とビルドの仕方
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum KpBuild {
+    // 通常実行・テスト（提出用と同じ）
+    Release,
+    // デバッガで動かす（最適化なし。Phase 50 作業 5）
+    Debug,
+    // 検査付きの実行（kpc --debug の C++ を -O2 で。Phase 54。D-294）
+    Checked,
+}
+
 // kp の準備（Phase 50 作業 2。D-286）：kpc で C++ にしてから、C++ の通常実行と同じ引数でビルドする。
-// 通常実行（release）だけ。デバッグは作業 5 で作る（kpc --debug の結果を使う）
+// デバッグと検査付きの実行では、kpc --debug の結果を使う
 fn prepare_kp<T>(
     dir: &Path,
-    release: bool,
+    build: KpBuild,
     langs: &LangSettings,
     cancel: &Arc<AtomicBool>,
     channel: &Channel<RunEvent>,
@@ -830,12 +899,22 @@ fn prepare_kp<T>(
     let examples = crate::kp::example_names(dir);
     let (checked, wanted_examples) = before_build(&bins, &examples)?;
 
+    let generated = match build {
+        KpBuild::Checked => crate::kp::CHECKED_GENERATED,
+        KpBuild::Release | KpBuild::Debug => crate::kp::GENERATED,
+    };
     info(
         channel,
-        format!("\n変換しています…（main.kp → {}）\n", crate::kp::GENERATED),
+        format!("\n変換しています…（main.kp → {generated}）\n"),
     );
-    // デバッグ（release が偽）は、kpc のデバッグ用の変換（#line と、デバッグ用の設定）にする（Phase 50 作業 5）
-    converted_kp(crate::kp::convert(&kpc, dir, !release, cancel), channel)?;
+    let converted = match build {
+        KpBuild::Checked => crate::kp::convert_checked(&kpc, dir, cancel),
+        // デバッグは、kpc のデバッグ用の変換（#line と、デバッグ用の設定）にする（Phase 50 作業 5）
+        KpBuild::Release | KpBuild::Debug => {
+            crate::kp::convert(&kpc, dir, build == KpBuild::Debug, cancel)
+        }
+    };
+    converted_kp(converted, channel)?;
     for name in &wanted_examples {
         info(
             channel,
@@ -850,11 +929,23 @@ fn prepare_kp<T>(
 
     info(channel, "\nビルドしています…\n");
     let mut diagnostics = Vec::new();
-    let executable = cpp::output_path(dir, release);
+    let (executable, args) = match build {
+        KpBuild::Checked => {
+            let executable = dir.join(crate::kp::CHECKED_EXECUTABLE);
+            let args = cpp::checked_build_args(generated, &executable, &langs.cpp);
+            (executable, args)
+        }
+        KpBuild::Release | KpBuild::Debug => {
+            let release = build == KpBuild::Release;
+            let executable = cpp::output_path(dir, release);
+            let args = cpp::build_args_for(release, generated, &executable, &langs.cpp);
+            (executable, args)
+        }
+    };
     build_cpp(
         &compiler,
         dir,
-        cpp::build_args_for(release, crate::kp::GENERATED, &executable, &langs.cpp),
+        args,
         &executable,
         &mut diagnostics,
         cancel,
@@ -1431,12 +1522,14 @@ pub(crate) fn verdict_of(
     }
 }
 
-// 1 つのケースを実行して判定する。時間の制限で止める（TLE。D-141）
+// 1 つのケースを実行して判定する。時間の制限で止める（TLE。D-141）。
+// checked は、executable が検査付きか（D-294）。検査に止められたら、その理由も読む
 fn run_case(
     dir: &Path,
     executable: &Program,
     input: &Path,
     settings: &TestSettings,
+    checked: bool,
     cancel: &Arc<AtomicBool>,
 ) -> Result<CaseResult, String> {
     let name = input
@@ -1494,19 +1587,33 @@ fn run_case(
         save_blocked,
         memory_kib: result.max_rss_bytes.map(|bytes| bytes.div_ceil(1024)),
         interaction: None,
+        checked,
+        runtime_error: checked
+            .then(|| crate::kp::runtime_error(result.outcome, &result.stderr))
+            .flatten()
+            .map(Box::new),
+        inspection: None,
     })
 }
 
 // サンプルテストの本体（D-004・D-090・D-092〜D-094・D-099）。ケースは 1 件ずつ順に実行する（D-013）
-// wanted を渡すと、その名前のケースだけ実行する（1 ケースだけ・失敗したケースだけの再実行。D-137）
+// wanted を渡すと、その名前のケースだけ実行する（1 ケースだけ・失敗したケースだけの再実行。D-137）。
+// checked が true なら、kpc の実行時の検査を付けて動かす（kp だけ。Phase 54。D-294）。原因を調べるためのものなので、
+// 時間の制限は compare.json の値ではなく、通常実行の上限にする
 fn test_target(
     dir: &Path,
     target: &Target,
     langs: &LangSettings,
     wanted: Option<&[String]>,
+    checked: bool,
     cancel: &Arc<AtomicBool>,
     channel: &Channel<RunEvent>,
 ) -> Finish {
+    if checked && target.language != Language::Kp {
+        return Finish::Failed {
+            message: "検査付きで実行できるのは kp だけです".to_string(),
+        };
+    }
     // kp の sample は、テストの前に test/kp-sample-N に書き出す（Phase 50 作業 3。D-286）
     if target.language == Language::Kp {
         match crate::kp::write_sample_cases(dir) {
@@ -1518,51 +1625,60 @@ fn test_target(
         }
     }
     // テストケースと compare.json は、ビルドの前に確かめる（誤りならビルドしない）
-    let (Prepared { executable, .. }, (folder, cases, total, settings)) = match prepare(
-        dir,
-        target,
-        true,
-        langs,
-        cancel,
-        channel,
-        |bins, _| {
-            let tests = toolchain::test_dir(dir, bins, &target.bin);
-            if let Some(notice) = &tests.notice {
-                info(channel, format!("{notice}\n"));
-            }
-            let folder = tests
-                .dir
-                .as_ref()
-                .map(|test| relative(dir, test))
-                .unwrap_or_else(|| {
-                    if bins.len() == 1 {
-                        "test".to_string()
-                    } else {
-                        format!("test/{}", target.bin)
-                    }
-                });
-            let cases = tests.dir.as_deref().map(test_cases).unwrap_or_default();
-            if cases.is_empty() {
-                return Err(Finish::Failed {
-                    message: format!(
-                        "テストケースがありません。{folder}/sample-1.in と sample-1.out を作ってください"
-                    ),
-                });
-            }
-            let total = cases.len();
-            let cases =
-                select_cases(cases, wanted).map_err(|message| Finish::Failed { message })?;
-            let settings = tests
-                .dir
-                .as_deref()
-                .map(compare::read_settings)
-                .unwrap_or_else(|| Ok(TestSettings::default()))
-                .map_err(|message| Finish::Failed { message })?;
-            Ok(((folder, cases, total, settings), Vec::new()))
-        },
-    ) {
+    let before_build = |bins: &[String], _: &[String]| {
+        let tests = toolchain::test_dir(dir, bins, &target.bin);
+        if let Some(notice) = &tests.notice {
+            info(channel, format!("{notice}\n"));
+        }
+        let folder = tests
+            .dir
+            .as_ref()
+            .map(|test| relative(dir, test))
+            .unwrap_or_else(|| {
+                if bins.len() == 1 {
+                    "test".to_string()
+                } else {
+                    format!("test/{}", target.bin)
+                }
+            });
+        let cases = tests.dir.as_deref().map(test_cases).unwrap_or_default();
+        if cases.is_empty() {
+            return Err(Finish::Failed {
+                message: format!(
+                    "テストケースがありません。{folder}/sample-1.in と sample-1.out を作ってください"
+                ),
+            });
+        }
+        let total = cases.len();
+        let cases = select_cases(cases, wanted).map_err(|message| Finish::Failed { message })?;
+        let settings = tests
+            .dir
+            .as_deref()
+            .map(compare::read_settings)
+            .unwrap_or_else(|| Ok(TestSettings::default()))
+            .map_err(|message| Finish::Failed { message })?;
+        Ok(((folder, cases, total, settings), Vec::new()))
+    };
+    let prepared = if checked {
+        info(
+            channel,
+            format!("実行の対象：{}（kp、検査付き）\n", crate::kp::SOURCE),
+        );
+        prepare_kp(dir, KpBuild::Checked, langs, cancel, channel, before_build)
+    } else {
+        prepare(dir, target, true, langs, cancel, channel, before_build)
+    };
+    let (Prepared { executable, .. }, (folder, cases, total, mut settings)) = match prepared {
         Ok(prepared) => prepared,
         Err(finish) => return finish,
+    };
+    if checked {
+        settings.time_limit_ms = millis(RUN_TIME_LIMIT);
+    }
+    let title = if checked {
+        "検査付きの実行"
+    } else {
+        "サンプルテスト"
     };
     let count = if cases.len() == total {
         format!("{} 件", cases.len())
@@ -1572,7 +1688,7 @@ fn test_target(
     info(
         channel,
         format!(
-            "\nサンプルテスト：{folder} の {count}（比較の方式：{}、時間の制限 {} ms、メモリの制限 {} MiB。ローカルの判定）\n",
+            "\n{title}：{folder} の {count}（比較の方式：{}、時間の制限 {} ms、メモリの制限 {} MiB。ローカルの判定）\n",
             mode_name(&settings.mode),
             settings.time_limit_ms,
             settings.memory_limit_mib
@@ -1582,6 +1698,7 @@ fn test_target(
     let (mut accepted, mut failed, mut unjudged) = (0, 0, 0);
     let mut interrupted = false;
     let mut max_elapsed_ms: Option<u64> = None;
+    let mut results: Vec<(&Path, CaseResult)> = Vec::new();
     for (_, input) in &cases {
         if interrupted {
             // 止めたので、残りのケースは実行しない（D-099）
@@ -1605,6 +1722,9 @@ fn test_target(
                         save_blocked: Some("実行していないので保存できません".to_string()),
                         memory_kib: None,
                         interaction: None,
+                        checked,
+                        runtime_error: None,
+                        inspection: None,
                     },
                 },
             );
@@ -1615,7 +1735,7 @@ fn test_target(
             .map(|stem| stem.to_string_lossy().into_owned())
             .unwrap_or_default();
         send(channel, RunEvent::CaseStarted { name });
-        let result = match run_case(dir, &executable, input, &settings, cancel) {
+        let result = match run_case(dir, &executable, input, &settings, checked, cancel) {
             Ok(result) => result,
             Err(message) => return Finish::Failed { message },
         };
@@ -1628,14 +1748,24 @@ fn test_target(
         if !matches!(result.verdict, Verdict::Interrupted) {
             max_elapsed_ms = max_elapsed_ms.max(result.elapsed_ms);
         }
-        send(channel, RunEvent::Case { result });
+        send(
+            channel,
+            RunEvent::Case {
+                result: result.clone(),
+            },
+        );
+        results.push((input, result));
     }
     if interrupted {
-        info(
-            channel,
-            format!("\nサンプルテストを止めました。{NOT_CHECKED}\n"),
-        );
+        info(channel, format!("\n{title}を止めました。{NOT_CHECKED}\n"));
     }
+    // kp では、判定を出し終えてから、同じケースを検査付きでも動かす（D-295）
+    let check_failed =
+        if target.language == Language::Kp && langs.kp.check && !checked && !interrupted {
+            inspect_cases(dir, langs, &settings, results, cancel, channel)
+        } else {
+            0
+        };
     Finish::Tested {
         total: cases.len(),
         accepted,
@@ -1643,6 +1773,159 @@ fn test_target(
         unjudged,
         interrupted,
         max_elapsed_ms,
+        check_failed,
+    }
+}
+
+// 検査付きの実行ファイルを作る（D-295）。サンプルテストのビルドの警告の一覧を消さないように、ビルドの出力は
+// 画面に送らず、失敗したときだけ理由に入れる。止めたときは None
+fn build_inspected(
+    dir: &Path,
+    langs: &LangSettings,
+    cancel: &Arc<AtomicBool>,
+) -> Result<Option<Program>, String> {
+    let kpc = crate::kp::find_kpc(&langs.kp)?;
+    match crate::kp::convert_checked(&kpc, dir, cancel) {
+        Ok(()) => {}
+        Err(crate::kp::ConvertError::Stopped) => return Ok(None),
+        Err(error) => return Err(error.message("検査付きの変換に失敗しました")),
+    }
+    let compiler = cpp::find_compiler(&langs.cpp)?;
+    let executable = dir.join(crate::kp::CHECKED_EXECUTABLE);
+    let mut build = Command::new(compiler);
+    build.current_dir(dir).args(cpp::checked_build_args(
+        crate::kp::CHECKED_GENERATED,
+        &executable,
+        &langs.cpp,
+    ));
+    toolchain::clear_ide_env(&mut build);
+    let limits = Limits {
+        time: None,
+        output: OUTPUT_LIMIT,
+        memory: None,
+    };
+    let built = process::run(build, None, &limits, cancel, |_, _| {})?;
+    match built.outcome {
+        Outcome::Exited(0) => Ok(Some(Program::native(executable))),
+        Outcome::Stopped => Ok(None),
+        _ => Err(format!(
+            "検査付きのビルドに失敗しました：\n{}",
+            shown(&built.stderr)
+        )),
+    }
+}
+
+// サンプルテストで動かしたケースを、検査付きでも動かし、分かったことを足して送り直す（D-295）。
+// 問題が見つかったケースの数を返す。検査の準備の失敗や停止は、サンプルテストの結果を変えない（実行ログに理由を出す）
+fn inspect_cases(
+    dir: &Path,
+    langs: &LangSettings,
+    settings: &TestSettings,
+    results: Vec<(&Path, CaseResult)>,
+    cancel: &Arc<AtomicBool>,
+    channel: &Channel<RunEvent>,
+) -> usize {
+    const STOPPED: &str = "検査を止めました（サンプルテストの判定は出ています）\n";
+    send(channel, RunEvent::Inspecting { name: None });
+    info(
+        channel,
+        "\n続けて、範囲外・オーバーフローなどを検査しています…\n",
+    );
+    let executable = match build_inspected(dir, langs, cancel) {
+        Ok(Some(executable)) => executable,
+        Ok(None) => {
+            info(channel, STOPPED);
+            return 0;
+        }
+        Err(message) => {
+            info(channel, format!("検査できませんでした：{message}\n"));
+            return 0;
+        }
+    };
+    // 原因を調べるためのものなので、時間の制限は通常実行の上限（D-294）
+    let settings = TestSettings {
+        time_limit_ms: millis(RUN_TIME_LIMIT),
+        ..settings.clone()
+    };
+    let mut failed = 0;
+    let mut timed_out = false;
+    for (input, mut result) in results {
+        // 終わらないコードで何度も待たないように、上限まで待ったあとは、TLE のケースを省く
+        let inspection = if timed_out && matches!(result.verdict, Verdict::TimedOut) {
+            Inspection::Unclear {
+                reason: "ほかのケースの検査が終わらなかったので、省きました".to_string(),
+            }
+        } else {
+            send(
+                channel,
+                RunEvent::Inspecting {
+                    name: Some(result.name.clone()),
+                },
+            );
+            match run_case(dir, &executable, input, &settings, true, cancel) {
+                Ok(run) if matches!(run.verdict, Verdict::Interrupted) => {
+                    info(channel, STOPPED);
+                    return failed;
+                }
+                Ok(run) => {
+                    timed_out |= matches!(run.verdict, Verdict::TimedOut);
+                    inspection_of(run)
+                }
+                Err(reason) => Inspection::Unclear { reason },
+            }
+        };
+        if let Inspection::Failed { error, reason } = &inspection {
+            failed += 1;
+            let text = match error {
+                Some(error) => format!(
+                    "{}:{}:{}: 実行時エラー[{}]: {}",
+                    crate::kp::SOURCE,
+                    error.line,
+                    error.column,
+                    error.code,
+                    error.message
+                ),
+                None => reason.clone(),
+            };
+            // 標準エラーと同じく、場所を押せるようにする
+            send(
+                channel,
+                RunEvent::Log {
+                    kind: LogKind::Stderr,
+                    text: format!("{}：{text}\n", result.name),
+                },
+            );
+        }
+        result.inspection = Some(Box::new(inspection));
+        send(channel, RunEvent::Case { result });
+    }
+    if failed == 0 {
+        info(channel, "検査で見つかった問題はありません\n");
+    }
+    failed
+}
+
+// 検査付きで動かした結果から、分かったことを決める。答えが合っているかは、検査なしの判定で見る
+fn inspection_of(run: CaseResult) -> Inspection {
+    let unclear = |reason: &str| Inspection::Unclear {
+        reason: reason.to_string(),
+    };
+    match run.verdict {
+        Verdict::RuntimeError { outcome } => Inspection::Failed {
+            reason: match outcome {
+                RunOutcome::Exited { code } => format!("終了コード {code} で終わりました"),
+                RunOutcome::Signaled { signal } => format!("シグナル {signal} で落ちました"),
+                _ => "異常に終わりました".to_string(),
+            },
+            error: run.runtime_error,
+        },
+        Verdict::TimedOut => unclear("10 秒で終わりませんでした"),
+        Verdict::MemoryLimit => unclear("メモリの制限を超えました"),
+        Verdict::OutputLimit | Verdict::OutputIncomplete => {
+            unclear("出力の全体を得られませんでした")
+        }
+        Verdict::Interrupted | Verdict::NotRun => unclear("止めました"),
+        Verdict::Accepted | Verdict::WrongAnswer | Verdict::Unjudged => Inspection::Passed,
     }
 }
 
@@ -1670,23 +1953,37 @@ pub(crate) fn relative(dir: &Path, path: &Path) -> String {
 
 // 通常実行を始め、終わるまで待つ。dir はパッケージのディレクトリ（作業領域の中で確かめ済み）
 // test が true ならサンプルテスト、false なら通常実行
-// cases は、サンプルテストで実行するケースの名前（None なら全部）。終わり方を返す（実行履歴に残す。Phase 4a 作業 4）
+// cases は、サンプルテストで実行するケースの名前（None なら全部）。終わり方を返す（実行履歴に残す。Phase 4a 作業 4）。
+// checked は、サンプルテストを検査付きにするか（kp だけ。D-294）
+#[allow(clippy::too_many_arguments)]
 pub fn start(
     dir: PathBuf,
     target: Target,
     langs: LangSettings,
     test: bool,
     cases: Option<Vec<String>>,
+    checked: bool,
     control: &RunControl,
     channel: Channel<RunEvent>,
 ) -> Result<Finish, String> {
     if cases.is_some() && !test {
         return Err("ケースを指定できるのはサンプルテストだけです".to_string());
     }
+    if checked && !test {
+        return Err("検査付きにできるのはサンプルテストだけです".to_string());
+    }
     let cancel = control.begin()?;
     let guard = RunGuard(control);
     let finish = if test {
-        test_target(&dir, &target, &langs, cases.as_deref(), &cancel, &channel)
+        test_target(
+            &dir,
+            &target,
+            &langs,
+            cases.as_deref(),
+            checked,
+            &cancel,
+            &channel,
+        )
     } else {
         run_target(&dir, &target, &langs, &cancel, &channel)
     };
@@ -1714,8 +2011,16 @@ pub fn start_random(
 ) -> Result<Finish, String> {
     let cancel = control.begin()?;
     let guard = RunGuard(control);
-    let finish =
-        crate::random::random_target(&dir, &root, &target, &langs, start_seed, &cancel, &channel);
+    let finish = crate::random::random_target(
+        &dir,
+        &root,
+        &target,
+        &langs,
+        start_seed,
+        crate::random::SHRINK_LIMIT,
+        &cancel,
+        &channel,
+    );
     drop(guard);
     send(
         &channel,
@@ -1917,6 +2222,150 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
+    // kp の検査付きの実行（Phase 54。D-294）。本物の kpc と g++ で動かす（KPC_TEST_KPC を渡したときだけ）
+    #[test]
+    fn runs_kp_with_checks() {
+        let Some(kpc) = std::env::var_os("KPC_TEST_KPC") else {
+            eprintln!("KPC_TEST_KPC が無いので、検査付きの実行のテストを飛ばす");
+            return;
+        };
+        let dir = std::env::temp_dir().join(format!("acds-checked-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(dir.join("test")).unwrap();
+        let dir = dir.canonicalize().unwrap();
+        let target = Target {
+            package: String::new(),
+            bin: crate::kp::BIN.to_string(),
+            language: Language::Kp,
+        };
+        let mut langs = LangSettings::default();
+        langs.kp.kpc = kpc.to_string_lossy().into_owned();
+        let cancel = Arc::new(AtomicBool::new(false));
+        // 終わり方と、ケースの結果（画面に送る JSON）
+        let run = |source: &str, input: &str, expected: &str, checked: bool| {
+            std::fs::write(dir.join("main.kp"), source).unwrap();
+            std::fs::write(dir.join("test/sample-1.in"), input).unwrap();
+            std::fs::write(dir.join("test/sample-1.out"), expected).unwrap();
+            let results = Arc::new(std::sync::Mutex::new(Vec::<serde_json::Value>::new()));
+            let sink = results.clone();
+            let channel = Channel::new(move |body| {
+                if let tauri::ipc::InvokeResponseBody::Json(json) = body {
+                    let event: serde_json::Value = serde_json::from_str(&json).unwrap();
+                    if event["type"] == "case" {
+                        sink.lock().unwrap().push(event["result"].clone());
+                    }
+                }
+                Ok(())
+            });
+            let finish = test_target(&dir, &target, &langs, None, checked, &cancel, &channel);
+            assert!(
+                matches!(finish, Finish::Tested { total: 1, .. }),
+                "{finish:?}"
+            );
+            let mut results = results.lock().unwrap();
+            assert_eq!(results.len(), 1);
+            results.remove(0)
+        };
+
+        // 範囲外を読む：ふつうのテストは止まらず、検査付きでは場所と理由が分かる
+        let source =
+            "read N: int, A: [int; N]\ns = 0\nfor i in 0..=N {\n    s += A[i]\n}\nprint(s)\n";
+        let plain = run(source, "3\n1 2 3\n", "6\n", false);
+        assert_ne!(plain["verdict"]["kind"], "runtimeError", "{plain}");
+        assert_eq!(plain["checked"], false);
+        assert!(plain["runtimeError"].is_null());
+        // 検査付きは、ふつうのビルドの C++ と実行ファイルに触らない
+        let kept = [dir.join(crate::kp::GENERATED), cpp::output_path(&dir, true)];
+        let before = kept.each_ref().map(|path| std::fs::read(path).unwrap());
+        let result = run(source, "3\n1 2 3\n", "6\n", true);
+        assert_eq!(result["verdict"]["kind"], "runtimeError", "{result}");
+        assert_eq!(result["checked"], true);
+        let error = &result["runtimeError"];
+        assert_eq!(error["code"], "X0001", "{result}");
+        assert_eq!((&error["line"], &error["column"]), (&4.into(), &10.into()));
+        assert!(before == kept.each_ref().map(|path| std::fs::read(path).unwrap()));
+
+        // オーバーフローと、0 で割ったとき
+        for (source, input, code) in [
+            ("read a: int\nprint(a * a)\n", "4000000000000\n", "X0003"),
+            ("read a: int\nprint(1 / a)\n", "0\n", "X0004"),
+        ] {
+            let result = run(source, input, "0\n", true);
+            assert_eq!(result["runtimeError"]["code"], code, "{result}");
+        }
+
+        // 深い再帰：検査付きだけが落ちることはない
+        let source = "fn f(n: int) -> int {\n    if n == 0 { return 0 }\n    return f(n - 1) + 1\n}\nread N: int\nprint(f(N))\n";
+        let result = run(source, "50000\n", "50000\n", true);
+        assert_eq!(result["verdict"]["kind"], "accepted", "{result}");
+        assert_eq!(result["checked"], true);
+        assert!(result["runtimeError"].is_null());
+
+        // サンプルテストに続けて検査する（D-295）：判定は検査なしのまま、見つかった問題を足す
+        std::fs::write(
+            dir.join("main.kp"),
+            "read N: int, A: [int; N]\ns = 0\nfor i in 0..=N {\n    if N == 3 || i < N { s += A[i] * 0 }\n}\nprint(N)\n",
+        )
+        .unwrap();
+        for (name, text, out) in [
+            ("sample-1", "3\n1 2 3\n", "3\n"),
+            ("sample-2", "1\n5\n", "1\n"),
+        ] {
+            std::fs::write(dir.join(format!("test/{name}.in")), text).unwrap();
+            std::fs::write(dir.join(format!("test/{name}.out")), out).unwrap();
+        }
+        let mut checking = langs.clone();
+        checking.kp.check = true;
+        let events = Arc::new(std::sync::Mutex::new(Vec::<serde_json::Value>::new()));
+        let sink = events.clone();
+        let channel = Channel::new(move |body| {
+            if let tauri::ipc::InvokeResponseBody::Json(json) = body {
+                sink.lock()
+                    .unwrap()
+                    .push(serde_json::from_str(&json).unwrap());
+            }
+            Ok(())
+        });
+        let finish = test_target(&dir, &target, &checking, None, false, &cancel, &channel);
+        assert!(
+            matches!(
+                finish,
+                Finish::Tested {
+                    total: 2,
+                    accepted: 2,
+                    check_failed: 1,
+                    ..
+                }
+            ),
+            "{finish:?}"
+        );
+        let events = events.lock().unwrap();
+        let cases: Vec<_> = events
+            .iter()
+            .filter(|event| event["type"] == "case")
+            .collect();
+        // 先に判定を送り、あとで検査の結果を足して送り直す
+        assert_eq!(cases.len(), 4);
+        assert!(cases[0]["result"]["inspection"].is_null());
+        let found = &cases[2]["result"];
+        assert_eq!(found["verdict"]["kind"], "accepted");
+        assert_eq!(found["checked"], false);
+        assert_eq!(found["inspection"]["kind"], "failed", "{found}");
+        assert_eq!(found["inspection"]["error"]["code"], "X0001");
+        assert_eq!(found["inspection"]["error"]["line"], 4);
+        assert_eq!(cases[3]["result"]["inspection"]["kind"], "passed");
+
+        // kp のほかは、検査付きにできない
+        let cpp_target = Target {
+            language: Language::Cpp,
+            ..target.clone()
+        };
+        let channel = Channel::new(|_| Ok(()));
+        let finish = test_target(&dir, &cpp_target, &langs, None, true, &cancel, &channel);
+        assert!(matches!(finish, Finish::Failed { .. }), "{finish:?}");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     // kp の通常実行（Phase 50 作業 2。D-286）。変換器 kpc の場所を環境変数 KPC_TEST_KPC で渡したときだけ動かす
     #[test]
     fn runs_a_kp_program_through_kpc() {
@@ -1978,7 +2427,7 @@ mod tests {
             "read N: int, A: [int; N]\nprint(sum(A))\n\nsample \"\"\"\n3\n1 2 3\n\"\"\" -> \"\"\"\n6\n\"\"\"\nsample \"\"\"\n2\n5 5\n\"\"\" -> \"\"\"\n10\n\"\"\"\nsample \"\"\"\n1\n7\n\"\"\" -> \"\"\"\n99\n\"\"\"\n",
         )
         .unwrap();
-        let finish = test_target(&dir, &target, &langs, None, &cancel, &channel);
+        let finish = test_target(&dir, &target, &langs, None, false, &cancel, &channel);
         assert!(
             matches!(
                 finish,
@@ -1999,6 +2448,7 @@ mod tests {
             &Program::native(cpp::output_path(&dir, true)),
             &dir.join("test/kp-sample-1.in"),
             &TestSettings::default(),
+            false,
             &cancel,
         )
         .unwrap();
@@ -2214,6 +2664,7 @@ mod tests {
             &Program::native(script.clone()),
             &dir.join("sample-1.in"),
             &settings,
+            false,
             &Arc::new(AtomicBool::new(false)),
         )
         .unwrap();
@@ -2318,6 +2769,7 @@ mod tests {
                 &Program::native(PathBuf::from("/bin/cat")),
                 &dir.join(format!("sample-{n}.in")),
                 &TestSettings::default(),
+                false,
                 &cancel,
             )
             .unwrap()
@@ -2328,6 +2780,7 @@ mod tests {
             &Program::native(PathBuf::from("/bin/cat")),
             &dir.join("sample-3.in"),
             &TestSettings::default(),
+            false,
             &cancel,
         )
         .unwrap();

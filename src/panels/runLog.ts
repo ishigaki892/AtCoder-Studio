@@ -25,8 +25,13 @@ const SIGNAL_NAMES: Record<number, string> = {
   11: "SIGSEGV",
 };
 
+// 反例の大きさの変化（D-296）。語の数が同じまま、文字数だけが減ることもある
+export function wordsChange({ firstWords, words }: { firstWords: number; words: number }): string {
+  return words === firstWords ? `語の数 ${words}` : `語の数 ${firstWords} → ${words}`;
+}
+
 // 終わり方を 1 行で説明する（AC2-06・AC2-07・AC2-08・AC2-14）
-export function describeFinish(finish: Finish): string {
+export function describeFinish(finish: Finish, testTitle = "サンプルテスト"): string {
   switch (finish.kind) {
     case "failed":
       return `実行できませんでした：${finish.message}`;
@@ -35,18 +40,20 @@ export function describeFinish(finish: Finish): string {
     case "buildStopped":
       return "ビルドを止めました";
     case "tested": {
+      // 判定は検査なしのもの。検査で見つかった問題は、後ろに添える（kp。D-295）
+      const found = finish.checkFailed > 0 ? `。検査で問題あり ${finish.checkFailed} 件` : "";
       // AC 以外は WA・RE・TLE・MLE・OLE など（D-140）
       const counts = `全 ${finish.total} 件中、AC ${finish.accepted} 件、AC 以外 ${finish.failed} 件、目視確認 ${finish.unjudged} 件`;
       if (finish.interrupted) {
-        return `サンプルテストを中断しました（${counts}）`;
+        return `${testTitle}を中断しました（${counts}）${found}`;
       }
       if (finish.failed > 0) {
-        return `サンプルテスト：失敗（${counts}）`;
+        return `${testTitle}：失敗（${counts}）${found}`;
       }
       if (finish.unjudged > 0) {
-        return `サンプルテスト：不正解はありません。目視確認が必要なケースがあります（${counts}）`;
+        return `${testTitle}：不正解はありません。目視確認が必要なケースがあります（${counts}）${found}`;
       }
-      return `サンプルテスト：成功（${counts}）`;
+      return `${testTitle}：成功（${counts}）${found}`;
     }
     case "interactiveTested": {
       const counts = `全 ${finish.total} 件中、AC ${finish.accepted} 件、AC 以外 ${finish.failed} 件`;
@@ -67,7 +74,15 @@ export function describeFinish(finish: Finish): string {
             ? `同じ入力が ${failure.case} に保存されています`
             : `${failure.case} に保存しました`
           : "保存できませんでした（実行ログを見てください）";
-        return `ランダムテスト：${finish.done} 回目（seed ${failure.seed}）で ${failure.verdict}。${saved}`;
+        const found = `ランダムテスト：${finish.done} 回目（seed ${failure.seed}）で ${failure.verdict}。`;
+        // より小さい反例を探した結果（D-296）。前の版の履歴にはない
+        const shrunk = failure.shrunk;
+        if (!shrunk) {
+          return `${found}${saved}`;
+        }
+        return shrunk.seed === failure.seed
+          ? `${found}より小さい反例は見つかりませんでした。${saved}`
+          : `${found}より小さい反例（seed ${shrunk.seed}、${wordsChange(shrunk)}）を見つけました。${saved}`;
       }
       return `ランダムテスト：成功（${finish.total} 回すべて、愚直解と一致しました）`;
     }

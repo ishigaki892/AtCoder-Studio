@@ -2,7 +2,7 @@
 //
 // 手順：生成器（example）と愚直解（example）を探す → 解答と一緒にビルドする（D-089）→
 // 各回で、生成器に seed を 1 つ目の引数で渡して入力を作り、愚直解の出力を期待出力として解答を判定する（サンプルテストと同じ判定。D-140・D-141）。
-// 解答が AC でなかったら、そこで止めて、入力と期待出力をテストのフォルダに `random-N.in`・`.out` として保存する。
+// 解答が AC でなかったら、そこで止めて、より小さい反例を探し（D-296）、いちばん小さい入力と期待出力をテストのフォルダに `random-N.in`・`.out` として保存する。
 // 生成器・愚直解の失敗は、解答の失敗とは数えず、止める（保存しない）
 
 use std::fs::{self, File};
@@ -12,6 +12,7 @@ use std::path::Path;
 use std::process::Command;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::{Duration, Instant};
 
 use tauri::ipc::Channel;
 
@@ -19,8 +20,8 @@ use crate::compare::{self, Mode, TestSettings};
 use crate::language::LangSettings;
 use crate::process::{self, Limits, OUTPUT_LIMIT, Outcome, RUN_TIME_LIMIT};
 use crate::run::{
-    CaseResult, Finish, NOT_CHECKED, Program, RandomFailure, RunEvent, Verdict, info, millis,
-    prepare, relative, send, shown, verdict_of,
+    CaseResult, Finish, LogKind, NOT_CHECKED, Program, RandomFailure, RunEvent, Shrunk, Verdict,
+    info, millis, prepare, relative, send, shown, verdict_of,
 };
 use crate::toolchain::{self, Target};
 use crate::workspace::{MAX_FILE_SIZE, case_key};
@@ -171,7 +172,7 @@ pub(crate) fn run_helper_with(
     let stderr = shown(&result.stderr);
     if !stderr.is_empty() {
         emit(RunEvent::Log {
-            kind: crate::run::LogKind::Stderr,
+            kind: LogKind::Stderr,
             text: format!("[{what}の標準エラー]\n{stderr}\n"),
         });
     }
@@ -304,6 +305,80 @@ pub(crate) struct Plan<'a> {
     pub naive: &'a Program,
     pub settings: &'a TestSettings,
     pub start_seed: u64,
+    // 失敗を見つけたあと、より小さい反例を探す時間。0 なら探さない（D-296）
+    pub shrink: Duration,
+}
+
+// より小さい反例を探す時間（D-296）
+pub(crate) const SHRINK_LIMIT: Duration = Duration::from_secs(10);
+
+// 1 つの入力で、愚直解と解答を動かした結果
+struct Judged {
+    seed: u64,
+    input: Vec<u8>,
+    expected: Vec<u8>,
+    result: process::RunResult,
+    verdict: Verdict,
+}
+
+enum Step {
+    Done(Judged),
+    Stopped,
+    Failed(String),
+}
+
+// 愚直解の出力を期待出力として、解答を判定する。止めた回は、判定にかかわらず Stopped
+fn judge(
+    plan: &Plan,
+    seed: u64,
+    input: Vec<u8>,
+    cancel: &Arc<AtomicBool>,
+    emit: &mut dyn FnMut(RunEvent),
+) -> Step {
+    let expected = match run_helper(
+        "愚直解",
+        plan.naive,
+        plan.dir,
+        seed,
+        Some(&input),
+        cancel,
+        emit,
+    ) {
+        Helper::Done(bytes) => bytes,
+        Helper::Stopped => return Step::Stopped,
+        Helper::Failed(message) => return Step::Failed(message),
+    };
+    let stdin = match pipe_input(&input) {
+        Ok(file) => file,
+        Err(message) => return Step::Failed(message),
+    };
+    let result = match process::run(
+        command(plan.solution, plan.dir),
+        Some(stdin),
+        &Limits {
+            time: Some(Duration::from_millis(plan.settings.time_limit_ms)),
+            output: OUTPUT_LIMIT,
+            // 実行中もメモリの制限を見て、超えたら止める（D-175）
+            memory: Some(plan.settings.memory_limit_mib * 1024 * 1024),
+        },
+        cancel,
+        |_, _| {},
+    ) {
+        Ok(result) => result,
+        Err(message) => return Step::Failed(message),
+    };
+    let verdict = verdict_of(&result, Some(&expected), plan.settings);
+    // 動かしている間に止める操作があれば、判定にかかわらず止める（止めた回は保存せず、数えない）
+    if matches!(verdict, Verdict::Interrupted) || cancel.load(Ordering::SeqCst) {
+        return Step::Stopped;
+    }
+    Step::Done(Judged {
+        seed,
+        input,
+        expected,
+        result,
+        verdict,
+    })
 }
 
 // ランダムテストの本体。events には、進み具合・実行ログ・失敗したケースを順に渡す
@@ -337,66 +412,39 @@ pub(crate) fn run_random(
             }
             Helper::Failed(message) => return Finish::Failed { message },
         };
-        let expected = match run_helper(
-            "愚直解",
-            plan.naive,
-            plan.dir,
-            seed,
-            Some(&input),
-            cancel,
-            emit,
-        ) {
-            Helper::Done(bytes) => bytes,
-            Helper::Stopped => {
+        let judged = match judge(plan, seed, input, cancel, emit) {
+            Step::Done(judged) => judged,
+            Step::Stopped => {
                 interrupted = true;
                 break;
             }
-            Helper::Failed(message) => return Finish::Failed { message },
+            Step::Failed(message) => return Finish::Failed { message },
         };
-        let stdin = match pipe_input(&input) {
-            Ok(file) => file,
-            Err(message) => return Finish::Failed { message },
-        };
-        let result = match process::run(
-            command(plan.solution, plan.dir),
-            Some(stdin),
-            &Limits {
-                time: Some(std::time::Duration::from_millis(
-                    plan.settings.time_limit_ms,
-                )),
-                output: OUTPUT_LIMIT,
-                // 実行中もメモリの制限を見て、超えたら止める（D-175）
-                memory: Some(plan.settings.memory_limit_mib * 1024 * 1024),
-            },
-            cancel,
-            |_, _| {},
-        ) {
-            Ok(result) => result,
-            Err(message) => return Finish::Failed { message },
-        };
-        let verdict = verdict_of(&result, Some(&expected), plan.settings);
-        // 動かしている間に止める操作があれば、判定にかかわらず止める（止めた回は保存せず、数えない）
-        if matches!(verdict, Verdict::Interrupted) || cancel.load(Ordering::SeqCst) {
-            interrupted = true;
-            break;
-        }
         done += 1;
-        let elapsed_ms = millis(result.elapsed);
+        let elapsed_ms = millis(judged.result.elapsed);
         max_elapsed_ms = max_elapsed_ms.max(Some(elapsed_ms));
         emit(RunEvent::Log {
-            kind: crate::run::LogKind::Info,
+            kind: LogKind::Info,
             text: format!(
                 "#{} seed {seed}：{}（{elapsed_ms} ms）\n",
                 index + 1,
-                verdict_code(&verdict)
+                verdict_code(&judged.verdict)
             ),
         });
-        if matches!(verdict, Verdict::Accepted) {
+        if matches!(judged.verdict, Verdict::Accepted) {
             continue;
         }
-        failure = Some(report_failure(
-            plan, seed, &input, &expected, &result, verdict, emit,
-        ));
+        let (judged, shrunk) = if plan.shrink.is_zero() {
+            (judged, None)
+        } else {
+            let (judged, shrunk) = shrink(plan, judged, cancel, emit);
+            (judged, Some(Box::new(shrunk)))
+        };
+        failure = Some(RandomFailure {
+            seed,
+            shrunk,
+            ..report_failure(plan, judged, emit)
+        });
         break;
     }
     Finish::RandomTested {
@@ -409,18 +457,134 @@ pub(crate) fn run_random(
     }
 }
 
-// 解答が AC でなかった回：保存して、サンプルテストのケースと同じ形で結果を送る
-fn report_failure(
+// 入力の大きさ：空白で区切った語の数、同じならバイト数で比べる（D-296）
+fn input_size(input: &[u8]) -> (usize, usize) {
+    let words = input
+        .split(|byte| byte.is_ascii_whitespace())
+        .filter(|word| !word.is_empty())
+        .count();
+    (words, input.len())
+}
+
+// より小さい反例を探す（D-296）。最初の失敗の次の seed から順に入力を作り、今の反例より小さいものだけを、愚直解・解答で
+// 確かめる。同じ判定で失敗したら入れ替える。入力の値は直接変えない（生成器が守っている制約を壊さないため）。
+// plan.shrink の時間がたつか、止める操作があるか、生成器・愚直解が失敗したら、そこまでの最小のものを返す
+fn shrink(
     plan: &Plan,
-    seed: u64,
-    input: &[u8],
-    expected: &[u8],
-    result: &process::RunResult,
-    verdict: Verdict,
+    first: Judged,
+    cancel: &Arc<AtomicBool>,
     emit: &mut dyn FnMut(RunEvent),
-) -> RandomFailure {
+) -> (Judged, Shrunk) {
+    let log = |emit: &mut dyn FnMut(RunEvent), text: String| {
+        emit(RunEvent::Log {
+            kind: LogKind::Info,
+            text,
+        })
+    };
+    let first_seed = first.seed;
+    let first_words = input_size(&first.input).0;
+    let code = verdict_code(&first.verdict);
+    let mut best = first;
+    let mut tried = 0;
+    log(
+        emit,
+        format!(
+            "\nより小さい反例を探しています（最大 {} 秒。「停止」で、そこまでの最小のものを使います）\n",
+            plan.shrink.as_secs()
+        ),
+    );
+    // 時間がたったときも、動いているプログラムをすぐに止められるように、止める印を別に持つ
+    let halt = Arc::new(AtomicBool::new(false));
+    let finished = AtomicBool::new(false);
+    let started = Instant::now();
+    std::thread::scope(|scope| {
+        scope.spawn(|| {
+            while !finished.load(Ordering::SeqCst) {
+                if cancel.load(Ordering::SeqCst) || started.elapsed() >= plan.shrink {
+                    halt.store(true, Ordering::SeqCst);
+                    break;
+                }
+                std::thread::sleep(Duration::from_millis(10));
+            }
+        });
+        let mut seed = first_seed;
+        while !halt.load(Ordering::SeqCst) {
+            let Some(next) = seed.checked_add(1) else {
+                break;
+            };
+            seed = next;
+            emit(RunEvent::RandomShrinking {
+                seed,
+                first_words,
+                words: input_size(&best.input).0,
+            });
+            let step = match run_helper("生成器", plan.generator, plan.dir, seed, None, &halt, emit)
+            {
+                Helper::Done(input) => {
+                    tried += 1;
+                    if input_size(&input) >= input_size(&best.input) {
+                        continue;
+                    }
+                    judge(plan, seed, input, &halt, emit)
+                }
+                Helper::Stopped => Step::Stopped,
+                Helper::Failed(message) => Step::Failed(message),
+            };
+            match step {
+                // 別の判定の失敗には入れ替えない（別の誤りかもしれないため）
+                Step::Done(judged) if verdict_code(&judged.verdict) == code => {
+                    log(
+                        emit,
+                        format!(
+                            "seed {seed}：{code}（語の数 {} → {}）\n",
+                            input_size(&best.input).0,
+                            input_size(&judged.input).0
+                        ),
+                    );
+                    best = judged;
+                }
+                Step::Done(_) => {}
+                Step::Stopped => break,
+                Step::Failed(message) => {
+                    log(emit, format!("探すのをやめました：{message}\n"));
+                    break;
+                }
+            }
+        }
+        finished.store(true, Ordering::SeqCst);
+    });
+    let words = input_size(&best.input).0;
+    log(
+        emit,
+        if best.seed == first_seed {
+            format!("{tried} 個の seed を試しましたが、より小さい反例は見つかりませんでした\n")
+        } else {
+            format!(
+                "{tried} 個の seed を試し、より小さい反例を見つけました（seed {first_seed} → {}、語の数 {first_words} → {words}）\n",
+                best.seed
+            )
+        },
+    );
+    let shrunk = Shrunk {
+        seed: best.seed,
+        first_words,
+        words,
+        tried,
+    };
+    (best, shrunk)
+}
+
+// 解答が AC でなかった回：保存して、サンプルテストのケースと同じ形で結果を送る
+fn report_failure(plan: &Plan, judged: Judged, emit: &mut dyn FnMut(RunEvent)) -> RandomFailure {
+    let Judged {
+        seed,
+        input,
+        expected,
+        result,
+        verdict,
+    } = judged;
     let code = verdict_code(&verdict);
-    let saved = save_case(plan.root, plan.test_dir, input, expected);
+    let saved = save_case(plan.root, plan.test_dir, &input, &expected);
     let (name, already_saved, blocked) = match &saved {
         Ok(saved) => (
             saved.name.clone(),
@@ -435,14 +599,14 @@ fn report_failure(
     };
     match &saved {
         Ok(saved) if saved.existing => emit(RunEvent::Log {
-            kind: crate::run::LogKind::Info,
+            kind: LogKind::Info,
             text: format!(
                 "\n同じ入力が {}.in に保存されているので、新しくは保存しませんでした\n",
                 saved.name
             ),
         }),
         Ok(saved) => emit(RunEvent::Log {
-            kind: crate::run::LogKind::Info,
+            kind: LogKind::Info,
             text: format!(
                 "\nseed {seed} の入力と愚直解の出力を {}/{}.in・.out に保存しました\n",
                 relative(plan.dir, plan.test_dir),
@@ -450,7 +614,7 @@ fn report_failure(
             ),
         }),
         Err(message) => emit(RunEvent::Log {
-            kind: crate::run::LogKind::Info,
+            kind: LogKind::Info,
             text: format!("\n失敗したケースを保存できませんでした：{message}\n"),
         }),
     }
@@ -460,14 +624,17 @@ fn report_failure(
             name,
             verdict,
             elapsed_ms: Some(millis(result.elapsed)),
-            input: shown(input),
+            input: shown(&input),
             input_truncated: input.len() > crate::run::DISPLAY_LIMIT,
-            expected: Some(shown(expected)),
+            expected: Some(shown(&expected)),
             actual: shown(&result.stdout),
             stderr: shown(&result.stderr),
             save_blocked: Some(blocked),
             memory_kib: result.max_rss_bytes.map(|bytes| bytes.div_ceil(1024)),
             interaction: None,
+            checked: false,
+            runtime_error: None,
+            inspection: None,
         },
     });
     RandomFailure {
@@ -475,16 +642,19 @@ fn report_failure(
         verdict: code.to_string(),
         case: saved.ok().map(|saved| saved.name),
         already_saved,
+        shrunk: None,
     }
 }
 
 // ランダムテストを、ビルドから始めて行う。dir はパッケージのディレクトリ、root は作業領域のルート
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn random_target(
     dir: &Path,
     root: &Path,
     target: &Target,
     langs: &LangSettings,
     start_seed: u64,
+    shrink: Duration,
     cancel: &Arc<AtomicBool>,
     channel: &Channel<RunEvent>,
 ) -> Finish {
@@ -560,6 +730,7 @@ pub(crate) fn random_target(
         naive: &naive_exe,
         settings: &settings,
         start_seed,
+        shrink,
     };
     let finish = run_random(&plan, cancel, &mut |event| send(channel, event));
     if let Finish::RandomTested {
@@ -827,6 +998,7 @@ fn main() {
             &target,
             &LangSettings::default(),
             start_seed,
+            Duration::ZERO,
             cancel,
             channel,
         );
@@ -1067,6 +1239,129 @@ fn main() {
         assert_eq!(diagnostics["items"][0]["file"], "examples/gen.rs");
     }
 
+    #[test]
+    fn compares_inputs_by_words_then_bytes() {
+        assert_eq!(input_size(b""), (0, 0));
+        assert_eq!(input_size(b" 3\n1 2  3\n"), (4, 10));
+        assert!(input_size(b"100000 5\n") < input_size(b"1 1 1\n"));
+        assert!(input_size(b"1 5\n") < input_size(b"10 5\n"));
+    }
+
+    // より小さい反例を探す（D-296）。ビルドを待たないように、プログラムはシェルのスクリプトにする
+    #[test]
+    fn finds_smaller_failures() {
+        let ws = workspace("shrink");
+        let script = |name: &str, body: &str| {
+            let path = ws.0.join(name);
+            write(&path, &format!("#!/bin/sh\n{body}\n"));
+            let mut permissions = fs::metadata(&path).unwrap().permissions();
+            std::os::unix::fs::PermissionsExt::set_mode(&mut permissions, 0o755);
+            fs::set_permissions(&path, permissions).unwrap();
+            Program::native(path)
+        };
+        let naive = script("naive", "cat > /dev/null; echo ok");
+        // 先頭が 9 なら WA、7 なら RE、ほかは AC
+        let solution = script(
+            "solution",
+            "read a rest; case $a in 9) echo wrong;; 7) exit 3;; *) echo ok;; esac",
+        );
+        let settings = TestSettings::default();
+        let test_dir = ws.0.join("test");
+        let run = |generator: &Program, limit: Duration, stop_at: Option<u64>| {
+            let _ = fs::remove_dir_all(&test_dir);
+            let cancel = Arc::new(AtomicBool::new(false));
+            let mut events = Vec::new();
+            let finish = run_random(
+                &Plan {
+                    dir: &ws.0,
+                    root: &ws.0,
+                    test_dir: &test_dir,
+                    solution: &solution,
+                    generator,
+                    naive: &naive,
+                    settings: &settings,
+                    start_seed: 1,
+                    shrink: limit,
+                },
+                &cancel,
+                &mut |event| {
+                    let event = serde_json::to_value(&event).unwrap();
+                    if event["type"] == "randomShrinking" && event["seed"].as_u64() == stop_at {
+                        cancel.store(true, Ordering::SeqCst);
+                    }
+                    events.push(event);
+                },
+            );
+            let Finish::RandomTested {
+                done: 1,
+                failure: Some(failure),
+                interrupted: false,
+                ..
+            } = finish
+            else {
+                panic!("{finish:?}");
+            };
+            // 保存するのは 1 つだけ
+            assert_eq!(failure.case.as_deref(), Some("random-1"));
+            assert_eq!(fs::read_dir(&test_dir).unwrap().count(), 2);
+            assert_eq!((failure.seed, failure.verdict.as_str()), (1, "WA"));
+            let saved = fs::read_to_string(test_dir.join("random-1.in")).unwrap();
+            (*failure.shrunk.unwrap(), saved, events)
+        };
+        // 2 は大きい、3 は小さいが RE、4 は小さい WA、5 は AC、6 はさらに小さい WA、7 は生成器の失敗
+        let generator = script(
+            "gen",
+            "case $1 in 1) echo 9 a b c d;; 2) echo 9 a b c d e;; 3) echo 7 x;; 4) echo 9 a b;; 5) echo 8;; 6) echo 9 a;; *) exit 1;; esac",
+        );
+        let limit = Duration::from_secs(30);
+        let (shrunk, saved, events) = run(&generator, limit, None);
+        assert_eq!(saved, "9 a\n");
+        assert_eq!(
+            shrunk,
+            Shrunk {
+                seed: 6,
+                first_words: 5,
+                words: 2,
+                tried: 5
+            }
+        );
+        let words: Vec<_> = events
+            .iter()
+            .filter(|event| event["type"] == "randomShrinking")
+            .map(|event| {
+                (
+                    event["firstWords"].as_u64().unwrap(),
+                    event["words"].as_u64().unwrap(),
+                )
+            })
+            .collect();
+        assert_eq!(words, [(5, 5), (5, 5), (5, 5), (5, 3), (5, 3), (5, 2)]);
+        // 画面に出すケースは、最小のものだけ
+        let cases: Vec<_> = events
+            .iter()
+            .filter(|event| event["type"] == "case")
+            .collect();
+        assert_eq!(cases.len(), 1);
+        assert_eq!(cases[0]["result"]["input"], "9 a\n");
+        assert!(events.iter().any(|event| {
+            event["text"]
+                .as_str()
+                .is_some_and(|text| text.contains("探すのをやめました"))
+        }));
+
+        // 「停止」：そこまでの最小のものを保存する
+        let (shrunk, saved, _) = run(&generator, limit, Some(5));
+        assert_eq!((shrunk.seed, saved.as_str()), (4, "9 a b\n"));
+
+        // 時間の上限：動いている生成器も止め、最初の反例を保存する
+        let slow = script("slow", "[ $1 = 1 ] || exec sleep 20; echo 9 a b c d");
+        let started = Instant::now();
+        let (shrunk, saved, _) = run(&slow, Duration::from_millis(300), None);
+        assert!(started.elapsed() < Duration::from_secs(10));
+        assert_eq!((shrunk.seed, shrunk.tried), (1, 0));
+        assert_eq!(saved, "9 a b c d\n");
+    }
+
     // C++ の生成器・愚直解・解答を g++-15 でビルドして試す（Phase 17 作業 7。D-212）。g++-15 が要る
     #[test]
     fn finds_differences_with_cpp_programs() {
@@ -1097,7 +1392,16 @@ fn main() {
         let cancel = Arc::new(AtomicBool::new(false));
         let run = || {
             let (channel, events) = collecting_channel(|_| {});
-            let finish = random_target(&pkg, &ws.0, &target, &cpp, 100, &cancel, &channel);
+            let finish = random_target(
+                &pkg,
+                &ws.0,
+                &target,
+                &cpp,
+                100,
+                Duration::ZERO,
+                &cancel,
+                &channel,
+            );
             (finish, events)
         };
 
@@ -1123,6 +1427,29 @@ fn main() {
             text.contains("生成器 examples/gen.cpp、愚直解 examples/naive.cpp"),
             "{text}"
         );
+
+        // より小さい反例を探す（D-296）：余分な語が減っていき、次に合わない 108、さらに 115 に入れ替わる
+        let _ = fs::remove_dir_all(pkg.join("test"));
+        write(
+            &pkg.join("examples/gen.cpp"),
+            "#include <bits/stdc++.h>\nint main(int,char**argv){long long n=std::stoll(argv[1]);std::cout<<n;for(long long i=n;i<110;i++)std::cout<<\" 0\";std::cout<<std::endl;}\n",
+        );
+        let (channel, events) = collecting_channel(|_| {});
+        let limit = Duration::from_secs(4);
+        let finish = random_target(&pkg, &ws.0, &target, &cpp, 100, limit, &cancel, &channel);
+        let Finish::RandomTested {
+            failure: Some(failure),
+            ..
+        } = &finish
+        else {
+            panic!("{finish:?}\n{}", logs(&events));
+        };
+        let shrunk = failure.shrunk.as_deref().unwrap();
+        assert_eq!((failure.seed, shrunk.seed), (101, 115));
+        assert_eq!((shrunk.first_words, shrunk.words), (10, 1));
+        assert_eq!(fs::read(pkg.join("test/random-1.in")).unwrap(), b"115\n");
+        assert_eq!(fs::read(pkg.join("test/random-1.out")).unwrap(), b"230\n");
+        println!("4 秒で試した seed：{}", shrunk.tried);
 
         // 愚直解がない：C++ の名前で案内し、ビルドしない
         fs::remove_file(pkg.join("examples/naive.cpp")).unwrap();
@@ -1197,7 +1524,16 @@ fn main() {
         let cancel = Arc::new(AtomicBool::new(false));
         let run = |langs: &LangSettings| {
             let (channel, events) = collecting_channel(|_| {});
-            let finish = random_target(&pkg, &ws.0, &target, langs, 100, &cancel, &channel);
+            let finish = random_target(
+                &pkg,
+                &ws.0,
+                &target,
+                langs,
+                100,
+                Duration::ZERO,
+                &cancel,
+                &channel,
+            );
             (finish, events)
         };
 
@@ -1401,7 +1737,7 @@ fn main() {
             };
             let cancel = Arc::new(AtomicBool::new(false));
             let (channel, events) = collecting_channel(|_| {});
-            let finish = random_target(&pkg, &root, &target, langs, 1, &cancel, &channel);
+            let finish = random_target(&pkg, &root, &target, langs, 1, Duration::ZERO, &cancel, &channel);
             assert!(
                 matches!(
                     finish,

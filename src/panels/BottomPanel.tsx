@@ -2,7 +2,8 @@ import { memo, useCallback, useEffect, useMemo, useRef, useState, type KeyboardE
 import type { CaseResult, Diagnostic } from "../ipc/run";
 import type { LogEntry } from "./runLog";
 import { copyText } from "./copyText";
-import { splitLocations, type Location } from "./logLinks";
+import { splitLocations } from "./logLinks";
+import { LocationButton, type OpenLocation } from "./LocationText";
 import HistoryView from "./HistoryView";
 import TestResults, { AddCase, type TestState } from "./TestResults";
 import DebugConsole from "./DebugConsole";
@@ -57,6 +58,10 @@ type Props = {
   testNotice: string | null;
   // 「テストケースを足す」（Phase 25 作業 1。D-243）。addCaseBlocked は押せない理由。足せたら true
   addCaseBlocked: string | null;
+  // テスト結果の標準エラーなどの場所を開く（そのテストの対象のフォルダから探す。D-294）
+  onOpenCaseLocation: OpenLocation;
+  // そのケースを、実行時の検査付きで実行する（kp。D-294）。kp の結果でなければ null
+  onCheckCase: ((name: string) => void) | null;
   onAddCase: (input: string, expected: string) => Promise<boolean>;
   // ケースの入力（null なら、貼り付けるための空の欄）を、中央の「グラフ」のタブに描く（Phase 49）
   onShowGraph: (result: CaseResult | null) => void;
@@ -68,28 +73,6 @@ type Props = {
   // 実行中は消せない（記録と重ならないように）
   historyClearBlocked: string | null;
 };
-
-// 場所（ファイル名:行:列）は、押すとエディタで開く。作業領域の外などで開けない場所は、呼び出し側が理由を示す
-function LocationButton({
-  location,
-  children,
-  onOpen,
-}: {
-  location: Location;
-  children: string;
-  onOpen: Props["onOpenLocation"];
-}) {
-  return (
-    <button
-      type="button"
-      className="location-link"
-      title="エディタで開く"
-      onClick={() => onOpen(location.file, location.line, location.column)}
-    >
-      {children}
-    </button>
-  );
-}
 
 // 長いログでは、場所を探す処理を省く（出力のたびに全体を調べ直すため）
 const LINKIFY_LIMIT = 200_000;
@@ -211,6 +194,8 @@ function BottomPanel({
   caseRunBlocked,
   onRunCases,
   onDebugCase,
+  onOpenCaseLocation,
+  onCheckCase,
   onProfileCase,
   onTraceCase,
   profileBlocked,
@@ -351,6 +336,8 @@ function BottomPanel({
                 blocked={caseRunBlocked}
                 onRunCases={onRunCases}
                 onDebugCase={onDebugCase}
+                onOpenLocation={onOpenCaseLocation}
+                onCheckCase={onCheckCase}
                 onProfileCase={onProfileCase}
                 onTraceCase={onTraceCase}
                 onSaveExpected={onSaveExpected}

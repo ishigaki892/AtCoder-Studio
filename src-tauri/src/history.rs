@@ -267,6 +267,7 @@ mod tests {
                         unjudged: 0,
                         interrupted: false,
                         max_elapsed_ms: Some(30),
+                        check_failed: 0,
                     },
                 )
             },
@@ -322,6 +323,12 @@ mod tests {
                             verdict: "WA".to_string(),
                             case: Some("random-2".to_string()),
                             already_saved: false,
+                            shrunk: Some(Box::new(crate::run::Shrunk {
+                                seed: 163,
+                                first_words: 9,
+                                words: 5,
+                                tried: 300,
+                            })),
                         }),
                         interrupted: false,
                         max_elapsed_ms: Some(8),
@@ -341,6 +348,21 @@ mod tests {
         assert_eq!(json["finish"]["failure"]["verdict"], "WA");
         assert_eq!(json["finish"]["failure"]["case"], "random-2");
         assert_eq!(json["finish"]["failure"]["alreadySaved"], false);
+        assert_eq!(json["finish"]["failure"]["shrunk"]["firstWords"], 9);
+        // 前の版の履歴（縮小・検査の項目がない）も読める（D-295・D-296）
+        let old = r#"{"kind":"randomTested","total":100,"done":2,"startSeed":100,"failure":{"seed":101,"verdict":"WA","case":"random-1","alreadySaved":false},"interrupted":false,"maxElapsedMs":3}"#;
+        assert!(matches!(
+            serde_json::from_str(old).unwrap(),
+            Finish::RandomTested { failure: Some(failure), .. } if failure.shrunk.is_none()
+        ));
+        let old = r#"{"kind":"tested","total":1,"accepted":1,"failed":0,"unjudged":0,"interrupted":false,"maxElapsedMs":3}"#;
+        assert!(matches!(
+            serde_json::from_str(old).unwrap(),
+            Finish::Tested {
+                check_failed: 0,
+                ..
+            }
+        ));
     }
 
     #[test]

@@ -236,7 +236,9 @@ fn override_initialize(message: &mut Value, dir: &Path, options: &Value) {
 
 // ---- 送るメッセージの検査（D-131） ----
 
-// 画面から送ってよい方法。名前の変更・シグネチャヘルプは 3b-2 の範囲に入れないので通さない（D-133）
+// 画面から送ってよい方法。名前の変更は、.kp のファイルだけ（check_message。D-297）
+const RENAME: &str = "textDocument/rename";
+
 const ALLOWED_METHODS: &[&str] = &[
     "initialize",
     "initialized",
@@ -255,6 +257,9 @@ const ALLOWED_METHODS: &[&str] = &[
     "textDocument/references",
     "textDocument/formatting",
     "textDocument/inlayHint",
+    // 引数のヒントと名前の変更（Phase 56。D-297）
+    "textDocument/signatureHelp",
+    RENAME,
     // パンくずリストの記号（Phase 18 作業 2。D-216）
     "textDocument/documentSymbol",
     // kp の意味による色分け（D-287）
@@ -346,6 +351,10 @@ fn check_message(message: &Value, root: &Path) -> Result<(), String> {
             .as_str()
             .ok_or_else(|| format!("{method} に textDocument.uri がありません"))?;
         check_uri(uri, root)?;
+        // ほかの言語では、別のファイルの変更を画面が捨てるので、一部だけ変わるおそれがある（D-297）
+        if method == RENAME && !uri.to_ascii_lowercase().ends_with(".kp") {
+            return Err("名前の変更は、kp のファイルだけで使えます".to_string());
+        }
     }
     let size: usize = match method {
         "textDocument/didOpen" => message["params"]["textDocument"]["text"]
@@ -1234,13 +1243,28 @@ mod tests {
         for method in [
             "workspace/executeCommand",
             "workspace/didChangeConfiguration",
-            "textDocument/rename",
-            "textDocument/signatureHelp",
+            "textDocument/prepareRename",
+            "textDocument/codeAction",
             "rust-analyzer/runFlycheck",
         ] {
             let message = json!({ "jsonrpc": "2.0", "id": 1, "method": method, "params": { "textDocument": { "uri": inside } } });
             assert!(check_message(&message, &root).is_err(), "{method}");
         }
+        // 引数のヒントはどの言語でも、名前の変更は .kp だけ（D-297）
+        std::fs::write(root.join("src/main.kp"), "x = 1\n").unwrap();
+        let kp = file_uri(&root.join("src/main.kp"));
+        let ask = |method: &str, uri: &str| {
+            let message = json!({ "jsonrpc": "2.0", "id": 1, "method": method, "params": { "textDocument": { "uri": uri }, "newName": "y" } });
+            check_message(&message, &root).is_ok()
+        };
+        assert!(ask("textDocument/signatureHelp", &inside));
+        assert!(ask("textDocument/signatureHelp", &kp));
+        assert!(ask("textDocument/rename", &kp));
+        assert!(!ask("textDocument/rename", &inside));
+        assert!(!ask(
+            "textDocument/rename",
+            &file_uri(&outside.join("main.kp"))
+        ));
         // 通さないもの：作業領域の外、リンクで外を指すもの、.. で外に出るもの、file: でないもの、uri がないもの
         assert!(check_message(&open(&file_uri(&outside.join("secret.rs")), ""), &root).is_err());
         assert!(check_message(&open(&file_uri(&link), ""), &root).is_err());

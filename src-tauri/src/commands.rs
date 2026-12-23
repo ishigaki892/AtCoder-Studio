@@ -604,12 +604,14 @@ fn package_dir(root: &Path, target: &Target) -> Result<PathBuf, String> {
 // 通常実行（Phase 2 作業 4）とサンプルテスト（作業 5。test が true）。ビルドと実行が終わるまで返らない。経過は on_event で送る（09 K-07）。
 // パッケージのディレクトリは、作業領域の中にあり Cargo.toml があることを確かめてから使う。
 // cases は、サンプルテストで実行するケースの名前（`sample-N`・`random-N`。1 ケースだけ・失敗したケースだけの再実行。Phase 4a 作業 2）。
+// checked は、kp のサンプルテストを検査付きにするか（Phase 54。D-294）。検査付きの結果は履歴に残さない。
 // 終わったら、結果を実行履歴に残す（Phase 4a 作業 4。D-137）。残せなくても実行は失敗にせず、実行ログに知らせる
 #[tauri::command]
 pub async fn start_run(
     target: Target,
     test: bool,
     cases: Option<Vec<String>>,
+    checked: bool,
     on_event: tauri::ipc::Channel<RunEvent>,
     app: AppHandle,
     workspace: State<'_, Workspace>,
@@ -638,13 +640,17 @@ pub async fn start_run(
             langs,
             test,
             cases,
+            checked,
             &runner.state::<RunControl>(),
             on_event,
         )
     })
     .await
     .map_err(|_| "実行できません".to_string())??;
-    record_history(&app, &channel, &root, time_ms, package, bin, kind, finish);
+    // 検査付きの実行は、原因を調べるためのものなので残さない（D-294）
+    if !checked {
+        record_history(&app, &channel, &root, time_ms, package, bin, kind, finish);
+    }
     Ok(())
 }
 
@@ -1060,7 +1066,10 @@ fn lang_settings_of(app: &AppHandle) -> LangSettings {
     LangSettings {
         cpp: cpp_settings_of(app),
         kp: app_dir(app)
-            .map(|dir| storage::kp_settings(&dir))
+            .map(|dir| crate::kp::KpSettings {
+                check: storage::problem_settings(&dir).kp_check,
+                ..storage::kp_settings(&dir)
+            })
             .unwrap_or_default(),
         python: app_dir(app)
             .map(|dir| PythonSettings {

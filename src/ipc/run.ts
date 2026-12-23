@@ -33,6 +33,8 @@ export type Finish =
       interrupted: boolean;
       // 実行したケースのうち最も長い実行時間（止めたケースは含めない）。実行履歴に出す（Phase 4a 作業 4）
       maxElapsedMs: number | null;
+      // 続けて行った検査で問題が見つかったケースの数（kp。D-295）
+      checkFailed: number;
     }
   | {
       kind: "interactiveTested";
@@ -140,6 +142,8 @@ export type RandomFailure = {
   case: string | null;
   // 同じ入力がすでに保存されていた（case はその名前）
   alreadySaved: boolean;
+  // より小さい反例を探した結果（D-296）。大きさは語の数。前の版の履歴では null。seed は保存した反例のもの
+  shrunk: { seed: number; firstWords: number; words: number; tried: number } | null;
 };
 
 // サンプルテストのケースの判定
@@ -173,7 +177,22 @@ export type CaseResult = {
   memoryKib: number | null;
   // 対話テストの、やり取りなど（Phase 4c。D-144）。サンプルテスト・ランダムテストでは null
   interaction: Interaction | null;
+  // kp の検査付きの実行の結果か（Phase 54。D-294）
+  checked: boolean;
+  // 検査が止めた理由（main.kp の位置）。検査に止められたときだけ
+  runtimeError: RuntimeError | null;
+  // サンプルテストに続けて行った検査の結果（kp。D-295）。検査していなければ null。判定・出力・時間は、検査なしのもの
+  inspection: Inspection | null;
 };
+
+export type RuntimeError = { code: string; line: number; column: number; message: string };
+
+export type Inspection =
+  | { kind: "passed" }
+  // error は、検査が場所と理由を知らせたとき。なければ、reason に終わり方
+  | { kind: "failed"; error: RuntimeError | null; reason: string }
+  // 最後まで動かせなかったので、分からない
+  | { kind: "unclear"; reason: string };
 
 export type Interaction = {
   // 時系列で並べたやり取り。同じ側が続けて出力したものは 1 つ
@@ -191,8 +210,12 @@ export type RunEvent =
   | { type: "diagnostics"; items: Diagnostic[] }
   | { type: "caseStarted"; name: string }
   | { type: "case"; result: CaseResult }
+  // サンプルテストに続けて検査している（kp。D-295）。name は今のケース（準備の間は null）
+  | { type: "inspecting"; name: string | null }
   // ランダムテストの index 回目（1 から）を始めた。seed は生成器に渡す値（D-143）
   | { type: "randomProgress"; index: number; total: number; seed: number }
+  // より小さい反例を探している（D-296）
+  | { type: "randomShrinking"; seed: number; firstWords: number; words: number }
   // デバッグの知らせ（Phase 5。D-146）
   | { type: "debug"; event: DebugEvent }
   // 計算量の 1 段の結果（Phase 45。D-270）
@@ -201,16 +224,18 @@ export type RunEvent =
 
 // ビルドして実行する（test が true ならサンプルテスト）。終わるまで返らない。
 // 経過は onEvent で受け取る（09 K-07：チャンネル）。
-// cases は、サンプルテストで実行するケースの名前（`sample-N`）。渡さなければ全部（Phase 4a 作業 2。D-137）
+// cases は、サンプルテストで実行するケースの名前（`sample-N`）。渡さなければ全部（Phase 4a 作業 2。D-137）。
+// checked は、サンプルテストを kpc の実行時の検査付きにするか（kp だけ。Phase 54。D-294）
 export function startRun(
   target: Target,
   test: boolean,
   onEvent: (event: RunEvent) => void,
   cases?: string[],
+  checked = false,
 ): Promise<void> {
   const channel = new Channel<RunEvent>();
   channel.onmessage = onEvent;
-  return invoke<void>("start_run", { target, test, cases: cases ?? null, onEvent: channel });
+  return invoke<void>("start_run", { target, test, cases: cases ?? null, checked, onEvent: channel });
 }
 
 // 対話テストを始める（Phase 4c 作業 2。D-144）。終わるまで返らない。経過は onEvent で受け取る。

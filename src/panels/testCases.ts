@@ -45,6 +45,14 @@ export function isFailed(result: CaseResult): boolean {
   }
 }
 
+// 全体の結果の見出し。検査付きの結果（kp。D-294）が混ざっているかで変える
+export function testTitle(cases: CaseResult[]): string {
+  if (!cases.some((item) => item.checked)) {
+    return "サンプルテスト";
+  }
+  return cases.every((item) => item.checked) ? "検査付きの実行" : "サンプルテスト（一部は検査付き）";
+}
+
 export function failedNames(cases: CaseResult[]): string[] {
   return cases.filter(isFailed).map((item) => item.name);
 }
@@ -73,6 +81,7 @@ export function summarizeCases(cases: CaseResult[]): Finish {
   let failed = 0;
   let interrupted = false;
   let maxElapsedMs: number | null = null;
+  const checkFailed = cases.filter((item) => item.inspection?.kind === "failed").length;
   for (const item of cases) {
     if (item.verdict.kind !== "interrupted" && item.elapsedMs !== null) {
       maxElapsedMs = Math.max(maxElapsedMs ?? 0, item.elapsedMs);
@@ -93,5 +102,5 @@ export function summarizeCases(cases: CaseResult[]): Finish {
         failed += 1;
     }
   }
-  return { kind: "tested", total: cases.length, accepted, failed, unjudged, interrupted, maxElapsedMs };
+  return { kind: "tested", total: cases.length, accepted, failed, unjudged, interrupted, maxElapsedMs, checkFailed };
 }

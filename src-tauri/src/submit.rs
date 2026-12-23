@@ -1784,6 +1784,7 @@ pub fn last_test_summary(
         failed,
         unjudged,
         interrupted,
+        check_failed,
         ..
     } = entry.finish
     else {
@@ -1795,6 +1796,11 @@ pub fn last_test_summary(
     }
     if unjudged > 0 {
         text.push_str(&format!("、目視確認 {unjudged} 件"));
+    }
+    if check_failed > 0 {
+        text.push_str(&format!(
+            "、検査で問題あり {check_failed} 件（範囲外の読み書きなど。「テスト結果」で確かめてください）"
+        ));
     }
     if entry.kind == history::Kind::PartialTest {
         text.push_str("、一部のケースだけ");
@@ -1879,7 +1885,7 @@ pub enum SampleGate {
     Passed { total: usize },
     // 通っていない（まだ・一部だけ・AC 以外・中断・ビルドできない・そのあとでソースが変わった）
     Failed { reason: String },
-    // 確かめられない（ケースがない・目視確認のケースがある）。ダイアログを出し、止めはしない
+    // 確かめられない（ケースがない・目視確認のケースがある・検査で問題が見つかった）。ダイアログを出し、止めはしない
     Unconfirmed,
 }
 
@@ -1912,6 +1918,7 @@ pub fn sample_gate(
         failed: wrong,
         unjudged,
         interrupted,
+        check_failed,
         ..
     } = entry.finish
     else {
@@ -1930,6 +1937,10 @@ pub fn sample_gate(
     }
     if source_modified_ms.is_none_or(|modified| modified > entry.time_ms) {
         return failed("サンプルテストのあとで、ファイルが変わっています");
+    }
+    // すべて AC でも、検査で問題が見つかっていれば、止めずにダイアログで知らせる（kp。D-295）
+    if check_failed > 0 {
+        return SampleGate::Unconfirmed;
     }
     SampleGate::Passed { total }
 }
@@ -4365,6 +4376,7 @@ mod tests {
                         unjudged,
                         interrupted,
                         max_elapsed_ms: None,
+                        check_failed: 0,
                     },
                 }
             };
@@ -4388,6 +4400,15 @@ mod tests {
                 &[tested(1000, history::Kind::Test, 3, 2, 0, 1, false)],
                 Some(900)
             ),
+            SampleGate::Unconfirmed
+        );
+        // すべて AC でも、検査で問題が見つかった（D-295）
+        let mut risky = pass.clone();
+        if let Finish::Tested { check_failed, .. } = &mut risky.finish {
+            *check_failed = 1;
+        }
+        assert_eq!(
+            gate(std::slice::from_ref(&risky), Some(900)),
             SampleGate::Unconfirmed
         );
         // 通っていないもの

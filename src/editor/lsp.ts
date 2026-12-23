@@ -24,6 +24,7 @@ import {
   formatDocument,
   hoverTooltips,
   jumpToDefinition,
+  renameSymbol,
   serverCompletion,
   serverDiagnostics,
   type LSPClientExtension,
@@ -35,6 +36,7 @@ import { fromFileContent } from "./fileText";
 import { IdeWorkspace } from "./workspace";
 import { inlayHints, QUIESCENT_EVENT } from "./inlayHints";
 import { semanticTokens } from "./semanticTokens";
+import { requestSignature, signatureHints } from "./signature";
 import { sanitizeDocHTML } from "./sanitize";
 import { isCppPath, isKpPath, isPythonPath } from "./language";
 import { isAppKey, isReadOnlyKey } from "./readOnlyKey";
@@ -187,7 +189,7 @@ const client = new LSPClient({
       log: logLine,
     }),
   sanitizeHTML: sanitizeDocHTML,
-  extensions: [serverDiagnostics(), serverCompletion(), hoverTooltips(), inlayHints(), semanticTokens(), serverStatus],
+  extensions: [serverDiagnostics(), serverCompletion(), hoverTooltips(), inlayHints(), semanticTokens(), signatureHints(), serverStatus],
 });
 
 // 起動 1 回分の接続
@@ -477,6 +479,27 @@ export function goToDefinition() {
   if (lastView) {
     jumpToDefinition(lastView);
   }
+}
+
+// 引数のヒント（⇧⌘Space。D-297）
+export function showSignature() {
+  if (lastView) {
+    requestSignature(lastView);
+  }
+}
+
+// 名前の変更（F2。D-297）。kp だけ。kp は 1 つのファイルで完結し、kpc が意味の変わらないことを確かめてから返す。
+// ほかの言語では、ライブラリが開いていないファイルの変更を捨てるので、一部だけ変わるおそれがある
+export function renameAtCursor() {
+  const view = lastView;
+  if (!view || !LSPPlugin.get(view)) {
+    return;
+  }
+  if (shownKey === null || !isKpPath(shownKey)) {
+    logLine("名前の変更（F2）は、kp のファイルだけで使えます");
+    return;
+  }
+  renameSymbol(view);
 }
 
 // 参照検索（⇧F12）に出す、今のファイル以外のファイルの数の上限

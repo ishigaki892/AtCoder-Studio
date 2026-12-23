@@ -241,6 +241,17 @@ pub fn build_args_for(
     )
 }
 
+// kp の検査付きの実行（Phase 54。D-294）のビルドの引数。提出用と同じ -O2 のまま、標準ライブラリの検査を足す。
+// kpc の検査が入ると再帰 1 段のスタックが増え、提出用では動く深さでも落ちることがあるので、スタックを 512 MiB に広げる
+pub fn checked_build_args(source: &str, output: &Path, settings: &CppSettings) -> Vec<String> {
+    let mut args = build_args_for(true, source, output, settings);
+    args.extend(["-g".into(), "-D_GLIBCXX_DEBUG".into()]);
+    if cfg!(target_os = "macos") {
+        args.push("-Wl,-stack_size,0x20000000".into());
+    }
+    args
+}
+
 fn build_args_with(
     release: bool,
     output: &Path,

@@ -6,6 +6,8 @@ export type RunState =
   | "idle"
   | "running"
   | "testing"
+  // 実行時の検査付きでテストしている（kp。Phase 54。D-294）
+  | "checking"
   | "randomTesting"
   | "interactiveTesting"
   // 計算量を測っている（Phase 45。D-270）
@@ -51,6 +53,7 @@ export function runButtons(
 ): {
   run: ButtonView;
   test: ButtonView;
+  check: ButtonView;
   random: ButtonView;
   interactive: ButtonView;
   complexity: ButtonView;
@@ -64,6 +67,10 @@ export function runButtons(
     test: {
       label: active === "testing" ? "停止" : "サンプルテスト",
       disabledReason: active === "testing" ? null : BUSY,
+    },
+    check: {
+      label: active === "checking" ? "停止" : "検査付きで実行",
+      disabledReason: active === "checking" ? null : BUSY,
     },
     random: {
       label: active === "randomTesting" ? "停止" : "ランダムテスト",
@@ -95,6 +102,7 @@ export function runButtons(
   return {
     run: { label: "実行", disabledReason: reason },
     test: { label: "サンプルテスト", disabledReason: reason },
+    check: { label: "検査付きで実行", disabledReason: reason },
     random: { label: "ランダムテスト", disabledReason: reason },
     interactive: { label: "対話テスト", disabledReason: reason },
     complexity: { label: "計算量", disabledReason: reason },

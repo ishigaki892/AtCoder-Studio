@@ -12,6 +12,9 @@ export type Command =
   | "goToDefinition"
   | "findReferences"
   | "formatDocument"
+  // 名前の変更と引数のヒント（Phase 56。D-297）
+  | "renameSymbol"
+  | "showSignature"
   | "debug"
   | "toggleBreakpoint"
   | "stepOver"
@@ -44,6 +47,8 @@ const ALL_COMMANDS: Command[] = [
   "goToDefinition",
   "findReferences",
   "formatDocument",
+  "renameSymbol",
+  "showSignature",
   "debug",
   "toggleBreakpoint",
   "stepOver",
@@ -73,6 +78,8 @@ export const COMMAND_LABELS: Record<Command, string> = {
   goToDefinition: "定義へジャンプ",
   findReferences: "参照検索",
   formatDocument: "整形",
+  renameSymbol: "名前の変更（kp）",
+  showSignature: "引数のヒント",
   debug: "デバッグ・続行",
   toggleBreakpoint: "ブレークポイント",
   stepOver: "ステップオーバー",
@@ -118,6 +125,9 @@ const ALL_DEFAULT_KEY_BINDINGS: KeyBinding[] = [
   { command: "findReferences", key: "f12", meta: false, ctrl: false, alt: false, shift: true },
   // ⇧⌥F：整形（Phase 3b-2 作業 6。D-133）。rust-analyzer が rustfmt を呼ぶので、LSP につながっていなければ何もしない
   { command: "formatDocument", key: "f", meta: false, ctrl: false, alt: true, shift: true },
+  // F2：名前の変更（kp だけ）、⇧⌘Space：引数のヒント（Phase 56。D-297）
+  { command: "renameSymbol", key: "f2", meta: false, ctrl: false, alt: false, shift: false },
+  { command: "showSignature", key: " ", meta: true, ctrl: false, alt: false, shift: true },
   // F5：デバッグの開始・続行（止まっていなければ一時停止）、F9：カーソルの行のブレークポイント、
   // F10：ステップオーバー、F11：ステップイン、⇧F11：ステップアウト（Phase 5 作業 2。D-146 2.5）。停止は ⌘.
   { command: "debug", key: "f5", meta: false, ctrl: false, alt: false, shift: false },

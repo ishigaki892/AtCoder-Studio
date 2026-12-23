@@ -459,6 +459,7 @@ function SettingsEditor(props: Props) {
     ui: hit("設定の画面", "editor.settingsUi", "設定1", "設定2", "VS Code", "ダイアログ", "表示"),
     keys: COMMANDS.some(commandShown),
     buttons: ONLINE && hit("見出しに並べるボタン", "problem.buttons", "問題文", ...PROBLEM_BUTTONS.map((b) => b.label)),
+    kpCheck: hit("サンプルテストで検査もする（kp）", "problem.kpCheck", "検査", "範囲外", "オーバーフロー", "kp", "競プロ専用言語", "サンプルテスト", "問題文"),
     language: hit("問題を作るときの言語", "problem.language", "Rust", "C++", "Python", PROBLEM_SECTION_LABEL),
     fillInput: ONLINE && hit("input! を入れておく", "problem.fillInput", "入力のコード", "問題文"),
     mainLoop: ONLINE && hit("main() に for も書く", "problem.mainLoop", "テストケースが複数", "問題文"),
@@ -496,7 +497,7 @@ function SettingsEditor(props: Props) {
     view: show.rainbow || show.lens || show.crumbs || show.editorSize || show.problemSize || show.ui,
     keys: show.keys,
     colors: colorGroups.some((g) => g.shown),
-    problem: show.buttons || show.language || show.fillInput || show.mainLoop || show.pythonLowercase || show.kpLowercase || show.timer,
+    problem: show.kpCheck || show.buttons || show.language || show.fillInput || show.mainLoop || show.pythonLowercase || show.kpLowercase || show.timer,
     submit: show.testFirst || show.confirm,
     notify: show.judge || show.start,
     past: show.user,
@@ -834,6 +835,15 @@ function SettingsEditor(props: Props) {
               label="kp の入力のコードの変数を小文字にする（N → n、S_X → s_x。予約語・組み込みと同じになる名前は末尾に _）"
               checked={problemDraft.kpLowercase}
               onChange={(on) => change(setProblemDraft, (c) => ({ ...c, kpLowercase: on }))}
+            />
+          )}
+          {show.kpCheck && (
+            <CheckItem
+              title="kp のサンプルテストの検査"
+              jsonKey="problem.kpCheck"
+              label="サンプルテストで検査もする（判定のあとに、範囲外・オーバーフローなどの検査を付けてもう一度動かし、問題のある行と理由を出す）"
+              checked={problemDraft.kpCheck}
+              onChange={(on) => change(setProblemDraft, (c) => ({ ...c, kpCheck: on }))}
             />
           )}
           {show.timer && (

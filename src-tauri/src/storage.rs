@@ -136,6 +136,9 @@ fn all_default_key_bindings() -> Vec<KeyBinding> {
         binding("findReferences", "f12", (false, false, true)),
         // Phase 3b-2 作業 6（D-133）：⇧⌥F 整形
         binding("formatDocument", "f", (false, true, true)),
+        // Phase 56（D-297）：F2 名前の変更（kp だけ）、⇧⌘Space 引数のヒント
+        binding("renameSymbol", "f2", (false, false, false)),
+        binding("showSignature", " ", (true, false, true)),
         // Phase 5 作業 2（D-146 2.5）：F5 デバッグの開始・続行、F9 ブレークポイント、F10 ステップオーバー、
         // F11 ステップイン、⇧F11 ステップアウト
         binding("debug", "f5", (false, false, false)),
@@ -383,6 +386,8 @@ pub struct ProblemSettings {
     pub python_lowercase: bool,
     // kp の入力のコードの変数の名前を小文字にする（D-288。既定はオフ＝問題文のまま）
     pub kp_lowercase: bool,
+    // kp のサンプルテストで、実行時の検査もするか（D-295。既定はオン）
+    pub kp_check: bool,
 }
 
 impl ProblemSettings {
@@ -419,6 +424,7 @@ impl Default for ProblemSettings {
             timer: true,
             python_lowercase: false,
             kp_lowercase: false,
+            kp_check: true,
         }
     }
 }
@@ -455,6 +461,7 @@ fn parse_problem_settings(value: &Value, problems: &mut Vec<String>) -> ProblemS
         ("timer", &mut settings.timer),
         ("pythonLowercase", &mut settings.python_lowercase),
         ("kpLowercase", &mut settings.kp_lowercase),
+        ("kpCheck", &mut settings.kp_check),
     ] {
         match section.get(key) {
             None => {}
@@ -1037,6 +1044,7 @@ pub fn write_settings(
         "timer": problem_settings.timer,
         "pythonLowercase": problem_settings.python_lowercase,
         "kpLowercase": problem_settings.kp_lowercase,
+        "kpCheck": problem_settings.kp_check,
     });
     // 読むときと同じ決まりで確かめる（画面が確かめたものでも、範囲の外の値・知らない名前などは書かない）
     let checked = serde_json::json!({
@@ -1131,6 +1139,7 @@ pub fn write_default_settings(dir: &Path) -> Result<(), String> {
             "language": "rust",
             "pythonLowercase": false,
             "kpLowercase": false,
+            "kpCheck": true,
         },
         "submit": { "testBeforeSubmit": true, "confirmDialog": true },
         "notify": { "judge": false, "contestStart": false },
@@ -2035,7 +2044,7 @@ mod tests {
         // 知らない名前・重なりは使わず、知らない名前は知らせる。並びは書いた順のまま読む
         fs::write(
             dir.0.join(SETTINGS_FILE),
-            r#"{"version": 1, "problem": {"fontSize": 15, "buttons": ["refresh", "nope", "refresh", "openPage"], "mainLoop": true, "fillInput": true, "language": "cpp", "timer": false, "pythonLowercase": true, "kpLowercase": true}}"#,
+            r#"{"version": 1, "problem": {"fontSize": 15, "buttons": ["refresh", "nope", "refresh", "openPage"], "mainLoop": true, "fillInput": true, "language": "cpp", "timer": false, "pythonLowercase": true, "kpLowercase": true, "kpCheck": false}}"#,
         )
         .unwrap();
         let loaded = load();
@@ -2049,6 +2058,7 @@ mod tests {
                 timer: false,
                 python_lowercase: true,
                 kp_lowercase: true,
+                kp_check: false,
             }
         );
         assert_eq!(loaded.appearance.problem_font_size, 15);
@@ -2088,6 +2098,7 @@ mod tests {
             timer: false,
             python_lowercase: true,
             kp_lowercase: true,
+            kp_check: false,
         };
         write_settings(
             &dir.0,

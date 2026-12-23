@@ -102,6 +102,8 @@ export type ProblemSettings = {
   pythonLowercase: boolean;
   // kp の入力のコードの変数の名前を小文字にする（D-288。既定はオフ＝問題文のまま）
   kpLowercase: boolean;
+  // kp のサンプルテストで、実行時の検査もする（D-295。既定はオン）
+  kpCheck: boolean;
 };
 
 // 選べる言語と、画面に出す名前（D-208）
@@ -135,6 +137,7 @@ export const DEFAULT_PROBLEM_SETTINGS: ProblemSettings = {
   timer: true,
   pythonLowercase: false,
   kpLowercase: false,
+  kpCheck: true,
 };
 
 // settings.json の python の欄（Phase 19。D-221）。パスが空なら探す。設定の画面は処理系だけを変える

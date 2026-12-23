@@ -1,10 +1,12 @@
 import ComplexityView from "./ComplexityView";
 import type { ComplexityStep, Measured } from "../ipc/run";
 import { useState } from "react";
-import type { CaseResult, Interaction, Verdict } from "../ipc/run";
+import type { CaseResult, Inspection, Interaction, RuntimeError, Verdict } from "../ipc/run";
 import { failedNames } from "./testCases";
 import { isDebuggableCase } from "./debugView";
+import { wordsChange } from "./runLog";
 import { verdictClass } from "./verdict";
+import { LocationButton, LocationText, type OpenLocation } from "./LocationText";
 
 // テスト結果のタブ（Phase 2 作業 5）。ローカルの比較であることを常に示す（D-094）
 
@@ -23,6 +25,10 @@ export type TestState = {
   complexity?: { steps: ComplexityStep[]; result: Measured | null };
   // ランダムテストの今の回（実行中だけ入る）
   progress: { index: number; total: number; seed: number } | null;
+  // 失敗を見つけたあと、より小さい反例を探している間だけ入る（D-296）
+  shrinking: { seed: number; firstWords: number; words: number } | null;
+  // サンプルテストに続けて検査している間だけ入る（kp。D-295）。name は今のケース（準備の間は null）
+  inspecting: { name: string | null } | null;
 };
 
 // 判定の表示（D-140。ユーザーの判断、2026-10-23）。AC・WA・RE・TLE・MLE・OLE・CE は略語で示し
@@ -68,12 +74,23 @@ function VerdictBadge({ code }: { code: string }) {
   return <span className={`verdict-badge ${verdictClass(code)}`}>{code}</span>;
 }
 
-function VerdictText({ verdict }: { verdict: Verdict }) {
-  const view = verdictView(verdict);
+function VerdictText({ result }: { result: CaseResult }) {
+  const view = verdictView(result.verdict);
+  if (result.runtimeError) {
+    view.text = `実行時エラー[${result.runtimeError.code}]`;
+  } else if (result.checked && result.verdict.kind === "timedOut") {
+    // 問題の時間の制限ではなく、IDE の上限で止めている（D-294）
+    view.text = "10 秒で終わらないので止めました";
+  }
   return (
     <span className="case-verdict">
       {view.code && <VerdictBadge code={view.code} />}
       {view.text && <span className="case-verdict-text">{view.text}</span>}
+      {result.checked && (
+        <span className="case-checked" title="範囲外・オーバーフローなどの検査を付けて動かした結果です">
+          検査付き
+        </span>
+      )}
     </span>
   );
 }
@@ -149,6 +166,10 @@ type RunProps = {
   onRunCases: (names: string[]) => void;
   // そのケースの .in を標準入力にしてデバッグする（Phase 5 作業 3。D-146 2.4）
   onDebugCase: (name: string) => void;
+  // 標準エラーなどの場所（main.kp:5:10）を開く
+  onOpenLocation: OpenLocation;
+  // そのケースを、実行時の検査付きで実行する（kp。Phase 54。D-294）。kp の結果でなければ null（ボタンを出さない）
+  onCheckCase: ((name: string) => void) | null;
   // そのケースの入力で、行ごとの実行回数を測る（kp。Phase 53。D-290）。kp の結果でなければ null（ボタンを出さない）
   onProfileCase: ((name: string) => void) | null;
   // そのケースの入力で、watch の変数の移り変わりを見る（kp。Phase 53。D-291）。kp の結果でなければ null
@@ -226,12 +247,44 @@ function CaseColumns({ result }: { result: CaseResult }) {
   );
 }
 
+// 検査が止めた行と理由。行の番号を押すと、その場所へ移る（D-294）
+function ErrorPlace({ error, onOpen }: { error: RuntimeError; onOpen: OpenLocation }) {
+  return (
+    <>
+      <LocationButton location={{ file: "main.kp", line: error.line, column: error.column }} onOpen={onOpen}>
+        {`${error.line} 行目`}
+      </LocationButton>
+      {`：${error.message}`}
+    </>
+  );
+}
+
+// サンプルテストに続けて行った検査の結果（D-295）。問題がなければ何も出さない
+function InspectionNote({ inspection, onOpen }: { inspection: Inspection; onOpen: OpenLocation }) {
+  if (inspection.kind === "passed") {
+    return null;
+  }
+  if (inspection.kind === "unclear") {
+    return <div className="case-reason test-note">{`検査は最後までできませんでした：${inspection.reason}`}</div>;
+  }
+  return (
+    <div className="case-reason">
+      <span className="case-found" title="範囲外・オーバーフローなどの検査を付けて、同じ入力で動かした結果です">
+        検査で問題あり
+      </span>
+      {inspection.error ? <ErrorPlace error={inspection.error} onOpen={onOpen} /> : inspection.reason}
+    </div>
+  );
+}
+
 function CaseView({
   result,
   running,
   blocked,
   onRunCases,
   onDebugCase,
+  onOpenLocation,
+  onCheckCase,
   onProfileCase,
   onTraceCase,
   onSaveExpected,
@@ -240,6 +293,13 @@ function CaseView({
   const failed = !["accepted", "unjudged", "notRun"].includes(result.verdict.kind);
   const [open, setOpen] = useState(failed || result.verdict.kind === "unjudged");
   const canOpen = result.verdict.kind !== "notRun" && !running;
+  // 検査なしの kp が RE・WA のときは、検査付きの実行を案内する（D-294）
+  const suggestCheck =
+    onCheckCase !== null &&
+    !running &&
+    !result.checked &&
+    isDebuggableCase(result.name) &&
+    (result.verdict.kind === "runtimeError" || result.verdict.kind === "wrongAnswer");
   // 保存できない理由：実行できない状態の理由が先、なければこのケースの出力の理由
   const saveBlocked = blocked ?? result.saveBlocked;
   const runBlocked =
@@ -258,7 +318,7 @@ function CaseView({
           {running ? (
             <span className="case-verdict">実行中…</span>
           ) : (
-            <VerdictText verdict={result.verdict} />
+            <VerdictText result={result} />
           )}
           {!running && measured(result) && <span className="case-time">{measured(result)}</span>}
         </button>
@@ -289,6 +349,21 @@ function CaseView({
             }}
           >
             このケースをデバッグ
+          </button>
+        )}
+        {onCheckCase && isDebuggableCase(result.name) && (
+          <button
+            type="button"
+            className="case-action"
+            aria-disabled={blocked !== null}
+            title={blocked ?? "このケースを、範囲外・オーバーフローなどの検査を付けて動かし、止まった行と理由を出します"}
+            onClick={() => {
+              if (blocked === null) {
+                onCheckCase(result.name);
+              }
+            }}
+          >
+            検査付きで実行
           </button>
         )}
         {onProfileCase && isDebuggableCase(result.name) && (
@@ -333,6 +408,17 @@ function CaseView({
           </button>
         )}
       </div>
+      {!running && result.runtimeError && (
+        <div className="case-reason">
+          <ErrorPlace error={result.runtimeError} onOpen={onOpenLocation} />
+        </div>
+      )}
+      {!running && result.inspection && (
+        <InspectionNote inspection={result.inspection} onOpen={onOpenLocation} />
+      )}
+      {suggestCheck && (
+        <div className="case-reason test-note">「検査付きで実行」で、原因の行が分かることがあります</div>
+      )}
       {open && canOpen && (
         <div className="case-body">
           {result.interaction ? (
@@ -360,7 +446,9 @@ function CaseView({
               {result.stderr && (
                 <>
                   <div className="case-label">標準エラー</div>
-                  <pre className="case-text">{result.stderr}</pre>
+                  <pre className="case-text">
+                    <LocationText text={result.stderr} onOpen={onOpenLocation} />
+                  </pre>
                 </>
               )}
             </>
@@ -498,6 +586,8 @@ function TestResults({
   blocked,
   onRunCases,
   onDebugCase,
+  onOpenLocation,
+  onCheckCase,
   onProfileCase,
   onTraceCase,
   onSaveExpected,
@@ -553,6 +643,17 @@ function TestResults({
           {`${state.progress.index} / ${state.progress.total} 回目（seed ${state.progress.seed}）を実行中…`}
         </div>
       )}
+      {state.shrinking && (
+        <div className="test-summary">
+          {`合わない入力を見つけました。より小さい反例を探しています…（${wordsChange(state.shrinking)}、seed ${state.shrinking.seed}）`}
+          <div className="test-note">最大 10 秒。「停止」を押すと、ここまでのいちばん小さいものを保存します</div>
+        </div>
+      )}
+      {state.inspecting && (
+        <div className="test-summary">
+          {`続けて検査しています…（${state.inspecting.name ?? "ビルド中"}）`}
+        </div>
+      )}
       {notice && <div className="test-notice">{notice}</div>}
       {/* ランダムテストでは、失敗は 1 件だけなので、そのケースの「このケースだけ実行」で足りる */}
       {!random && (
@@ -577,12 +678,14 @@ function TestResults({
         {state.cases.map((result) => (
           <CaseView
             // 入れ替わったケースは、開閉の状態を引き継がず、新しい結果で開き直す
-            key={`${result.name}:${result.verdict.kind}:${result.elapsedMs}`}
+            key={`${result.name}:${result.verdict.kind}:${result.elapsedMs}:${result.checked}`}
             result={result}
             running={state.running === result.name}
             blocked={blocked}
             onRunCases={onRunCases}
             onDebugCase={onDebugCase}
+            onOpenLocation={onOpenLocation}
+            onCheckCase={onCheckCase}
             onProfileCase={onProfileCase}
             onTraceCase={onTraceCase}
             onSaveExpected={onSaveExpected}

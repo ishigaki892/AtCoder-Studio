@@ -3,7 +3,7 @@
 import { StateEffect, StateField, type EditorState } from "@codemirror/state";
 import { Decoration, EditorView, WidgetType, type DecorationSet } from "@codemirror/view";
 
-export type LensId = "random" | "interactive" | "complexity" | "profile" | "cpp";
+export type LensId = "check" | "random" | "interactive" | "complexity" | "profile" | "cpp";
 export type LensItem = {
   id: LensId;
   label: string;

@@ -269,6 +269,9 @@ fn run_case(
             .solution
             .max_rss_bytes
             .map(|bytes| bytes.div_ceil(1024)),
+        checked: false,
+        runtime_error: None,
+        inspection: None,
         interaction: Some(Interaction {
             turns,
             turns_omitted,
@@ -294,6 +297,9 @@ fn not_run(name: &str) -> CaseResult {
         save_blocked: Some("実行していないので保存できません".to_string()),
         memory_kib: None,
         interaction: None,
+        checked: false,
+        runtime_error: None,
+        inspection: None,
     }
 }
 
