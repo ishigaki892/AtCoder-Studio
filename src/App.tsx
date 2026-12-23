@@ -170,6 +170,7 @@ import {
   atcoderSession,
   atcoderSubmissions,
   atcoderSubmit,
+  passedSampleTest,
   contestStandings,
   onSession,
   onSubmission,
@@ -1153,15 +1154,63 @@ function App() {
       return;
     }
     // 提出の前のサンプルテスト（D-162）。テスト結果のタブに出る。通ったかは Rust 側が実行履歴で確かめ、
-    // 通っていなければ送らない（ケースがなければ、テストをせずに確認のダイアログを出す）
-    if (submitSettings.testBeforeSubmit) {
-      await handleStart("test");
-      if (stopRequestedRef.current) {
-        showSubmissions();
-        setSubmitNotice({ kind: "error", message: "サンプルテストを止めたので、提出しませんでした" });
-        return;
-      }
+    // 通っていなければ送らない（ケースがなければ、テストをせずに確認のダイアログを出す）。
+    // 前回のテストがすべて AC で、そのあと何も変わっていなければ省く（D-298）
+    const skipped = submitSettings.testBeforeSubmit && (await canSkipTest(runOn));
+    if (submitSettings.testBeforeSubmit && !skipped && !(await testBeforeSubmit())) {
+      return;
     }
+    // 省いたあと、送る直前の確かめで変わっていると分かったら（展開したヘッダーなど）、テストしてからもう一度送る
+    if ((await sendSubmission(runOn, problem, skipped)) === "needsTest" && (await testBeforeSubmit())) {
+      await sendSubmission(runOn, problem, false);
+    }
+  }
+
+  // 前回のサンプルテストから何も変わっていないか。保存してから、Rust 側が実行履歴と更新日時で確かめる。
+  // 保存・確かめに失敗したら、省かない（続くテストか提出が、理由を出す）
+  async function canSkipTest(runOn: Target): Promise<boolean> {
+    sendingRef.current = true;
+    setSending(true);
+    try {
+      const passed = (await tabs.saveAll()) ? await passedSampleTest(runOn) : null;
+      if (passed === null) {
+        return false;
+      }
+      setRunLog((log) =>
+        appendLog(
+          log ?? [],
+          "info",
+          `\n前回のサンプルテスト（${passed.time}、全 ${passed.total} 件 AC）から変わっていないので、テストを省きました\n`,
+        ),
+      );
+      return true;
+    } catch {
+      return false;
+    } finally {
+      sendingRef.current = false;
+      setSending(false);
+    }
+  }
+
+  // 提出の前のサンプルテストを動かす。止めた・始められなかったときは false（提出しない）
+  async function testBeforeSubmit(): Promise<boolean> {
+    // 確かめている間に別の処理が始まっていたら、それを止めないように（handleStart は、実行中なら停止になる）
+    if (runningRef.current) {
+      showSubmissions();
+      setSubmitNotice({ kind: "error", message: "別の処理を実行中なので、提出しませんでした" });
+      return false;
+    }
+    await handleStart("test");
+    if (stopRequestedRef.current) {
+      showSubmissions();
+      setSubmitNotice({ kind: "error", message: "サンプルテストを止めたので、提出しませんでした" });
+      return false;
+    }
+    return true;
+  }
+
+  // Rust 側に提出を頼み、結果を出す。テストが要ると分かったときだけ "needsTest" を返す
+  async function sendSubmission(runOn: Target, problem: ProblemId, testSkipped: boolean): Promise<"needsTest" | null> {
     sendingRef.current = true;
     setSending(true);
     setSubmitNotice(null);
@@ -1170,9 +1219,12 @@ function App() {
     try {
       if (!(await tabs.saveAll())) {
         setSubmitNotice({ kind: "error", message: "保存できなかったファイルがあるので、送りませんでした" });
-        return;
+        return null;
       }
-      const outcome = await atcoderSubmit(runOn, problem);
+      const outcome = await atcoderSubmit(runOn, problem, testSkipped);
+      if (outcome.kind === "needsTest") {
+        return "needsTest";
+      }
       if (outcome.kind === "sent") {
         setSubmissions((list) => upsertSubmission(list, outcome.submission));
         if (outcome.dialogSkipped !== undefined) {
@@ -1192,6 +1244,7 @@ function App() {
       sendingRef.current = false;
       setSending(false);
     }
+    return null;
   }
 
   // 「コードをコピーして公式の提出ページを開く」（期間の外・送らなかったとき。D-148 §2.5）。

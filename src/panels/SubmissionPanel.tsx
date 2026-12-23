@@ -7,7 +7,7 @@ import { verdictClass } from "./verdict";
 
 // 送らなかったときの知らせ。problem は「コードをコピーして公式の提出ページを開く」に使う
 export type SubmitNotice =
-  | { kind: "outcome"; outcome: Exclude<SubmitOutcome, { kind: "sent" }>; problem: ProblemId }
+  | { kind: "outcome"; outcome: Exclude<SubmitOutcome, { kind: "sent" | "needsTest" }>; problem: ProblemId }
   | { kind: "error"; message: string };
 
 type Props = {

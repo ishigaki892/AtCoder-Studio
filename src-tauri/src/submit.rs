@@ -744,6 +744,17 @@ fn related_files(language: Language, source_path: &Path, source: &str) -> Vec<Pa
     }
 }
 
+// ファイルの更新日時（UNIX 時間のミリ秒）
+fn modified_ms(path: &Path) -> Option<u64> {
+    std::fs::metadata(path)
+        .ok()?
+        .modified()
+        .ok()?
+        .duration_since(UNIX_EPOCH)
+        .ok()
+        .map(|modified| modified.as_millis() as u64)
+}
+
 // ソースと一緒に変わりうるファイル（related_files と、展開したヘッダー〔extra。D-248〕）のうち、いちばん新しい更新日時（ミリ秒）。
 // ソースの更新日時を読めなければ None（変わったものとして扱う）
 fn sources_modified_ms(
@@ -752,15 +763,6 @@ fn sources_modified_ms(
     source: &str,
     extra: &[PathBuf],
 ) -> Option<u64> {
-    let modified_ms = |path: &Path| {
-        std::fs::metadata(path)
-            .ok()?
-            .modified()
-            .ok()?
-            .duration_since(UNIX_EPOCH)
-            .ok()
-            .map(|modified| modified.as_millis() as u64)
-    };
     let main = modified_ms(source_path)?;
     Some(
         related_files(language, source_path, source)
@@ -1299,6 +1301,9 @@ pub enum SubmitOutcome {
         warnings: Vec<String>,
         submit_url: String,
     },
+    // テストを省いて進んだが、送る直前の確かめで通っていなかった（展開したヘッダーが変わったなど）。
+    // 送らない。画面がサンプルテストを動かして、やり直す（D-298）
+    NeedsTest,
     // ダイアログで「キャンセル」
     Cancelled,
     // 送った（受け付けられなかったときも含む。submission.state を見る）。dialog_skipped は、確認のダイアログを
@@ -1945,6 +1950,52 @@ pub fn sample_gate(
     SampleGate::Passed { total }
 }
 
+// 提出の前のサンプルテストを省けるときの、前回のテスト（D-298）
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct PassedTest {
+    pub total: usize,
+    // 例：10/26 20:12
+    pub time: String,
+}
+
+// 提出の前のサンプルテストを省けるか（D-298）。最後のサンプルテストがすべて AC で（sample_gate の Passed）、
+// そのあとソースもテストケースも変わっていないときだけ。分からないときは省かない。
+// ここで見るのは、すぐに分かるファイルだけ（related_files）。展開したヘッダーなどは、送る直前の sample_gate で見る
+pub fn passed_test(
+    entries: &[history::EntryView],
+    target: &Target,
+    source_path: &Path,
+    test_dir: &Path,
+) -> Option<PassedTest> {
+    let source = std::fs::read_to_string(source_path).ok()?;
+    let modified = sources_modified_ms(target.language, source_path, &source, &[])?
+        .max(tests_modified_ms(test_dir)?);
+    let cases = crate::run::test_cases(test_dir).len();
+    match sample_gate(entries, target, Some(modified), cases > 0) {
+        SampleGate::Passed { total } if total == cases => {
+            let entry = entries.iter().find(|entry| {
+                entry.package == target.package
+                    && entry.bin == target.bin
+                    && entry.kind == history::Kind::Test
+            })?;
+            Some(PassedTest {
+                total,
+                time: local_time(entry.time_ms),
+            })
+        }
+        _ => None,
+    }
+}
+
+// テストのフォルダ（追加・削除で変わる）と、その中のファイル（ケースと compare.json）のうち、いちばん新しい更新日時（ミリ秒）
+fn tests_modified_ms(test_dir: &Path) -> Option<u64> {
+    let mut latest = modified_ms(test_dir)?;
+    for entry in std::fs::read_dir(test_dir).ok()? {
+        latest = latest.max(modified_ms(&entry.ok()?.path())?);
+    }
+    Some(latest)
+}
+
 // 確認のダイアログを省くか（D-162）。省くなら、サンプルテストのケースの数。
 // 提出の前の検査の注意（別の問題のファイルかもしれない・別ファイルの mod・ジャッジにないクレートなど）があるときは、
 // 省かない（Phase 10 作業 2。D-165）
@@ -1961,6 +2012,8 @@ fn dialog_skip(gate: &SampleGate, settings: &SubmitSettings, warnings: &[String]
 pub struct SubmitChecks {
     pub settings: SubmitSettings,
     pub has_cases: bool,
+    // 画面が、提出の前のサンプルテストを省いた（D-298）。通っていなければ、断らずにテストに回す
+    pub test_skipped: bool,
 }
 
 // 「提出」を押したとき（commands.rs から、メインスレッドの外で呼ぶ）
@@ -2005,6 +2058,9 @@ pub fn submit<R: Runtime>(
     if let SampleGate::Failed { reason } = &gate
         && checks.settings.test_before_submit
     {
+        if checks.test_skipped {
+            return Ok(SubmitOutcome::NeedsTest);
+        }
         return Ok(SubmitOutcome::Refused {
             reason: format!("サンプルテストが通っていないので、提出しません（{reason}）"),
             file: prepared.file.clone(),
@@ -4454,6 +4510,98 @@ mod tests {
             gate(&[run, pass], Some(1000)),
             SampleGate::Passed { total: 3 }
         );
+    }
+
+    #[test]
+    fn skips_the_test_only_when_nothing_changed_since_it_passed() {
+        let dir = std::env::temp_dir().join(format!("atcoder-studio-skip-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let tests = dir.join("test");
+        std::fs::create_dir_all(&tests).unwrap();
+        let touch = |path: &Path, ms: u64| {
+            std::fs::File::open(path)
+                .unwrap()
+                .set_modified(UNIX_EPOCH + std::time::Duration::from_millis(ms))
+                .unwrap();
+        };
+        let source = dir.join("main.cpp");
+        let header = dir.join("lib.hpp");
+        std::fs::write(&source, "#include \"lib.hpp\"\nint main() {}\n").unwrap();
+        std::fs::write(&header, "").unwrap();
+        for name in ["sample-1.in", "sample-1.out", "compare.json"] {
+            std::fs::write(tests.join(name), "").unwrap();
+        }
+        let reset = || {
+            for path in [
+                source.clone(),
+                header.clone(),
+                tests.join("sample-1.in"),
+                tests.join("sample-1.out"),
+                tests.join("compare.json"),
+                tests.clone(),
+            ] {
+                touch(&path, 1_000);
+            }
+        };
+        reset();
+        let target = Target {
+            package: "abc480_a".to_string(),
+            bin: "main".to_string(),
+            language: Language::Cpp,
+        };
+        let entry = |accepted: usize, check_failed: usize| history::EntryView {
+            time_ms: 2_000,
+            package: "abc480_a".to_string(),
+            bin: "main".to_string(),
+            kind: history::Kind::Test,
+            finish: Finish::Tested {
+                total: 1,
+                accepted,
+                failed: 1 - accepted,
+                unjudged: 0,
+                interrupted: false,
+                max_elapsed_ms: None,
+                check_failed,
+            },
+        };
+        let pass = [entry(1, 0)];
+        let skip = |entries: &[history::EntryView]| passed_test(entries, &target, &source, &tests);
+        assert_eq!(skip(&pass).map(|test| test.total), Some(1));
+        // まだテストしていない・AC でない・検査で問題が見つかった
+        assert_eq!(skip(&[]), None);
+        assert_eq!(skip(&[entry(0, 0)]), None);
+        assert_eq!(skip(&[entry(1, 1)]), None);
+        // ソース・自作のヘッダー・ケース・比較の設定のどれかが、テストのあとで変わった
+        for path in [
+            source.clone(),
+            header.clone(),
+            tests.join("sample-1.in"),
+            tests.join("sample-1.out"),
+            tests.join("compare.json"),
+        ] {
+            touch(&path, 3_000);
+            assert_eq!(skip(&pass), None, "{}", path.display());
+            reset();
+        }
+        // ケースが増えた（フォルダの更新日時が変わる）
+        std::fs::write(tests.join("sample-2.in"), "").unwrap();
+        assert_eq!(skip(&pass), None);
+        // 更新日時が古いままでも、ケースの数が違えば省かない
+        touch(&tests.join("sample-2.in"), 1_000);
+        reset();
+        assert_eq!(skip(&pass), None);
+        std::fs::remove_file(tests.join("sample-2.in")).unwrap();
+        reset();
+        assert!(skip(&pass).is_some());
+        // ケースがない・ソースがない
+        std::fs::remove_file(tests.join("sample-1.in")).unwrap();
+        touch(&tests, 1_000);
+        assert_eq!(skip(&pass), None);
+        assert_eq!(
+            passed_test(&pass, &target, &dir.join("none.cpp"), &tests),
+            None
+        );
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

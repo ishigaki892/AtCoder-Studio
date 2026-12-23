@@ -281,6 +281,26 @@ pub fn bin_names(json: &str, dir: &Path) -> Result<Vec<String>, String> {
     target_names(json, dir, "bin")
 }
 
+// バイナリのソースの場所（提出の前のサンプルテストを省けるかの確かめに使う。D-298）
+#[cfg(feature = "online")]
+pub fn bin_source(json: &str, dir: &Path, bin: &str) -> Option<PathBuf> {
+    let metadata: Metadata = serde_json::from_str(json).ok()?;
+    metadata
+        .packages
+        .into_iter()
+        .find(|package| {
+            package
+                .manifest_path
+                .parent()
+                .and_then(|parent| parent.canonicalize().ok())
+                .is_some_and(|parent| parent == dir)
+        })?
+        .targets
+        .into_iter()
+        .find(|target| target.name == bin && target.kind.iter().any(|kind| kind == "bin"))
+        .map(|target| target.src_path)
+}
+
 // パッケージの example の名前の一覧（ランダムテストの生成器・愚直解を探すのに使う。D-143）
 pub fn example_names(json: &str, dir: &Path) -> Result<Vec<String>, String> {
     target_names(json, dir, "example")

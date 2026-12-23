@@ -26,6 +26,7 @@ mod lsp;
 mod menu;
 #[cfg(feature = "online")]
 mod notify;
+mod pch;
 mod problem;
 mod problem_marks;
 mod problem_times;
@@ -254,6 +255,8 @@ pub fn run() {
             commands::atcoder_session,
             #[cfg(feature = "online")]
             commands::atcoder_logout,
+            #[cfg(feature = "online")]
+            commands::passed_sample_test,
             #[cfg(feature = "online")]
             commands::atcoder_submit,
             #[cfg(feature = "online")]

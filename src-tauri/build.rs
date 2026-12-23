@@ -101,6 +101,7 @@ const ONLINE_COMMANDS: &[&str] = &[
     "atcoder_login",
     "atcoder_session",
     "atcoder_logout",
+    "passed_sample_test",
     "atcoder_submit",
     "atcoder_submissions",
     "contest_status",

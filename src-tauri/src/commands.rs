@@ -1056,6 +1056,7 @@ fn cpp_settings_of(app: &AppHandle) -> CppSettings {
         .map(|dir| CppSettings {
             ac_library: cpp::ac_library_dir(&dir),
             library: cpp::library_dir(&dir),
+            precompiled: Some(dir.join(crate::pch::DIR)),
             ..storage::cpp_settings(&dir)
         })
         .unwrap_or_default()
@@ -1953,9 +1954,57 @@ pub async fn atcoder_logout(app: AppHandle) -> Result<SessionView, String> {
     .map_err(|_| "ログアウトできません".to_string())?
 }
 
+// 提出の前のサンプルテストを省けるか（D-298）。最後のサンプルテストがすべて AC で、そのあとソースもテストケースも
+// 変わっていなければ、そのテストを返す。確かめられないときは None（画面がテストを動かす）。何も送らない。
+// cargo metadata を動かすので、信頼していない作業領域では拒否する（D-128）
+#[cfg(feature = "online")]
+#[tauri::command]
+pub async fn passed_sample_test(
+    target: Target,
+    app: AppHandle,
+    workspace: State<'_, Workspace>,
+) -> Result<Option<submit::PassedTest>, String> {
+    let root = workspace.trusted_root()?;
+    let dir = package_dir(&root, &target)?;
+    let app_dir = app_dir(&app)?;
+    tauri::async_runtime::spawn_blocking(move || {
+        let (source, bins) = match target.language {
+            Language::Rust => {
+                let cargo =
+                    toolchain::find_cargo().ok_or_else(|| "cargo が見つかりません".to_string())?;
+                let metadata = toolchain::metadata_json(&cargo, &dir)?;
+                let Some(source) = toolchain::bin_source(&metadata, &dir, &target.bin) else {
+                    return Ok(None);
+                };
+                (source, toolchain::bin_names(&metadata, &dir)?)
+            }
+            Language::Cpp => (dir.join(cpp::SOURCE), vec![cpp::BIN.to_string()]),
+            Language::Python => (
+                dir.join(crate::python::SOURCE),
+                vec![crate::python::BIN.to_string()],
+            ),
+            Language::Kp => (
+                dir.join(crate::kp::SOURCE),
+                vec![crate::kp::BIN.to_string()],
+            ),
+        };
+        let Some(tests) = toolchain::test_dir(&dir, &bins, &target.bin).dir else {
+            return Ok(None);
+        };
+        let Some(workspace) = root.to_str() else {
+            return Ok(None);
+        };
+        let entries = history::entries_for(&app_dir, workspace)?;
+        Ok(submit::passed_test(&entries, &target, &source, &tests))
+    })
+    .await
+    .map_err(|_| "サンプルテストの結果を確かめられません".to_string())?
+}
+
 // AtCoder に提出する（Phase 6 作業 2。D-147・D-148）。開催期間・ログイン・フォームを確かめ、
 // Rust 側の確認のダイアログで「提出する」が選ばれたときだけ送る（画面からは、ダイアログを通らずに送れない）。
 // 送ったら、判定は別のスレッドで追い、イベント atcoder-submission で知らせる。
+// test_skipped は、画面がサンプルテストを省いたか（D-298）。通っていなければ、どちらでも送らない。
 // 提出するのは bin のソースそのまま（D-148）。ソースを読むのに cargo metadata を動かすので、信頼していない作業領域では拒否する（D-128）
 #[cfg(feature = "online")]
 #[tauri::command]
@@ -1963,6 +2012,7 @@ pub async fn atcoder_submit(
     target: Target,
     contest: String,
     task: String,
+    test_skipped: bool,
     app: AppHandle,
     workspace: State<'_, Workspace>,
 ) -> Result<SubmitOutcome, String> {
@@ -2004,7 +2054,7 @@ pub async fn atcoder_submit(
                     .ok()
                     .and_then(|compiler| cpp::version(compiler).ok())
                     .map(|(_, number)| number);
-                let acl: Vec<PathBuf> = cpp_settings.ac_library.iter().cloned().collect();
+                let acl = cpp_settings.judge_dirs();
                 let kpc = crate::kp::find_kpc(&kp_settings)?;
                 (
                     submit::prepare_kp(&root, &dir, &kpc, version.as_deref(), |source| {
@@ -2061,7 +2111,7 @@ pub async fn atcoder_submit(
                     library: cpp_settings.library.as_deref(),
                     ac_library: cpp_settings.ac_library.as_deref(),
                 };
-                let acl: Vec<PathBuf> = cpp_settings.ac_library.iter().cloned().collect();
+                let acl = cpp_settings.judge_dirs();
                 (
                     submit::prepare_cpp(&root, &dir, version.as_deref(), &dirs, |source| {
                         let compiler = compiler.as_ref().map_err(|error| {
@@ -2098,6 +2148,7 @@ pub async fn atcoder_submit(
             submit::SubmitChecks {
                 settings,
                 has_cases,
+                test_skipped,
             },
         )
     })

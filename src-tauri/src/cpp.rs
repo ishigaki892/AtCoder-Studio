@@ -14,6 +14,7 @@ use std::sync::OnceLock;
 use regex::Regex;
 
 use crate::language::Language;
+use crate::pch;
 use crate::run::Diagnostic;
 use crate::toolchain::Target;
 
@@ -41,6 +42,9 @@ pub struct CppSettings {
     // 自作のライブラリのフォルダ（アプリのフォルダの libraries/cpp/。あれば IDE が入れる。D-248）
     #[serde(skip)]
     pub library: Option<PathBuf>,
+    // プリコンパイル済みヘッダーの置き場所（アプリのフォルダの pch/。IDE が入れる。None なら使わない。D-299）
+    #[serde(skip)]
+    pub precompiled: Option<PathBuf>,
 }
 
 impl CppSettings {
@@ -52,7 +56,47 @@ impl CppSettings {
             .cloned()
             .collect()
     }
+
+    // プリコンパイル済みヘッダーを使えるなら、そのフォルダ（-I の最初に渡す）。まだなければ裏で作り始める（D-299）
+    pub fn precompiled_dir(&self, kind: pch::Kind) -> Option<PathBuf> {
+        let root = self.precompiled.as_deref()?;
+        let compiler = find_compiler(self).ok()?;
+        pch::include_dir(root, kind, &compiler, &shared_args(kind))
+    }
+
+    // 提出の前の文法の確かめで -I に渡すフォルダ：ジャッジにある AC Library だけ（と、プリコンパイル済みヘッダー）
+    #[cfg(feature = "online")]
+    pub fn judge_dirs(&self) -> Vec<PathBuf> {
+        let mut dirs: Vec<PathBuf> = self
+            .precompiled_dir(pch::Kind::Release)
+            .into_iter()
+            .collect();
+        dirs.extend(self.ac_library.clone());
+        dirs
+    }
+
+    // ビルドで -I に渡すフォルダ
+    fn build_dirs(&self, kind: Option<pch::Kind>) -> Vec<PathBuf> {
+        let mut dirs: Vec<PathBuf> = kind
+            .and_then(|kind| self.precompiled_dir(kind))
+            .into_iter()
+            .collect();
+        dirs.extend(self.include_dirs());
+        dirs
+    }
 }
+
+// 種類ごとの、-I を除いたコンパイルのオプション（プリコンパイル済みヘッダーは、これが同じときだけ使える。D-299）
+pub fn shared_args(kind: pch::Kind) -> Vec<String> {
+    let mut args = flags_with(true, sdk_path(), &[]);
+    if kind == pch::Kind::Checked {
+        args.extend(CHECKED_ARGS.map(String::from));
+    }
+    args
+}
+
+// kp の検査付きのビルドで足すオプション（D-294）
+const CHECKED_ARGS: [&str; 2] = ["-g", "-D_GLIBCXX_DEBUG"];
 
 // AC Library の置き場所（アプリのフォルダの中。D-206）。この下に atcoder/ を置く
 pub const AC_LIBRARY_DIR: &str = "libraries/ac-library";
@@ -216,13 +260,7 @@ pub fn output_path(dir: &Path, release: bool) -> PathBuf {
 
 // g++ に渡す引数（パッケージのディレクトリで動かす。ソースは main.cpp）。ジャッジに合わせる（D-205）
 pub fn build_args(release: bool, output: &Path, settings: &CppSettings) -> Vec<String> {
-    build_args_with(
-        release,
-        output,
-        SOURCE,
-        sdk_path(),
-        &settings.include_dirs(),
-    )
+    build_args_for(release, SOURCE, output, settings)
 }
 
 // example（source はパッケージからの相対パス。`examples/gen.cpp` など）を、提出用と同じ引数でビルドする（D-212）
@@ -237,15 +275,22 @@ pub fn build_args_for(
         output,
         source,
         sdk_path(),
-        &settings.include_dirs(),
+        // デバッグ用は、オプションが違うので使わない
+        &settings.build_dirs(release.then_some(pch::Kind::Release)),
     )
 }
 
 // kp の検査付きの実行（Phase 54。D-294）のビルドの引数。提出用と同じ -O2 のまま、標準ライブラリの検査を足す。
 // kpc の検査が入ると再帰 1 段のスタックが増え、提出用では動く深さでも落ちることがあるので、スタックを 512 MiB に広げる
 pub fn checked_build_args(source: &str, output: &Path, settings: &CppSettings) -> Vec<String> {
-    let mut args = build_args_for(true, source, output, settings);
-    args.extend(["-g".into(), "-D_GLIBCXX_DEBUG".into()]);
+    let mut args = build_args_with(
+        true,
+        output,
+        source,
+        sdk_path(),
+        &settings.build_dirs(Some(pch::Kind::Checked)),
+    );
+    args.extend(CHECKED_ARGS.map(String::from));
     if cfg!(target_os = "macos") {
         args.push("-Wl,-stack_size,0x20000000".into());
     }

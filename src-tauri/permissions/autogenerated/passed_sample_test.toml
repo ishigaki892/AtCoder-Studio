@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-passed-sample-test"
+description = "Enables the passed_sample_test command without any pre-configured scope."
+commands.allow = ["passed_sample_test"]
+
+[[permission]]
+identifier = "deny-passed-sample-test"
+description = "Denies the passed_sample_test command without any pre-configured scope."
+commands.deny = ["passed_sample_test"]

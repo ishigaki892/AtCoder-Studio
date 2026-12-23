@@ -57,6 +57,8 @@ export type SubmitOutcome =
   | { kind: "outOfPeriod"; start: string; end: string; file: string; warnings: string[]; submitUrl: string }
   | { kind: "notLoggedIn"; message: string; file: string; warnings: string[]; submitUrl: string }
   | { kind: "refused"; reason: string; file: string; warnings: string[]; submitUrl: string }
+  // テストを省いて進んだが、送る直前の確かめで通っていなかった。テストを動かしてやり直す（D-298）
+  | { kind: "needsTest" }
   | { kind: "cancelled" }
   // dialogSkipped は、確認のダイアログを省いたときの、サンプルテストのケースの数（D-162）
   | { kind: "sent"; submission: SubmissionView; dialogSkipped?: number };
@@ -75,12 +77,18 @@ export function atcoderLogout(): Promise<SessionView> {
   return invoke<SessionView>("atcoder_logout");
 }
 
-// 提出する。確認のダイアログは Rust 側が出し、「提出する」のときだけ送る
-export function atcoderSubmit(target: Target, problem: ProblemId): Promise<SubmitOutcome> {
+// 提出の前のサンプルテストを省けるときの、前回のテスト（ケースの数と、手元の時刻）。省けなければ null（D-298）
+export function passedSampleTest(target: Target): Promise<{ total: number; time: string } | null> {
+  return invoke("passed_sample_test", { target });
+}
+
+// 提出する。確認のダイアログは Rust 側が出し、「提出する」のときだけ送る。testSkipped は、サンプルテストを省いたか
+export function atcoderSubmit(target: Target, problem: ProblemId, testSkipped: boolean): Promise<SubmitOutcome> {
   return invoke<SubmitOutcome>("atcoder_submit", {
     target,
     contest: problem.contest,
     task: problem.task,
+    testSkipped,
   });
 }
 
