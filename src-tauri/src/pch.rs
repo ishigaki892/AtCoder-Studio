@@ -21,7 +21,7 @@ pub const DIR: &str = "pch";
 pub enum Kind {
     // 提出用と同じオプション
     Release,
-    // kp の検査付き（D-294）
+    // kp のサンプルテストに続けて行う検査（最適化なし。D-295・D-300）
     Checked,
 }
 

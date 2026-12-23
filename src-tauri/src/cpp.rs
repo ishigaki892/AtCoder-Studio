@@ -88,11 +88,20 @@ impl CppSettings {
 
 // 種類ごとの、-I を除いたコンパイルのオプション（プリコンパイル済みヘッダーは、これが同じときだけ使える。D-299）
 pub fn shared_args(kind: pch::Kind) -> Vec<String> {
-    let mut args = flags_with(true, sdk_path(), &[]);
-    if kind == pch::Kind::Checked {
-        args.extend(CHECKED_ARGS.map(String::from));
+    let args = flags_with(true, sdk_path(), &[]);
+    match kind {
+        pch::Kind::Release => args,
+        pch::Kind::Checked => without_optimization(args)
+            .into_iter()
+            .chain(CHECKED_ARGS.map(String::from))
+            .collect(),
     }
-    args
+}
+
+fn without_optimization(args: Vec<String>) -> Vec<String> {
+    args.into_iter()
+        .map(|arg| if arg == "-O2" { "-O0".into() } else { arg })
+        .collect()
 }
 
 // kp の検査付きのビルドで足すオプション（D-294）
@@ -283,16 +292,21 @@ pub fn build_args_for(
 // kp の検査付きの実行（Phase 54。D-294）のビルドの引数。提出用と同じ -O2 のまま、標準ライブラリの検査を足す。
 // kpc の検査が入ると再帰 1 段のスタックが増え、提出用では動く深さでも落ちることがあるので、スタックを 512 MiB に広げる
 pub fn checked_build_args(source: &str, output: &Path, settings: &CppSettings) -> Vec<String> {
-    let mut args = build_args_with(
-        true,
-        output,
-        source,
-        sdk_path(),
-        &settings.build_dirs(Some(pch::Kind::Checked)),
-    );
+    let mut args = build_args_with(true, output, source, sdk_path(), &settings.include_dirs());
     args.extend(CHECKED_ARGS.map(String::from));
     if cfg!(target_os = "macos") {
         args.push("-Wl,-stack_size,0x20000000".into());
+    }
+    args
+}
+
+// サンプルテストに続けて行う検査（D-295）のビルドの引数。コンパイルを待つ時間を減らすために、検査付きの実行から
+// 最適化を外し、プリコンパイル済みヘッダーを使う（D-300）
+pub fn inspection_build_args(source: &str, output: &Path, settings: &CppSettings) -> Vec<String> {
+    let mut args = without_optimization(checked_build_args(source, output, settings));
+    if let Some(dir) = settings.precompiled_dir(pch::Kind::Checked) {
+        // -I は、書いた順に探す
+        args.insert(0, format!("-I{}", dir.to_string_lossy()));
     }
     args
 }
@@ -792,6 +806,18 @@ mod tests {
             ..CppSettings::default()
         };
         assert_eq!(settings.include_dirs(), [PathBuf::from("/app/lib")]);
+    }
+
+    #[test]
+    fn inspects_without_optimization() {
+        let settings = CppSettings::default();
+        let has = |args: &[String], wanted: &str| args.iter().any(|arg| arg == wanted);
+        let checked = checked_build_args("a.cpp", Path::new("a"), &settings);
+        assert!(has(&checked, "-O2") && has(&checked, "-D_GLIBCXX_DEBUG"));
+        // 続けて行う検査は、最適化だけを外す（D-300）
+        let inspection = inspection_build_args("a.cpp", Path::new("a"), &settings);
+        assert!(has(&inspection, "-O0") && !has(&inspection, "-O2"));
+        assert_eq!(without_optimization(checked), inspection);
     }
 
     #[test]

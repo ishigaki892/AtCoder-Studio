@@ -47,6 +47,9 @@ impl Drop for RunGuard<'_> {
 // アプリが終わるとき、止まるのを待つ時間の上限
 const EXIT_WAIT: Duration = Duration::from_secs(3);
 
+// 捨てる 1 回（warm_up）の時間の上限。重いケースで待たせないため
+const WARM_UP_LIMIT: Duration = Duration::from_secs(1);
+
 impl RunControl {
     // 処理を始める。すでに動いていればエラー
     fn begin(&self) -> Result<Arc<AtomicBool>, String> {
@@ -1624,6 +1627,10 @@ fn test_target(
             Err(message) => return Finish::Failed { message },
         }
     }
+    // kp では、判定を出し終えてから、同じケースを検査付きでも動かす（D-295）。
+    // 途中で return するときは、inspection を手放すところでビルドが止まる
+    let inspects = target.language == Language::Kp && langs.kp.check && !checked;
+    let inspection: std::cell::Cell<Option<InspectionBuild>> = std::cell::Cell::new(None);
     // テストケースと compare.json は、ビルドの前に確かめる（誤りならビルドしない）
     let before_build = |bins: &[String], _: &[String]| {
         let tests = toolchain::test_dir(dir, bins, &target.bin);
@@ -1657,6 +1664,11 @@ fn test_target(
             .map(compare::read_settings)
             .unwrap_or_else(|| Ok(TestSettings::default()))
             .map_err(|message| Finish::Failed { message })?;
+        // 続けて行う検査のビルドを、解答のビルドと同時に始める（D-300）
+        if inspects {
+            let input = cases.first().map(|(_, input)| input.clone());
+            inspection.set(Some(InspectionBuild::start(dir, langs, input, &settings)));
+        }
         Ok(((folder, cases, total, settings), Vec::new()))
     };
     let prepared = if checked {
@@ -1672,6 +1684,12 @@ fn test_target(
         Ok(prepared) => prepared,
         Err(finish) => return finish,
     };
+    // 1 件目の時間に、起動の遅れが入らないようにする（ビルドしない Python は除く。D-300）
+    if target.language != Language::Python
+        && let Some((_, input)) = cases.first()
+    {
+        warm_up(dir, &executable, input, &settings, cancel);
+    }
     if checked {
         settings.time_limit_ms = millis(RUN_TIME_LIMIT);
     }
@@ -1759,13 +1777,12 @@ fn test_target(
     if interrupted {
         info(channel, format!("\n{title}を止めました。{NOT_CHECKED}\n"));
     }
-    // kp では、判定を出し終えてから、同じケースを検査付きでも動かす（D-295）
-    let check_failed =
-        if target.language == Language::Kp && langs.kp.check && !checked && !interrupted {
-            inspect_cases(dir, langs, &settings, results, cancel, channel)
-        } else {
-            0
-        };
+    let check_failed = match inspection.take() {
+        Some(build) if !interrupted => {
+            inspect_cases(dir, build, &settings, results, cancel, channel)
+        }
+        _ => 0,
+    };
     Finish::Tested {
         total: cases.len(),
         accepted,
@@ -1782,6 +1799,8 @@ fn test_target(
 fn build_inspected(
     dir: &Path,
     langs: &LangSettings,
+    input: Option<&Path>,
+    settings: &TestSettings,
     cancel: &Arc<AtomicBool>,
 ) -> Result<Option<Program>, String> {
     let kpc = crate::kp::find_kpc(&langs.kp)?;
@@ -1793,7 +1812,7 @@ fn build_inspected(
     let compiler = cpp::find_compiler(&langs.cpp)?;
     let executable = dir.join(crate::kp::CHECKED_EXECUTABLE);
     let mut build = Command::new(compiler);
-    build.current_dir(dir).args(cpp::checked_build_args(
+    build.current_dir(dir).args(cpp::inspection_build_args(
         crate::kp::CHECKED_GENERATED,
         &executable,
         &langs.cpp,
@@ -1806,7 +1825,13 @@ fn build_inspected(
     };
     let built = process::run(build, None, &limits, cancel, |_, _| {})?;
     match built.outcome {
-        Outcome::Exited(0) => Ok(Some(Program::native(executable))),
+        Outcome::Exited(0) => {
+            let program = Program::native(executable);
+            if let Some(input) = input {
+                warm_up(dir, &program, input, settings, cancel);
+            }
+            Ok(Some(program))
+        }
         Outcome::Stopped => Ok(None),
         _ => Err(format!(
             "検査付きのビルドに失敗しました：\n{}",
@@ -1815,11 +1840,90 @@ fn build_inspected(
     }
 }
 
+// 検査付きのビルドを、別のスレッドで行う（D-300）。手放すと、ビルドを止めて、終わるのを待つ
+struct InspectionBuild {
+    // ビルドだけを止める印。利用者の「停止」は wait が伝える
+    stop: Arc<AtomicBool>,
+    thread: Option<std::thread::JoinHandle<Result<Option<Program>, String>>>,
+}
+
+impl InspectionBuild {
+    fn start(
+        dir: &Path,
+        langs: &LangSettings,
+        input: Option<PathBuf>,
+        settings: &TestSettings,
+    ) -> Self {
+        let stop = Arc::new(AtomicBool::new(false));
+        let (dir, langs, settings) = (dir.to_path_buf(), langs.clone(), settings.clone());
+        let cancel = stop.clone();
+        let thread = std::thread::spawn(move || {
+            build_inspected(&dir, &langs, input.as_deref(), &settings, &cancel)
+        });
+        InspectionBuild {
+            stop,
+            thread: Some(thread),
+        }
+    }
+
+    // ビルドが終わるのを待つ。cancel で止めたら None
+    fn wait(mut self, cancel: &AtomicBool) -> Result<Option<Program>, String> {
+        let Some(thread) = self.thread.take() else {
+            return Ok(None);
+        };
+        while !thread.is_finished() {
+            if cancel.load(Ordering::SeqCst) {
+                self.stop.store(true, Ordering::SeqCst);
+            }
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        let built = thread
+            .join()
+            .map_err(|_| "検査付きのビルドが途中で終わりました".to_string())?;
+        if cancel.load(Ordering::SeqCst) {
+            return Ok(None);
+        }
+        built
+    }
+}
+
+impl Drop for InspectionBuild {
+    fn drop(&mut self) {
+        self.stop.store(true, Ordering::SeqCst);
+        if let Some(thread) = self.thread.take() {
+            let _ = thread.join();
+        }
+    }
+}
+
+// ビルドしたばかりの実行ファイルを 1 回動かして、結果を捨てる（D-300）。macOS では、新しい実行ファイルの初めの起動だけが
+// 0.4 秒ほど遅いので、1 件目のケースの時間に入らないようにする。失敗しても、続く本番の実行で分かるので何もしない
+fn warm_up(
+    dir: &Path,
+    executable: &Program,
+    input: &Path,
+    settings: &TestSettings,
+    cancel: &Arc<AtomicBool>,
+) {
+    let Ok(stdin) = File::open(input) else {
+        return;
+    };
+    let mut program = executable.command();
+    program.current_dir(dir);
+    toolchain::clear_ide_env(&mut program);
+    let limits = Limits {
+        time: Some(WARM_UP_LIMIT),
+        output: OUTPUT_LIMIT,
+        memory: Some(settings.memory_limit_mib * 1024 * 1024),
+    };
+    let _ = process::run(program, Some(stdin), &limits, cancel, |_, _| {});
+}
+
 // サンプルテストで動かしたケースを、検査付きでも動かし、分かったことを足して送り直す（D-295）。
 // 問題が見つかったケースの数を返す。検査の準備の失敗や停止は、サンプルテストの結果を変えない（実行ログに理由を出す）
 fn inspect_cases(
     dir: &Path,
-    langs: &LangSettings,
+    build: InspectionBuild,
     settings: &TestSettings,
     results: Vec<(&Path, CaseResult)>,
     cancel: &Arc<AtomicBool>,
@@ -1831,7 +1935,7 @@ fn inspect_cases(
         channel,
         "\n続けて、範囲外・オーバーフローなどを検査しています…\n",
     );
-    let executable = match build_inspected(dir, langs, cancel) {
+    let executable = match build.wait(cancel) {
         Ok(Some(executable)) => executable,
         Ok(None) => {
             info(channel, STOPPED);
@@ -2354,6 +2458,41 @@ mod tests {
         assert_eq!(found["inspection"]["error"]["code"], "X0001");
         assert_eq!(found["inspection"]["error"]["line"], 4);
         assert_eq!(cases[3]["result"]["inspection"]["kind"], "passed");
+
+        // 深い再帰は、最適化を外した検査でも落ちない（D-300）
+        let quiet = || Channel::new(|_| Ok(()));
+        std::fs::write(
+            dir.join("main.kp"),
+            "fn f(n: int) -> int {\n    if n == 0 { return 0 }\n    return f(n - 1) + 1\n}\nread N: int\nprint(f(N))\n",
+        )
+        .unwrap();
+        for name in ["sample-1", "sample-2"] {
+            std::fs::write(dir.join(format!("test/{name}.in")), "50000\n").unwrap();
+            std::fs::write(dir.join(format!("test/{name}.out")), "50000\n").unwrap();
+        }
+        let finish = test_target(&dir, &target, &checking, None, false, &cancel, &quiet());
+        assert!(
+            matches!(
+                finish,
+                Finish::Tested {
+                    accepted: 2,
+                    check_failed: 0,
+                    ..
+                }
+            ),
+            "{finish:?}"
+        );
+        // 検査のビルドの途中で止めると、待たずに終わる
+        let stopping = Arc::new(AtomicBool::new(false));
+        let build = InspectionBuild::start(&dir, &checking, None, &TestSettings::default());
+        stopping.store(true, Ordering::SeqCst);
+        let started = Instant::now();
+        assert!(matches!(build.wait(&stopping), Ok(None)));
+        assert!(started.elapsed() < Duration::from_secs(1));
+        // 変換に失敗したら、検査のビルドも片付けて終わる
+        std::fs::write(dir.join("main.kp"), "print(\n").unwrap();
+        let finish = test_target(&dir, &target, &checking, None, false, &cancel, &quiet());
+        assert!(matches!(finish, Finish::CompileError), "{finish:?}");
 
         // kp のほかは、検査付きにできない
         let cpp_target = Target {
