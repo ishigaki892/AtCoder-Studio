@@ -465,6 +465,7 @@ function SettingsEditor(props: Props) {
     mainLoop: ONLINE && hit("main() に for も書く", "problem.mainLoop", "テストケースが複数", "問題文"),
     pythonLowercase: ONLINE && hit("Python の変数を小文字にする", "problem.pythonLowercase", "入力のコード", "小文字", "Python", "問題文"),
     kpLowercase: ONLINE && hit("kp の変数を小文字にする", "problem.kpLowercase", "入力のコード", "小文字", "kp", "競プロ専用言語", "問題文"),
+    registerRated: ONLINE && hit("予約したときに Rated で参加登録する", "problem.registerRated", "予約", "参加登録", "Rated", "レーティング", "コンテスト", "問題文"),
     timer: hit("経過時間を出す", "problem.timer", "経過時間", "時間", PROBLEM_SECTION_LABEL),
     testFirst: ONLINE && hit("提出の前のサンプルテスト", "submit.testBeforeSubmit", "提出"),
     confirm: ONLINE && hit("提出の確認のダイアログ", "submit.confirmDialog", "提出"),
@@ -497,7 +498,7 @@ function SettingsEditor(props: Props) {
     view: show.rainbow || show.lens || show.crumbs || show.editorSize || show.problemSize || show.ui,
     keys: show.keys,
     colors: colorGroups.some((g) => g.shown),
-    problem: show.kpCheck || show.buttons || show.language || show.fillInput || show.mainLoop || show.pythonLowercase || show.kpLowercase || show.timer,
+    problem: show.kpCheck || show.buttons || show.language || show.fillInput || show.mainLoop || show.pythonLowercase || show.kpLowercase || show.registerRated || show.timer,
     submit: show.testFirst || show.confirm,
     notify: show.judge || show.start,
     past: show.user,
@@ -835,6 +836,16 @@ function SettingsEditor(props: Props) {
               label="kp の入力のコードの変数を小文字にする（N → n、S_X → s_x。予約語・組み込みと同じになる名前は末尾に _）"
               checked={problemDraft.kpLowercase}
               onChange={(on) => change(setProblemDraft, (c) => ({ ...c, kpLowercase: on }))}
+            />
+          )}
+          {ONLINE && show.registerRated && (
+            <CheckItem
+              title="予約したときの参加登録"
+              jsonKey="problem.registerRated"
+              label="開始前のコンテストを予約したときに、Rated で参加登録する"
+              checked={problemDraft.registerRated}
+              onChange={(on) => change(setProblemDraft, (c) => ({ ...c, registerRated: on }))}
+              note="参加登録すると、参加しなくてもレーティングが更新されます。取り消しは、開始までに公式ページで行います。"
             />
           )}
           {show.kpCheck && (

@@ -2663,6 +2663,29 @@ pub fn cancel_reservation(token: u64, control: State<'_, ScaffoldControl>) {
     }
 }
 
+// 予約したコンテストに Rated で参加登録する（Phase 57。D-302）。利用者が「予約して Rated で参加登録」を押したときだけ呼ぶ
+#[cfg(feature = "online")]
+#[tauri::command]
+pub async fn register_rated(contest: String) -> Result<crate::register::RegisterView, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        ProblemId::new(&contest, "x")?;
+        Ok(crate::register::register_rated(
+            &submit::Remote::app(),
+            &contest,
+            crate::reserve::now_ms() / 1000,
+        ))
+    })
+    .await
+    .map_err(|_| "参加登録の結果を受け取れません。公式ページで確かめてください".to_string())?
+}
+
+// コンテストのトップページを、既定のブラウザで開く（D-302）
+#[cfg(feature = "online")]
+#[tauri::command]
+pub fn open_contest_page(contest: String) -> Result<(), String> {
+    submit::open_contest_page(&contest)
+}
+
 // パッケージ（作業領域のルートからの相対パス）で選んだ問題。なければ null（D-117）
 #[cfg(feature = "online")]
 #[tauri::command]

@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-open-contest-page"
+description = "Enables the open_contest_page command without any pre-configured scope."
+commands.allow = ["open_contest_page"]
+
+[[permission]]
+identifier = "deny-open-contest-page"
+description = "Denies the open_contest_page command without any pre-configured scope."
+commands.deny = ["open_contest_page"]

@@ -91,6 +91,8 @@ const ONLINE_COMMANDS: &[&str] = &[
     "past_problems",
     "reserve_contest",
     "cancel_reservation",
+    "register_rated",
+    "open_contest_page",
     "virtual_state",
     "start_virtual",
     "finish_virtual",

@@ -36,6 +36,8 @@ mod py_bundle;
 mod python;
 mod random;
 #[cfg(feature = "online")]
+mod register;
+#[cfg(feature = "online")]
 mod reserve;
 mod ruff;
 mod run;
@@ -287,6 +289,10 @@ pub fn run() {
             commands::reserve_contest,
             #[cfg(feature = "online")]
             commands::cancel_reservation,
+            #[cfg(feature = "online")]
+            commands::register_rated,
+            #[cfg(feature = "online")]
+            commands::open_contest_page,
             #[cfg(feature = "online")]
             commands::virtual_state,
             #[cfg(feature = "online")]

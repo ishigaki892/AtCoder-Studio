@@ -80,6 +80,8 @@
     "allow-reset-problem-time",
     "allow-reserve-contest",
     "allow-cancel-reservation",
+    "allow-register-rated",
+    "allow-open-contest-page",
     "allow-virtual-state",
     "allow-start-virtual",
     "allow-finish-virtual",

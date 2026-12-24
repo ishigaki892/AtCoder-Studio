@@ -1132,7 +1132,7 @@ impl Remote {
         *last = Some(Instant::now());
     }
 
-    fn get(&self, path: &str) -> Result<session::Reply, String> {
+    pub(crate) fn get(&self, path: &str) -> Result<session::Reply, String> {
         self.pace();
         self.client.request(&format!("{}{path}", self.base), &[])
     }
@@ -1144,7 +1144,7 @@ impl Remote {
             .request_compressed(&format!("{}{path}", self.base))
     }
 
-    fn post(&self, path: &str, form: &[(&str, &str)]) -> Result<session::Reply, String> {
+    pub(crate) fn post(&self, path: &str, form: &[(&str, &str)]) -> Result<session::Reply, String> {
         self.pace();
         self.client.request(&format!("{}{path}", self.base), form)
     }
@@ -2186,6 +2186,12 @@ pub fn refresh<R: Runtime>(app: &AppHandle<R>, key: u64) -> Result<SubmissionVie
     Ok(view)
 }
 
+// コンテストのトップページを、既定のブラウザで開く（参加登録の確認・取り消し。D-302）
+pub fn open_contest_page(contest: &str) -> Result<(), String> {
+    crate::problem::ProblemId::new(contest, "x")?;
+    open_in_browser(&format!("{BASE}/contests/{contest}"))
+}
+
 // 公式の提出のページを、既定のブラウザで開く（期間の外・送れなかったときの「コピーして開く」）
 pub fn open_submit_page(contest: &str, task: &str) -> Result<(), String> {
     crate::problem::ProblemId::new(contest, task)?;
@@ -2695,7 +2701,7 @@ fn open_in_browser(url: &str) -> Result<(), String> {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use crate::session::tests::{TestKeychain, decode};
     use std::io::{BufRead, BufReader, Read, Write};
@@ -2741,7 +2747,7 @@ mod tests {
         )
     }
 
-    fn top_page(start: i64, end: i64) -> String {
+    pub(crate) fn top_page(start: i64, end: i64) -> String {
         format!(
             "<script>var startTime = moment(\"{}\");\nvar endTime = moment(\"{}\");</script>",
             jst(start, 'T'),
@@ -2764,17 +2770,17 @@ mod tests {
 
     // 受け取った要求（方法、パスとクエリ、見出し、本文）
     #[derive(Debug, Clone)]
-    struct Request {
-        method: String,
-        target: String,
+    pub(crate) struct Request {
+        pub method: String,
+        pub target: String,
         head: String,
-        body: String,
+        pub body: String,
     }
 
-    type Route = dyn Fn(&Request, usize) -> String + Send + Sync;
+    pub(crate) type Route = dyn Fn(&Request, usize) -> String + Send + Sync;
 
     // 手元の http の口。route は、要求と、同じ方法・パスの何回目か（0 から）から、応答の全体を返す
-    fn fake(route: Arc<Route>) -> (String, Arc<Mutex<Vec<Request>>>) {
+    pub(crate) fn fake(route: Arc<Route>) -> (String, Arc<Mutex<Vec<Request>>>) {
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let base = format!("http://127.0.0.1:{}", listener.local_addr().unwrap().port());
         let seen = Arc::new(Mutex::new(Vec::<Request>::new()));
@@ -2834,14 +2840,14 @@ mod tests {
         (base, seen)
     }
 
-    fn ok(body: &str) -> String {
+    pub(crate) fn ok(body: &str) -> String {
         format!(
             "HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
             body.len()
         )
     }
 
-    fn redirect(location: &str, cookie: Option<&str>) -> String {
+    pub(crate) fn redirect(location: &str, cookie: Option<&str>) -> String {
         let cookie = cookie
             .map(|value| format!("Set-Cookie: REVEL_SESSION={value}; Path=/; HttpOnly\r\n"))
             .unwrap_or_default();
@@ -2854,7 +2860,7 @@ mod tests {
         "HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n".to_string()
     }
 
-    fn remote(keychain: &TestKeychain, base: &str) -> Remote {
+    pub(crate) fn remote(keychain: &TestKeychain, base: &str) -> Remote {
         Remote {
             client: keychain.client(),
             base: base.to_string(),
@@ -2879,7 +2885,7 @@ mod tests {
         }
     }
 
-    fn form_fields(body: &str) -> Vec<(String, String)> {
+    pub(crate) fn form_fields(body: &str) -> Vec<(String, String)> {
         body.split('&')
             .map(|pair| {
                 let (key, value) = pair.split_once('=').unwrap();

@@ -747,6 +747,18 @@ function ProblemSection({
       <p className="settings-note">
         kp の入力のコードで、read N: int を read n: int のように書きます。名前の決まりは Python と同じです。
       </p>
+      {/* 予約したときの参加登録（D-302） */}
+      <label className="settings-check">
+        <input
+          type="checkbox"
+          checked={draft.registerRated}
+          onChange={(event) => onChange({ ...draft, registerRated: event.target.checked })}
+        />
+        予約したときに Rated で参加登録する
+      </label>
+      <p className="settings-note">
+        開始前のコンテストを予約すると、AtCoder の参加登録も Rated で行います。参加登録すると、参加しなくてもレーティングが更新されます。取り消しは、開始までに公式ページで行います。
+      </p>
       </>}
       {/* kp のサンプルテストで検査もするか（D-295） */}
       <label className="settings-check">

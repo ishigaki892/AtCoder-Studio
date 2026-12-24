@@ -105,6 +105,23 @@ export function cancelReservation(token: number): Promise<void> {
   return invoke<void>("cancel_reservation", { token });
 }
 
+// 予約したときの参加登録の結果（Rust 側の register.rs。D-302）。
+// notSent は何も送っていない、incomplete は送ったが Rated で登録できたことを確かめられなかった
+export type RegisterView = {
+  kind: "registered" | "already" | "notSent" | "incomplete";
+  message: string;
+};
+
+// Rated で参加登録する。AtCoder に本当に登録するので、利用者がそう書いたボタンを押したときだけ呼ぶ
+export function registerRated(contest: string): Promise<RegisterView> {
+  return invoke<RegisterView>("register_rated", { contest });
+}
+
+// コンテストのトップページを、既定のブラウザで開く
+export function openContestPage(contest: string): Promise<void> {
+  return invoke<void>("open_contest_page", { contest });
+}
+
 // 予約の番号（アプリを開いている間、重ならない整数）
 let lastToken = 0;
 export function newReservationToken(): number {

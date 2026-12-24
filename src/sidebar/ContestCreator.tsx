@@ -3,10 +3,13 @@ import {
   cancelReservation,
   createContestPackages,
   newReservationToken,
+  openContestPage,
+  registerRated as sendRegistration,
   reserveContest,
   stopScaffold,
   type ContestCreated,
   type PackageResult,
+  type RegisterView,
   type ScaffoldEvent,
 } from "../ipc/scaffold";
 import { atcoderSession, contestPeriod } from "../ipc/submit";
@@ -16,6 +19,9 @@ import { ContestDone, PackageResults, firstMain } from "./ContestResults";
 // コンテスト ID を入れて「作る」を押すと、問題の一覧を読み、問題ごとのパッケージを作業領域の直下に作る。
 // 開始前で読めなかったら、開催期間を読み、24 時間以内なら「開始したら作る（予約）」を出す（Phase 43。D-267）。
 // 予約すると Rust 側が開始の 1 秒後まで待って作る。待っている間も、この部品が答えを待つ（閉じても続く）
+
+// 設定の「予約したときに Rated で参加登録する」がオンなら、予約と同時に参加登録も送る（Phase 57。D-302）。
+// 登録は予約と別のもので、予約を取り消しても残る
 
 // 開始までこれより先のコンテストは予約しない（Rust 側の reserve.rs の MAX_AHEAD_SECS と同じ）
 const MAX_AHEAD_SECS = 24 * 3600;
@@ -49,6 +55,9 @@ type Reservation = {
   cancelling: boolean;
 };
 
+// 参加登録。view は結果（送っている間は null）
+type Registration = { contest: string; view: RegisterView | null };
+
 type Props = {
   // 閉じている（作っている途中・予約している間でも、閉じて続けられる）
   hidden: boolean;
@@ -56,6 +65,8 @@ type Props = {
   initialContest: string;
   // 作り終えた（止めたときも）。first は、作れた最初の問題の src/main.rs（なければ null）
   onCreated: (first: string | null) => void;
+  // 予約したときに、Rated で参加登録する（設定。既定はオフ）
+  registerRated: boolean;
   // 予約した・予約が終わった（null）。ツールバーに予約を出すのに使う。token は取り消すときに渡す番号
   onReserve: (reservation: { contest: string; token: number } | null) => void;
   onClose: () => void;
@@ -87,10 +98,11 @@ function runningOf(contest: string): Running {
   return { kind: "running", contest, total: null, current: null, results: [], stopping: false };
 }
 
-function ContestCreator({ hidden, initialContest, onCreated, onReserve, onClose }: Props) {
+function ContestCreator({ hidden, initialContest, registerRated, onCreated, onReserve, onClose }: Props) {
   const [contest, setContest] = useState(initialContest);
   const [phase, setPhase] = useState<Phase>({ kind: "idle" });
   const [reservation, setReservation] = useState<Reservation | null>(null);
+  const [registration, setRegistration] = useState<Registration | null>(null);
   const running = phase.kind === "running";
   const inputRef = useRef<HTMLInputElement>(null);
   // 予約の番号（閉じる・フォルダを変えるなどで、この部品がなくなるときに取り消す）。予約していなければ null
@@ -160,7 +172,20 @@ function ContestCreator({ hidden, initialContest, onCreated, onReserve, onClose 
     }
   }
 
-  async function reserve(id: string, start: number) {
+  // 参加登録を送る。結果は、あとから別のコンテストを予約していれば出さない
+  function register(id: string) {
+    const sending: Registration = { contest: id, view: null };
+    setRegistration(sending);
+    const show = (view: RegisterView) =>
+      setRegistration((current) => (current === sending ? { contest: id, view } : current));
+    sendRegistration(id).then(show, (e) => show({ kind: "incomplete", message: String(e) }));
+  }
+
+  // withRegistration は、押したボタンに「参加登録」と書いてあったか
+  async function reserve(id: string, start: number, withRegistration: boolean) {
+    // 参加登録は、予約できたあとに 1 回だけ送る（開始が遅れて待ち直すときは送らない）
+    let registering = withRegistration;
+    setRegistration(null);
     const token = newReservationToken();
     setPhase({ kind: "idle" });
     setReservation({ contest: id, token, start, retry: null, loggedOut: false, cancelling: false });
@@ -173,6 +198,10 @@ function ContestCreator({ hidden, initialContest, onCreated, onReserve, onClose 
         (event) => {
           switch (event.type) {
             case "waiting":
+              if (registering) {
+                registering = false;
+                register(id);
+              }
               // 予約できた。ログインしていなければ知らせる（予約はそのまま）
               atcoderSession()
                 .then((view) => {
@@ -307,9 +336,9 @@ function ContestCreator({ hidden, initialContest, onCreated, onReserve, onClose 
             <button
               type="button"
               className="run-button contest-creator-reserve"
-              onClick={() => phase.reserve && void reserve(phase.reserve.contest, phase.reserve.start)}
+              onClick={() => phase.reserve && void reserve(phase.reserve.contest, phase.reserve.start, registerRated)}
             >
-              開始したら作る（予約）
+              {registerRated ? "予約して Rated で参加登録" : "開始したら作る（予約）"}
             </button>
           )}
         </>
@@ -337,6 +366,40 @@ function ContestCreator({ hidden, initialContest, onCreated, onReserve, onClose 
       )}
       {phase.kind === "cancelled" && (
         <div className="contest-creator-status">{phase.contest} の予約を取り消しました</div>
+      )}
+      {registration && (
+        <div className="contest-creator-reservation">
+          {registration.view === null ? (
+            <div className="contest-creator-status">{registration.contest} に Rated で参加登録しています…</div>
+          ) : (
+            <>
+              <div
+                className={
+                  registration.view.kind === "registered" || registration.view.kind === "already"
+                    ? "contest-creator-status"
+                    : "contest-creator-status failed"
+                }
+                role="alert"
+              >
+                {registration.view.message}
+              </div>
+              {phase.kind === "cancelled" &&
+                phase.contest === registration.contest &&
+                registration.view.kind !== "notSent" && (
+                  <div className="contest-creator-status failed" role="alert">
+                    参加登録は残っています。取り消すなら、開始までに公式ページで取り消してください
+                  </div>
+                )}
+              <button
+                type="button"
+                className="run-button contest-creator-reserve"
+                onClick={() => openContestPage(registration.contest).catch(() => {})}
+              >
+                公式ページを開く
+              </button>
+            </>
+          )}
+        </div>
       )}
     </div>
   );

@@ -104,6 +104,8 @@ export type ProblemSettings = {
   kpLowercase: boolean;
   // kp のサンプルテストで、実行時の検査もする（D-295。既定はオン）
   kpCheck: boolean;
+  // 開始前のコンテストを予約したときに、Rated で参加登録する（D-302。既定はオフ）
+  registerRated: boolean;
 };
 
 // 選べる言語と、画面に出す名前（D-208）
@@ -138,6 +140,7 @@ export const DEFAULT_PROBLEM_SETTINGS: ProblemSettings = {
   pythonLowercase: false,
   kpLowercase: false,
   kpCheck: true,
+  registerRated: false,
 };
 
 // settings.json の python の欄（Phase 19。D-221）。パスが空なら探す。設定の画面は処理系だけを変える

@@ -180,12 +180,13 @@ pub struct Appearance {
 // 通信する機能の設定（D-280）。ローカル版では、settings.json にあっても使わず、読めない値でも知らせず、書かない。
 // 欄ごと・problem の欄の項目・キー割り当てのコマンド
 const ONLINE_SECTIONS: [&str; 4] = ["submit", "notify", "atcoderProblems", "standings"];
-const ONLINE_PROBLEM_KEYS: [&str; 5] = [
+const ONLINE_PROBLEM_KEYS: [&str; 6] = [
     "buttons",
     "mainLoop",
     "fillInput",
     "pythonLowercase",
     "kpLowercase",
+    "registerRated",
 ];
 const ONLINE_COMMANDS: [&str; 1] = ["showContest"];
 
@@ -388,6 +389,8 @@ pub struct ProblemSettings {
     pub kp_lowercase: bool,
     // kp のサンプルテストで、実行時の検査もするか（D-295。既定はオン）
     pub kp_check: bool,
+    // 開始前のコンテストを予約したときに、Rated で参加登録する（D-302。既定はオフ）
+    pub register_rated: bool,
 }
 
 impl ProblemSettings {
@@ -425,6 +428,7 @@ impl Default for ProblemSettings {
             python_lowercase: false,
             kp_lowercase: false,
             kp_check: true,
+            register_rated: false,
         }
     }
 }
@@ -462,6 +466,7 @@ fn parse_problem_settings(value: &Value, problems: &mut Vec<String>) -> ProblemS
         ("pythonLowercase", &mut settings.python_lowercase),
         ("kpLowercase", &mut settings.kp_lowercase),
         ("kpCheck", &mut settings.kp_check),
+        ("registerRated", &mut settings.register_rated),
     ] {
         match section.get(key) {
             None => {}
@@ -1045,6 +1050,7 @@ pub fn write_settings(
         "pythonLowercase": problem_settings.python_lowercase,
         "kpLowercase": problem_settings.kp_lowercase,
         "kpCheck": problem_settings.kp_check,
+        "registerRated": problem_settings.register_rated,
     });
     // 読むときと同じ決まりで確かめる（画面が確かめたものでも、範囲の外の値・知らない名前などは書かない）
     let checked = serde_json::json!({
@@ -1140,6 +1146,7 @@ pub fn write_default_settings(dir: &Path) -> Result<(), String> {
             "pythonLowercase": false,
             "kpLowercase": false,
             "kpCheck": true,
+            "registerRated": false,
         },
         "submit": { "testBeforeSubmit": true, "confirmDialog": true },
         "notify": { "judge": false, "contestStart": false },
@@ -2044,7 +2051,7 @@ mod tests {
         // 知らない名前・重なりは使わず、知らない名前は知らせる。並びは書いた順のまま読む
         fs::write(
             dir.0.join(SETTINGS_FILE),
-            r#"{"version": 1, "problem": {"fontSize": 15, "buttons": ["refresh", "nope", "refresh", "openPage"], "mainLoop": true, "fillInput": true, "language": "cpp", "timer": false, "pythonLowercase": true, "kpLowercase": true, "kpCheck": false}}"#,
+            r#"{"version": 1, "problem": {"fontSize": 15, "buttons": ["refresh", "nope", "refresh", "openPage"], "mainLoop": true, "fillInput": true, "language": "cpp", "timer": false, "pythonLowercase": true, "kpLowercase": true, "kpCheck": false, "registerRated": true}}"#,
         )
         .unwrap();
         let loaded = load();
@@ -2059,6 +2066,7 @@ mod tests {
                 python_lowercase: true,
                 kp_lowercase: true,
                 kp_check: false,
+                register_rated: true,
             }
         );
         assert_eq!(loaded.appearance.problem_font_size, 15);
@@ -2099,6 +2107,7 @@ mod tests {
             python_lowercase: true,
             kp_lowercase: true,
             kp_check: false,
+            register_rated: true,
         };
         write_settings(
             &dir.0,
@@ -2161,7 +2170,7 @@ mod tests {
             "notify": {"judge": "yes"},
             "atcoderProblems": {"user": "a/b"},
             "standings": {"follow": "x"},
-            "problem": {"buttons": ["nope"], "mainLoop": 1, "fillInput": true, "pythonLowercase": true, "kpLowercase": true, "language": "cpp", "timer": "no"}
+            "problem": {"buttons": ["nope"], "mainLoop": 1, "fillInput": true, "pythonLowercase": true, "kpLowercase": true, "registerRated": true, "language": "cpp", "timer": "no"}
         }"#;
         fs::write(&path, text).unwrap();
         let Ok(Loaded::Ok(loaded)) = load_settings(&dir.0) else {

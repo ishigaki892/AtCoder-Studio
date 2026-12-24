@@ -2535,6 +2535,7 @@ function App() {
                   hidden={!contestOpen}
                   initialContest={currentProblem?.contest ?? ""}
                   onCreated={handlePackagesCreated}
+                  registerRated={problemSettings.registerRated}
                   onReserve={setReservation}
                   onClose={() => setContestOpen(false)}
                 />
