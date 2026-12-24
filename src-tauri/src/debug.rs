@@ -559,6 +559,12 @@ fn kp_shown(text: &str) -> String {
     NAME.replace_all(text, "$1$2").into_owned()
 }
 
+// kpc が足した変数か（`kp_dg`・`kp_cnt1` など。変数の一覧に出さない。D-301）。name はアダプターの返す名前（u_ を外す前）。
+// 利用者が kp_x と名付けた変数は u_kp_x なので、当てはまらない
+fn kp_added(name: &str) -> bool {
+    name.starts_with("kp_")
+}
+
 // main.kp の名前で書いた式の、利用者の名前に `u_` を付ける（`p.x + N` → `u_p.u_x + u_N`。D-288）。
 // 文字列・数・C++ の語・`::` の前後・メンバー関数の呼び出し（`A.size()`）・kpc の補助の名前（kp_）はそのまま。
 // 2 つの組は std::pair になるので、`p.0`・`p.1` は `u_p.first`・`u_p.second` にする。pair が真なら `p.first` の first も
@@ -1270,6 +1276,9 @@ impl Client {
             .map(|variables| {
                 variables
                     .iter()
+                    .filter(|variable| {
+                        !(self.shared.kp && kp_added(variable["name"].as_str().unwrap_or_default()))
+                    })
                     .take(MAX_VARIABLES)
                     .map(|variable| VariableView {
                         name: self.shown(variable["name"].as_str().unwrap_or_default()),
@@ -2528,6 +2537,11 @@ int main() {
         assert_eq!(kp_shown("u_u_z"), "u_z");
         assert_eq!(kp_shown("kp_t1"), "kp_t1");
         assert_eq!(kp_shown("menu_x"), "menu_x");
+        // 一覧に出さないのは kpc が足した変数だけ
+        assert!(kp_added("kp_cnt1"));
+        assert!(!kp_added("u_kp_x"));
+        assert!(!kp_added("u_n"));
+        assert!(!kp_added("[0]"));
         // 文字列の中身は変えない
         assert_eq!(
             kp_shown(r#"(u_P) $1 = (u_s = "u_x")"#),
@@ -2620,6 +2634,11 @@ int main() {
         let find = |name: &str| locals.iter().find(|v| v.name == name).unwrap().clone();
         assert_eq!(find("N").value, "3");
         assert_eq!(find("A").value, "size=3");
+        // kpc が足した変数は一覧に出さないが、式では見られる（D-301）
+        assert!(locals.iter().all(|v| !v.name.starts_with("kp_")));
+        client
+            .evaluate("kp_dg", Some(stack[0].id), EvaluateContext::Watch)
+            .unwrap();
         for (expression, expected) in [
             ("N + 1", "4"),
             ("u_N + 1", "4"),
