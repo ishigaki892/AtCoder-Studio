@@ -137,6 +137,27 @@ body.dragging-horizontal * {
   margin-top: auto;
 }
 
+/* Discord に表示しているか（D-303）。「設定」のすぐ上 */
+.activitybar-discord {
+  margin-top: auto;
+}
+
+.activitybar-discord + .activitybar-bottom {
+  margin-top: 0;
+}
+
+.discord-dot {
+  fill: var(--fg-muted);
+}
+
+.activitybar-discord.connected .discord-dot {
+  fill: #3ba55d;
+}
+
+.activitybar-discord.failed .discord-dot {
+  fill: #ed4245;
+}
+
 .activitybar-item.selected {
   border-left-color: var(--accent-focus);
   color: var(--fg-strong);

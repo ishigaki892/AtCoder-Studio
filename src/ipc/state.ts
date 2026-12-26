@@ -74,6 +74,16 @@ export type NotifySettings = {
 
 export const DEFAULT_NOTIFY_SETTINGS: NotifySettings = { judge: false, contestStart: false };
 
+// settings.json の Discord の設定（D-303）。初期値はオフ。渡すときは Rust 側が読み直す
+export type DiscordSettings = {
+  // 解いている問題と言語を、Discord のプロフィールに出す
+  enabled: boolean;
+  // どの問題かも出す
+  showProblem: boolean;
+};
+
+export const DEFAULT_DISCORD_SETTINGS: DiscordSettings = { enabled: false, showProblem: true };
+
 // settings.json の AtCoder Problems の設定（Phase 24。D-241）。user は AtCoder の ID（空なら AC 状況を出さない）
 export type AtcoderProblemsSettings = { user: string };
 
@@ -183,6 +193,7 @@ export type SettingsView = {
   appearance: Appearance;
   submit: SubmitSettings;
   notify: NotifySettings;
+  discord: DiscordSettings;
   atcoderProblems: AtcoderProblemsSettings;
   standings: StandingsSettings;
   problem: ProblemSettings;
@@ -223,6 +234,7 @@ export function saveSettings(
   appearance: Appearance,
   submit: SubmitSettings,
   notify: NotifySettings,
+  discord: DiscordSettings,
   atcoderProblems: AtcoderProblemsSettings,
   problem: ProblemSettings,
   python: PythonChoice,
@@ -233,6 +245,7 @@ export function saveSettings(
     appearance,
     submit,
     notify,
+    discord,
     atcoderProblems,
     problem,
     interpreter: python.interpreter,

@@ -19,6 +19,7 @@ import {
   pythonChoiceOf,
   type LoadedKeyBinding,
   type NotifySettings,
+  type DiscordSettings,
   type ProblemSettings,
   type PythonSettings,
   type SettingsUi,
@@ -30,6 +31,7 @@ import { bindingFromEvent, COMMAND_LABELS, COMMANDS, keyLabel, setKeyBindings, t
 import { remeasureEditor } from "../editor/Editor";
 import type { SnippetsViews } from "./SettingsDialog";
 import {
+  DISCORD_NOTE,
   ColorsSection,
   currentAssigned,
   FOLLOW_NOTE,
@@ -54,6 +56,7 @@ type Props = {
   appearance: Appearance;
   submit: SubmitSettings;
   notify: NotifySettings;
+  discord: DiscordSettings;
   atcoderProblems: AtcoderProblemsSettings;
   standings: StandingsSettings;
   problem: ProblemSettings;
@@ -68,6 +71,7 @@ type Props = {
     appearance: Appearance,
     submit: SubmitSettings,
     notify: NotifySettings,
+    discord: DiscordSettings,
     atcoderProblems: AtcoderProblemsSettings,
     problem: ProblemSettings,
     python: PythonChoice,
@@ -140,11 +144,12 @@ function CheckItem({
 }
 
 function SettingsEditor(props: Props) {
-  const { appearance, submit, notify, atcoderProblems, standings, problem, python, resetSeq } = props;
+  const { appearance, submit, notify, discord, atcoderProblems, standings, problem, python, resetSeq } = props;
   const [assigned, setAssigned] = useState<Assigned>(currentAssigned);
   const [draft, setDraft] = useState<Appearance>(appearance);
   const [submitDraft, setSubmitDraft] = useState<SubmitSettings>(submit);
   const [notifyDraft, setNotifyDraft] = useState<NotifySettings>(notify);
+  const [discordDraft, setDiscordDraft] = useState<DiscordSettings>(discord);
   const [pastDraft, setPastDraft] = useState<AtcoderProblemsSettings>(atcoderProblems);
   const [followDraft, setFollowDraft] = useState<StandingsSettings>(standings);
   const [problemDraft, setProblemDraft] = useState<ProblemSettings>(problem);
@@ -162,6 +167,7 @@ function SettingsEditor(props: Props) {
     draft,
     submitDraft,
     notifyDraft,
+    discordDraft,
     pastDraft,
     problemDraft,
     pythonDraft,
@@ -172,6 +178,7 @@ function SettingsEditor(props: Props) {
     draft,
     submitDraft,
     notifyDraft,
+    discordDraft,
     pastDraft,
     problemDraft,
     pythonDraft,
@@ -217,6 +224,7 @@ function SettingsEditor(props: Props) {
           v.draft,
           v.submitDraft,
           v.notifyDraft,
+          v.discordDraft,
           v.pastDraft,
           v.problemDraft,
           v.pythonDraft,
@@ -240,6 +248,7 @@ function SettingsEditor(props: Props) {
           v.draft,
           v.submitDraft,
           v.notifyDraft,
+          v.discordDraft,
           v.pastDraft,
           v.problemDraft,
           v.pythonDraft,
@@ -303,6 +312,7 @@ function SettingsEditor(props: Props) {
     setDraft(appearance);
     setSubmitDraft(submit);
     setNotifyDraft(notify);
+    setDiscordDraft(discord);
     setPastDraft(atcoderProblems);
     setFollowDraft(standings);
     setProblemDraft(problem);
@@ -321,11 +331,12 @@ function SettingsEditor(props: Props) {
     setDraft(appearance);
     setSubmitDraft(submit);
     setNotifyDraft(notify);
+    setDiscordDraft(discord);
     setPastDraft(atcoderProblems);
     setFollowDraft(standings);
     setProblemDraft(problem);
     setPythonDraft(pythonChoiceOf(python));
-  }, [appearance, submit, notify, atcoderProblems, standings, problem, python]);
+  }, [appearance, submit, notify, discord, atcoderProblems, standings, problem, python]);
 
   // 隠れたら、キーの受け取りをやめる（隠れている間に押したキーを、割り当てに使わない。C-8）
   useEffect(() => {
@@ -471,6 +482,8 @@ function SettingsEditor(props: Props) {
     confirm: ONLINE && hit("提出の確認のダイアログ", "submit.confirmDialog", "提出"),
     judge: ONLINE && hit("判定の通知", "notify.judge", "通知", "提出の判定が決まったときに知らせる"),
     start: ONLINE && hit("コンテストの開始の通知", "notify.contestStart", "通知", "残り時間"),
+    discord: ONLINE && hit("Discord のプロフィールの表示", "discord.enabled", "Discord", "プロフィール", "プレイ中", "アクティビティ"),
+    discordProblem: ONLINE && hit("Discord に問題も表示する", "discord.showProblem", "Discord", "プロフィール", "問題"),
     user: ONLINE && hit("AtCoder の ID", "atcoderProblems.user", "過去問", "AtCoder Problems", "AC 状況"),
     follow: ONLINE && hit("追跡するユーザー", "standings.follow", "追跡", "ユーザー", "順位表", "AC 状況", "ライバル"),
     python: hit("Python の処理系", "python.interpreter", "CPython", "PyPy", "言語", "⌘S で整形する", "python.formatOnSave", "ruff", "整形"),
@@ -501,6 +514,7 @@ function SettingsEditor(props: Props) {
     problem: show.kpCheck || show.buttons || show.language || show.fillInput || show.mainLoop || show.pythonLowercase || show.kpLowercase || show.registerRated || show.timer,
     submit: show.testFirst || show.confirm,
     notify: show.judge || show.start,
+    discord: show.discord || show.discordProblem,
     past: show.user,
     follow: show.follow,
     python: show.python,
@@ -527,6 +541,7 @@ function SettingsEditor(props: Props) {
       ],
     },
     { id: "notify", label: "通知" },
+    { id: "discord", label: "Discord" },
     { id: "past", label: "過去問" },
     { id: "follow", label: "追跡" },
     { id: "cat-lang", label: "言語", children: [{ id: "python", label: "Python" }] },
@@ -909,6 +924,27 @@ function SettingsEditor(props: Props) {
               checked={notifyDraft.contestStart}
               onChange={(on) => change(setNotifyDraft, (c) => ({ ...c, contestStart: on }))}
               note="どちらも IDE の窓が手前にないときだけ知らせます。オンにするとテストの通知を 1 回出します（初めてなら macOS の許可の確認も出るので「許可」を押してください）。"
+            />
+          )}
+
+          {ONLINE && sections.discord && heading("discord", "Discord", 2)}
+          {ONLINE && show.discord && (
+            <CheckItem
+              title="Discord のプロフィールの表示"
+              jsonKey="discord.enabled"
+              label="解いている問題と言語を Discord のプロフィールに表示する"
+              checked={discordDraft.enabled}
+              onChange={(on) => change(setDiscordDraft, (c) => ({ ...c, enabled: on }))}
+              note={DISCORD_NOTE}
+            />
+          )}
+          {ONLINE && show.discordProblem && (
+            <CheckItem
+              title="Discord に問題も表示する"
+              jsonKey="discord.showProblem"
+              label="どの問題かも表示する（オフなら「問題を解いています」）"
+              checked={discordDraft.showProblem}
+              onChange={(on) => change(setDiscordDraft, (c) => ({ ...c, showProblem: on }))}
             />
           )}
 

@@ -179,7 +179,13 @@ pub struct Appearance {
 
 // 通信する機能の設定（D-280）。ローカル版では、settings.json にあっても使わず、読めない値でも知らせず、書かない。
 // 欄ごと・problem の欄の項目・キー割り当てのコマンド
-const ONLINE_SECTIONS: [&str; 4] = ["submit", "notify", "atcoderProblems", "standings"];
+const ONLINE_SECTIONS: [&str; 5] = [
+    "submit",
+    "notify",
+    "atcoderProblems",
+    "standings",
+    "discord",
+];
 const ONLINE_PROBLEM_KEYS: [&str; 6] = [
     "buttons",
     "mainLoop",
@@ -270,6 +276,46 @@ fn parse_notify(value: &Value, problems: &mut Vec<String>) -> NotifySettings {
         }
     }
     notify
+}
+
+// settings.json の Discord の設定（D-303）。オンにすると、プロフィールを見られる人に内容が見えるので、初期値はオフ
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DiscordSettings {
+    // Discord のプロフィールに出す
+    pub enabled: bool,
+    // どの問題を解いているかも出す
+    pub show_problem: bool,
+}
+
+impl Default for DiscordSettings {
+    fn default() -> Self {
+        DiscordSettings {
+            enabled: false,
+            show_problem: true,
+        }
+    }
+}
+
+fn parse_discord(value: &Value, problems: &mut Vec<String>) -> DiscordSettings {
+    let mut discord = DiscordSettings::default();
+    if let Some(section) = section(value, "discord", problems) {
+        for (key, slot) in [
+            ("enabled", &mut discord.enabled),
+            ("showProblem", &mut discord.show_problem),
+        ] {
+            match section.get(key) {
+                None => {}
+                Some(Value::Bool(on)) => *slot = *on,
+                // 読めない値で、出したくないものを出さないように、どちらも false にする
+                Some(_) => {
+                    *slot = false;
+                    problems.push(format!("discord.{key}（true か false にしてください）"));
+                }
+            }
+        }
+    }
+    discord
 }
 
 // settings.json の AtCoder Problems の設定（Phase 24。D-241）。user は AtCoder の ID（空なら AC 状況を出さない）
@@ -601,6 +647,14 @@ pub fn notify_settings(dir: &Path) -> NotifySettings {
     }
 }
 
+// Discord に渡すときに読む（D-303）。読めない・ないときは既定（出さない）
+pub fn discord_settings(dir: &Path) -> DiscordSettings {
+    match reread_settings(dir) {
+        Ok(Some(loaded)) => loaded.discord,
+        _ => DiscordSettings::default(),
+    }
+}
+
 // 文字の大きさ（px）の既定と範囲
 pub const DEFAULT_FONT_SIZE: u32 = 13;
 const MIN_FONT_SIZE: u32 = 8;
@@ -927,6 +981,7 @@ pub struct LoadedSettings {
     pub appearance: Appearance,
     pub submit: SubmitSettings,
     pub notify: NotifySettings,
+    pub discord: DiscordSettings,
     pub atcoder_problems: AtcoderProblemsSettings,
     pub standings: StandingsSettings,
     pub problem: ProblemSettings,
@@ -959,6 +1014,7 @@ fn parse_settings(value: Value) -> Option<LoadedSettings> {
     let (appearance, mut appearance_problems) = parse_appearance(&value);
     let submit = parse_submit(&value, &mut appearance_problems);
     let notify = parse_notify(&value, &mut appearance_problems);
+    let discord = parse_discord(&value, &mut appearance_problems);
     let atcoder_problems = parse_atcoder_problems(&value, &mut appearance_problems);
     let standings = parse_standings_settings(&value, &mut appearance_problems);
     let problem = parse_problem_settings(&value, &mut appearance_problems);
@@ -971,6 +1027,7 @@ fn parse_settings(value: Value) -> Option<LoadedSettings> {
         appearance,
         submit,
         notify,
+        discord,
         atcoder_problems,
         standings,
         problem,
@@ -1009,7 +1066,7 @@ pub fn settings_stamp(dir: &Path) -> Option<(SystemTime, u64)> {
     Some((metadata.modified().ok()?, metadata.len()))
 }
 
-// 設定の画面の保存（作業 6b。D-159）。今のファイルの keyBindings・colors と、editor・problem・submit・notify・atcoderProblems・standings・python の
+// 設定の画面の保存（作業 6b。D-159）。今のファイルの keyBindings・colors と、editor・problem・submit・notify・discord・atcoderProblems・standings・python の
 // 設定の画面で扱う項目だけを入れ替え、ほかの項目は残す（python は interpreter と formatOnSave だけ。処理系・ruff のパスは残す。Phase 19 作業 3。D-221・D-265）。読めないファイル（JSON の誤り・版の違い）には書かない
 #[allow(clippy::too_many_arguments)]
 pub fn write_settings(
@@ -1018,6 +1075,7 @@ pub fn write_settings(
     appearance: &Appearance,
     submit: &SubmitSettings,
     notify: &NotifySettings,
+    discord: &DiscordSettings,
     atcoder_problems: &AtcoderProblemsSettings,
     problem_settings: &ProblemSettings,
     interpreter: Interpreter,
@@ -1099,6 +1157,10 @@ pub fn write_settings(
             "judge": notify.judge,
             "contestStart": notify.contest_start,
         },
+        "discord": {
+            "enabled": discord.enabled,
+            "showProblem": discord.show_problem,
+        },
         "atcoderProblems": { "user": atcoder_problems.user.trim() },
         "standings": { "follow": standings.follow },
         "python": { "interpreter": interpreter, "formatOnSave": format_on_save },
@@ -1150,6 +1212,7 @@ pub fn write_default_settings(dir: &Path) -> Result<(), String> {
         },
         "submit": { "testBeforeSubmit": true, "confirmDialog": true },
         "notify": { "judge": false, "contestStart": false },
+        "discord": { "enabled": false, "showProblem": true },
         "atcoderProblems": { "user": "" },
         "standings": { "follow": [] },
         "cpp": { "compiler": "" },
@@ -1631,6 +1694,7 @@ mod tests {
             &appearance,
             &SubmitSettings::default(),
             &NotifySettings::default(),
+            &DiscordSettings::default(),
             &AtcoderProblemsSettings::default(),
             &ProblemSettings::default(),
             Interpreter::Cpython,
@@ -1669,6 +1733,7 @@ mod tests {
                 &bad,
                 &SubmitSettings::default(),
                 &NotifySettings::default(),
+                &DiscordSettings::default(),
                 &AtcoderProblemsSettings::default(),
                 &ProblemSettings::default(),
                 Interpreter::Cpython,
@@ -1687,6 +1752,7 @@ mod tests {
                 &appearance,
                 &SubmitSettings::default(),
                 &NotifySettings::default(),
+                &DiscordSettings::default(),
                 &AtcoderProblemsSettings::default(),
                 &ProblemSettings::default(),
                 Interpreter::Cpython,
@@ -1704,6 +1770,7 @@ mod tests {
             &appearance,
             &SubmitSettings::default(),
             &NotifySettings::default(),
+            &DiscordSettings::default(),
             &AtcoderProblemsSettings::default(),
             &ProblemSettings::default(),
             Interpreter::Cpython,
@@ -1752,12 +1819,17 @@ mod tests {
             judge: true,
             contest_start: false,
         };
+        let discord = DiscordSettings {
+            enabled: true,
+            show_problem: false,
+        };
         write_settings(
             &dir.0,
             &[],
             &Appearance::default(),
             &submit,
             &notify,
+            &discord,
             &AtcoderProblemsSettings::default(),
             &ProblemSettings::default(),
             Interpreter::Cpython,
@@ -1767,6 +1839,7 @@ mod tests {
         .unwrap();
         assert_eq!(submit_settings(&dir.0), submit);
         assert_eq!(notify_settings(&dir.0), notify);
+        assert_eq!(discord_settings(&dir.0), discord);
         // 初めての起動で作る settings.json にも書く
         write_default_settings(&dir.0).unwrap();
         assert_eq!(submit_settings(&dir.0), SubmitSettings::default());
@@ -1796,6 +1869,7 @@ mod tests {
                 &Appearance::default(),
                 &SubmitSettings::default(),
                 &NotifySettings::default(),
+                &DiscordSettings::default(),
                 &AtcoderProblemsSettings {
                     user: user.to_string(),
                 },
@@ -1854,6 +1928,7 @@ mod tests {
                 &Appearance::default(),
                 &SubmitSettings::default(),
                 &NotifySettings::default(),
+                &DiscordSettings::default(),
                 &AtcoderProblemsSettings::default(),
                 &ProblemSettings::default(),
                 Interpreter::Cpython,
@@ -1872,6 +1947,30 @@ mod tests {
         // 初めての起動で作る settings.json は空
         write_default_settings(&dir.0).unwrap();
         assert!(standings_settings(&dir.0).follow.is_empty());
+    }
+
+    #[cfg(feature = "online")]
+    #[test]
+    fn reads_discord_settings() {
+        let read = |text: &str| parse_settings(serde_json::from_str(text).unwrap()).unwrap();
+        let loaded = read(r#"{"version": 1}"#);
+        assert_eq!(loaded.discord, DiscordSettings::default());
+        assert!(!loaded.discord.enabled);
+        let loaded = read(r#"{"version": 1, "discord": {"enabled": true}}"#);
+        assert_eq!(
+            loaded.discord,
+            DiscordSettings {
+                enabled: true,
+                show_problem: true
+            }
+        );
+        // 読めない値のときは、問題を出さない
+        let loaded = read(r#"{"version": 1, "discord": {"enabled": true, "showProblem": "no"}}"#);
+        assert!(loaded.discord.enabled && !loaded.discord.show_problem);
+        assert_eq!(
+            loaded.appearance_problems,
+            ["discord.showProblem（true か false にしてください）"]
+        );
     }
 
     #[cfg(feature = "online")]
@@ -1953,6 +2052,7 @@ mod tests {
                 &Appearance::default(),
                 &SubmitSettings::default(),
                 &NotifySettings::default(),
+                &DiscordSettings::default(),
                 &AtcoderProblemsSettings::default(),
                 &ProblemSettings::default(),
                 interpreter,
@@ -1981,6 +2081,7 @@ mod tests {
             &Appearance::default(),
             &SubmitSettings::default(),
             &NotifySettings::default(),
+            &DiscordSettings::default(),
             &AtcoderProblemsSettings::default(),
             &ProblemSettings::default(),
             Interpreter::Cpython,
@@ -2115,6 +2216,7 @@ mod tests {
             &appearance,
             &SubmitSettings::default(),
             &NotifySettings::default(),
+            &DiscordSettings::default(),
             &AtcoderProblemsSettings::default(),
             &problem,
             Interpreter::Cpython,
@@ -2140,6 +2242,7 @@ mod tests {
                 &appearance,
                 &SubmitSettings::default(),
                 &NotifySettings::default(),
+                &DiscordSettings::default(),
                 &AtcoderProblemsSettings::default(),
                 &bad,
                 Interpreter::Cpython,
@@ -2201,6 +2304,7 @@ mod tests {
             &loaded.appearance,
             &loaded.submit,
             &loaded.notify,
+            &loaded.discord,
             &loaded.atcoder_problems,
             &loaded.problem,
             Interpreter::Pypy,
@@ -2305,6 +2409,7 @@ mod tests {
                 },
                 &SubmitSettings::default(),
                 &NotifySettings::default(),
+                &DiscordSettings::default(),
                 &AtcoderProblemsSettings::default(),
                 &ProblemSettings::default(),
                 Interpreter::Cpython,

@@ -21,6 +21,7 @@ import {
   type StandingsSettings,
   type LoadedKeyBinding,
   type NotifySettings,
+  type DiscordSettings,
   type ProblemSettings,
   type PythonSettings,
   type SettingsUi,
@@ -33,6 +34,7 @@ import { saveSettings } from "../ipc/state";
 import { bindingFromEvent, COMMANDS, isImeKey, setKeyBindings, type Command } from "../keybindings";
 import { remeasureEditor } from "../editor/Editor";
 import {
+  DISCORD_NOTE,
   ColorsSection,
   currentAssigned,
   FOLLOW_NOTE,
@@ -60,6 +62,7 @@ type Section =
   | "problem"
   | "submit"
   | "notify"
+  | "discord"
   | "past"
   | "follow"
   | "python"
@@ -67,7 +70,7 @@ type Section =
   | "templates";
 
 // ローカル版にない機能の設定（D-280）
-const ONLINE_SECTIONS: Section[] = ["submit", "notify", "past", "follow"];
+const ONLINE_SECTIONS: Section[] = ["submit", "notify", "discord", "past", "follow"];
 
 type Props = {
   // 今使っている見た目（開いたとき・キャンセルしたときに戻すもの）
@@ -76,6 +79,8 @@ type Props = {
   submit: SubmitSettings;
   // 今の通知の設定（D-239）
   notify: NotifySettings;
+  // 今の Discord の設定（D-303）
+  discord: DiscordSettings;
   // 今の AtCoder Problems の設定（AtCoder の ID。D-241）
   atcoderProblems: AtcoderProblemsSettings;
   // 今の順位表の設定（追跡するユーザー。D-253）
@@ -92,6 +97,7 @@ type Props = {
     appearance: Appearance,
     submit: SubmitSettings,
     notify: NotifySettings,
+    discord: DiscordSettings,
     atcoderProblems: AtcoderProblemsSettings,
     problem: ProblemSettings,
     python: PythonChoice,
@@ -113,6 +119,7 @@ function SettingsDialog({
   appearance,
   submit,
   notify,
+  discord,
   atcoderProblems,
   standings,
   problem,
@@ -132,6 +139,7 @@ function SettingsDialog({
   const [draft, setDraft] = useState<Appearance>(appearance);
   const [submitDraft, setSubmitDraft] = useState<SubmitSettings>(submit);
   const [notifyDraft, setNotifyDraft] = useState<NotifySettings>(notify);
+  const [discordDraft, setDiscordDraft] = useState<DiscordSettings>(discord);
   const [pastDraft, setPastDraft] = useState<AtcoderProblemsSettings>(atcoderProblems);
   const [followDraft, setFollowDraft] = useState<StandingsSettings>(standings);
   const [problemDraft, setProblemDraft] = useState<ProblemSettings>(problem);
@@ -150,6 +158,7 @@ function SettingsDialog({
     setDraft(appearance);
     setSubmitDraft(submit);
     setNotifyDraft(notify);
+    setDiscordDraft(discord);
     setPastDraft(atcoderProblems);
     setFollowDraft(standings);
     setProblemDraft(problem);
@@ -262,6 +271,7 @@ function SettingsDialog({
         appearanceToSave,
         submitDraft,
         notifyDraft,
+        discordDraft,
         pastDraft,
         problemDraft,
         pythonDraft,
@@ -276,7 +286,7 @@ function SettingsDialog({
         return;
       }
       setKeyBindings(bindings);
-      onSaved(appearanceToSave, submitDraft, notifyDraft, pastDraft, problemDraft, pythonDraft, followDraft);
+      onSaved(appearanceToSave, submitDraft, notifyDraft, discordDraft, pastDraft, problemDraft, pythonDraft, followDraft);
       onClose();
       if (ui) {
         onSwitchToEditor();
@@ -312,6 +322,7 @@ function SettingsDialog({
                 ["problem", PROBLEM_SECTION_LABEL],
                 ["submit", "提出"],
                 ["notify", "通知"],
+                ["discord", "Discord"],
                 ["past", "過去問"],
                 ["follow", "追跡"],
                 ["python", "Python"],
@@ -375,6 +386,9 @@ function SettingsDialog({
               draft={notifyDraft}
               onToggle={(which, on) => setNotifyDraft((current) => ({ ...current, [which]: on }))}
             />
+          )}
+          {ONLINE && section === "discord" && (
+            <DiscordSection draft={discordDraft} onChange={setDiscordDraft} />
           )}
           {ONLINE && section === "past" && (
             <div className="settings-view">
@@ -590,6 +604,38 @@ function NotifySection({
         が通知を許可するかを聞くので、「許可」を押してください。通知が出ないときは、システム設定の「通知」で「AtCoder
         Studio」を許可してください（IDE からは、許可されているかが分かりません）。集中モードの間は、バナーが出ません。
       </p>
+    </div>
+  );
+}
+
+// Discord のプロフィールの表示（D-303）。初期値はオフ
+function DiscordSection({
+  draft,
+  onChange,
+}: {
+  draft: DiscordSettings;
+  onChange: (next: DiscordSettings) => void;
+}) {
+  return (
+    <div className="settings-view">
+      <label className="settings-check">
+        <input
+          type="checkbox"
+          checked={draft.enabled}
+          onChange={(event) => onChange({ ...draft, enabled: event.target.checked })}
+        />
+        解いている問題と言語を Discord のプロフィールに表示する
+      </label>
+      <label className="settings-check">
+        <input
+          type="checkbox"
+          checked={draft.showProblem}
+          disabled={!draft.enabled}
+          onChange={(event) => onChange({ ...draft, showProblem: event.target.checked })}
+        />
+        どの問題かも表示する（オフなら「問題を解いています」）
+      </label>
+      <p className="settings-note">{DISCORD_NOTE}</p>
     </div>
   );
 }

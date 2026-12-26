@@ -39,8 +39,8 @@ use crate::session::{self, Keychain, SessionState, SessionView};
 use crate::snippets;
 use crate::sources::{self, ReadOnlySource};
 use crate::storage::{
-    self, Appearance, AtcoderProblemsSettings, KeyBinding, Layout, Loaded, LoadedSettings,
-    NotifySettings, ProblemSettings, SavedState, SubmitSettings,
+    self, Appearance, AtcoderProblemsSettings, DiscordSettings, KeyBinding, Layout, Loaded,
+    LoadedSettings, NotifySettings, ProblemSettings, SavedState, SubmitSettings,
 };
 #[cfg(feature = "online")]
 use crate::submit::{self, SubmissionView, SubmitOutcome};
@@ -2266,6 +2266,28 @@ pub fn watch_contest_start(contest: Option<String>, app: AppHandle) -> Result<()
     crate::notify::watch_contest_start(&app, contest)
 }
 
+// 今の問題と言語を、Discord のプロフィールに出す（D-303）。出すか・問題も出すかは、settings.json を読み直して決める。
+// 状態は discord-status のイベントで画面に知らせる
+#[cfg(feature = "online")]
+#[tauri::command]
+pub fn update_discord(
+    problem: Option<ProblemId>,
+    language: Option<Language>,
+    app: AppHandle,
+) -> Result<(), String> {
+    ensure_primary(&app)?;
+    // 画面から届いた ID の形を確かめる
+    let problem = problem
+        .map(|id| ProblemId::new(&id.contest, &id.task))
+        .transpose()?;
+    let settings = storage::discord_settings(&app_dir(&app)?);
+    crate::discord::set(
+        &app,
+        crate::discord::shown(settings, problem.as_ref(), language),
+    );
+    Ok(())
+}
+
 // 問題の解説の一覧を既定のブラウザで開く（Phase 25 作業 2。D-244）。IDE は AtCoder を読まない
 #[cfg(feature = "online")]
 #[tauri::command]
@@ -2764,6 +2786,8 @@ pub struct SettingsView {
     submit: SubmitSettings,
     // 通知の設定（D-239）。画面は設定の画面に使うだけで、知らせるときは Rust 側が読み直す
     notify: NotifySettings,
+    // Discord の設定（D-303）。Discord に渡すときは Rust 側が読み直す
+    discord: DiscordSettings,
     // AtCoder Problems の設定（AtCoder の ID。D-241）。表を出すときは Rust 側が読み直す
     atcoder_problems: AtcoderProblemsSettings,
     // 順位表の設定（追跡するユーザー。D-253）。表を作るときは Rust 側が読み直す
@@ -2784,6 +2808,7 @@ impl SettingsView {
             appearance: loaded.appearance,
             submit: loaded.submit,
             notify: loaded.notify,
+            discord: loaded.discord,
             atcoder_problems: loaded.atcoder_problems,
             standings: loaded.standings,
             problem: loaded.problem,
@@ -2799,6 +2824,7 @@ impl SettingsView {
             appearance: Appearance::default(),
             submit: SubmitSettings::default(),
             notify: NotifySettings::default(),
+            discord: DiscordSettings::default(),
             atcoder_problems: AtcoderProblemsSettings::default(),
             standings: storage::StandingsSettings::default(),
             problem: ProblemSettings::default(),
@@ -3509,6 +3535,7 @@ pub async fn save_settings(
     appearance: Appearance,
     submit: SubmitSettings,
     notify: NotifySettings,
+    discord: DiscordSettings,
     atcoder_problems: AtcoderProblemsSettings,
     problem: ProblemSettings,
     interpreter: Interpreter,
@@ -3549,6 +3576,7 @@ pub async fn save_settings(
         &appearance,
         &submit,
         &notify,
+        &discord,
         &atcoder_problems,
         &problem,
         interpreter,

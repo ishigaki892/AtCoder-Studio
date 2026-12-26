@@ -30,6 +30,10 @@ export type Keys = Omit<KeyBinding, "command">;
 export type Assigned = Record<Command, Keys | null>;
 
 // ローカル版には問題文の欄がなく、右の欄に経過時間・記録・メモを出す（D-280）
+// Discord の設定の説明（D-303。設定1・設定2 で同じ）
+export const DISCORD_NOTE =
+  "この Mac で Discord のアプリを起動している間だけ表示します（ブラウザの Discord では表示できません）。表示は、あなたのプロフィールを見られる人に見えます。渡すのは、問題（例：ABC452 D）・言語・経過時間だけで、コードは渡しません。";
+
 export const PROBLEM_SECTION_LABEL = ONLINE ? "問題文" : "問題";
 export const PROBLEM_SIZE_LABEL = ONLINE ? "問題文の文字の大きさ" : "右の欄の文字の大きさ";
 // 自作のライブラリを 1 つのファイルにまとめるとき

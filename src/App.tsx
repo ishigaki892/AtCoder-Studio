@@ -29,6 +29,7 @@ import {
   DEFAULT_ATCODER_PROBLEMS_SETTINGS,
   DEFAULT_STANDINGS_SETTINGS,
   DEFAULT_NOTIFY_SETTINGS,
+  DEFAULT_DISCORD_SETTINGS,
   DEFAULT_PROBLEM_SETTINGS,
   DEFAULT_PYTHON_SETTINGS,
   type Appearance,
@@ -38,9 +39,11 @@ import {
   type SettingsView,
   type SubmitSettings,
   type NotifySettings,
+  type DiscordSettings,
   type AtcoderProblemsSettings,
   type StandingsSettings,
 } from "./ipc/state";
+import { useDiscord, type DiscordStatus } from "./ipc/discord";
 import SettingsDialog from "./settings/SettingsDialog";
 import SettingsEditor from "./settings/SettingsEditor";
 import PaneBoundary from "./layout/PaneBoundary";
@@ -312,6 +315,36 @@ function SettingsIcon() {
   );
 }
 
+// Discord に表示しているか（D-303）。ゲームのコントローラーと、つながっているときの点
+function DiscordIcon() {
+  return (
+    <svg
+      width="24"
+      height="24"
+      viewBox="0 0 24 24"
+      fill="none"
+      stroke="currentColor"
+      strokeWidth="1.5"
+      aria-hidden="true"
+    >
+      <path d="M7.5 7h9a4 4 0 0 1 3.9 3.1l1 4.6a2.4 2.4 0 0 1-4.2 2L15.5 15h-7l-1.7 1.7a2.4 2.4 0 0 1-4.2-2l1-4.6A4 4 0 0 1 7.5 7z" />
+      <path d="M8.5 9.5v3M7 11h3M14.5 11h.01M17 11h.01" strokeLinecap="round" />
+      <circle className="discord-dot" cx="20" cy="5" r="3" stroke="none" />
+    </svg>
+  );
+}
+
+function discordText(status: DiscordStatus): string {
+  switch (status.state) {
+    case "connected":
+      return "Discord に表示しています";
+    case "failed":
+      return `Discord に表示できません：${status.message}`;
+    default:
+      return "Discord につないでいます（Discord のアプリを起動してください）";
+  }
+}
+
 // settings.json の中身（キー割り当て・見た目）を使う（D-052・D-159）。読めなかったものがあれば、知らせの文を返す
 function applySettings(settings: SettingsView): string | null {
   const { unknown, duplicates } = setKeyBindings(settings.keyBindings);
@@ -470,6 +503,8 @@ function App() {
   });
   // 通知の設定（Phase 22 作業 2。D-239）。設定の画面に使う。知らせるかは Rust 側が読み直して決める
   const [notifySettings, setNotifySettings] = useState<NotifySettings>(DEFAULT_NOTIFY_SETTINGS);
+  // Discord の設定（D-303）。設定の画面と、アクティビティバーのアイコンに使う
+  const [discordSettings, setDiscordSettings] = useState<DiscordSettings>(DEFAULT_DISCORD_SETTINGS);
   // AtCoder Problems の設定（Phase 24。D-241）。過去問の表に ID を渡すのと、設定の画面に使う
   const [atcoderProblemsSettings, setAtcoderProblemsSettings] = useState<AtcoderProblemsSettings>(
     DEFAULT_ATCODER_PROBLEMS_SETTINGS,
@@ -1825,6 +1860,7 @@ function App() {
         setAppearance(startup.settings.appearance);
         setSubmitSettings(startup.settings.submit);
         setNotifySettings(startup.settings.notify);
+        setDiscordSettings(startup.settings.discord);
         setAtcoderProblemsSettings(startup.settings.atcoderProblems);
         setStandingsSettings(startup.settings.standings);
         setProblemSettings(startup.settings.problem);
@@ -2114,6 +2150,7 @@ function App() {
     saved: Appearance,
     submit: SubmitSettings,
     notify: NotifySettings,
+    discord: DiscordSettings,
     atcoderProblems: AtcoderProblemsSettings,
     problem: ProblemSettings,
     python: PythonChoice,
@@ -2122,6 +2159,7 @@ function App() {
     setAppearance(saved);
     setSubmitSettings(submit);
     setNotifySettings(notify);
+    setDiscordSettings(discord);
     setAtcoderProblemsSettings(atcoderProblems);
     setStandingsSettings(standings);
     setProblemSettings(problem);
@@ -2298,6 +2336,7 @@ function App() {
         setAppearance(settings.appearance);
         setSubmitSettings(settings.submit);
         setNotifySettings(settings.notify);
+        setDiscordSettings(settings.discord);
         setAtcoderProblemsSettings(settings.atcoderProblems);
         setStandingsSettings(settings.standings);
         setProblemSettings(settings.problem);
@@ -2454,6 +2493,12 @@ function App() {
     setPanel((current) => next ?? { ...current, visible: false });
   }
 
+  const discordStatus = useDiscord(
+    discordSettings,
+    currentProblem,
+    tabs.activePath ? editorLanguageOf(tabs.activePath) : null,
+  );
+
   return (
     <div
       className="app"
@@ -2480,6 +2525,17 @@ function App() {
             </button>
           );
         })}
+        {ONLINE && discordSettings.enabled && (
+          <button
+            type="button"
+            className={`activitybar-item activitybar-discord ${discordStatus.state}`}
+            data-tip={discordText(discordStatus)}
+            aria-label={discordText(discordStatus)}
+            onClick={() => void openSettings()}
+          >
+            <DiscordIcon />
+          </button>
+        )}
         <button
           type="button"
           className="activitybar-item activitybar-bottom"
@@ -2742,6 +2798,7 @@ function App() {
               appearance={appearance}
               submit={submitSettings}
               notify={notifySettings}
+              discord={discordSettings}
               atcoderProblems={atcoderProblemsSettings}
               standings={standingsSettings}
               problem={problemSettings}
@@ -3001,6 +3058,7 @@ function App() {
           appearance={appearance}
           submit={submitSettings}
           notify={notifySettings}
+          discord={discordSettings}
           atcoderProblems={atcoderProblemsSettings}
           standings={standingsSettings}
           problem={problemSettings}

@@ -110,6 +110,7 @@ const ONLINE_COMMANDS: &[&str] = &[
     "contest_standings",
     "contest_period",
     "watch_contest_start",
+    "update_discord",
     "atcoder_refresh_submission",
     "open_submit_page",
     "open_submission_page",

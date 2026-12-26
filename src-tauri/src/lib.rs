@@ -10,6 +10,8 @@ mod complexity;
 mod cpp;
 mod cpp_expand;
 mod debug;
+#[cfg(feature = "online")]
+mod discord;
 mod gen_template;
 mod history;
 #[cfg(feature = "online")]
@@ -271,6 +273,8 @@ pub fn run() {
             commands::contest_period,
             #[cfg(feature = "online")]
             commands::watch_contest_start,
+            #[cfg(feature = "online")]
+            commands::update_discord,
             #[cfg(feature = "online")]
             commands::atcoder_refresh_submission,
             #[cfg(feature = "online")]

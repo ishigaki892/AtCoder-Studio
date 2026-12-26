@@ -103,6 +103,7 @@
     "allow-contest-standings",
     "allow-contest-period",
     "allow-watch-contest-start",
+    "allow-update-discord",
     "allow-atcoder-refresh-submission",
     "allow-open-submit-page",
     "allow-open-submission-page",
