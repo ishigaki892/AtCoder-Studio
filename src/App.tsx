@@ -2990,7 +2990,7 @@ function App() {
             />
           )}
           {ONLINE && (
-            <div className="panel-tabs" role="tablist" aria-label="問題文の欄">
+            <div className="panel-tabs" role="tablist" aria-label="問題文の欄" onWheel={scrollToolbarSideways}>
               {([["problem", "問題文"], ["browser", "ブラウザ"]] as const).map(([id, label]) => (
                 <button
                   key={id}

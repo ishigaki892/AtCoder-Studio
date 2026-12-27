@@ -1573,8 +1573,24 @@ button.breadcrumb:focus-visible {
   display: flex;
   flex: none;
   height: var(--tab-height);
+  /* 収まらないときは、隣の欄にはみ出さず、横にスクロールする（上のバーと同じ。D-275） */
+  overflow-x: auto;
+  overflow-y: hidden;
   background: var(--bg-toolbar);
   border-bottom: 1px solid var(--border);
+}
+
+.panel-tabs::-webkit-scrollbar {
+  height: 3px;
+}
+
+.panel-tabs::-webkit-scrollbar-track,
+.panel-tabs::-webkit-scrollbar-thumb {
+  background: transparent;
+}
+
+.panel-tabs:hover::-webkit-scrollbar-thumb {
+  background: var(--scrollbar-thumb);
 }
 
 .panel-tab {
@@ -1673,12 +1689,11 @@ button.breadcrumb:focus-visible {
 
 /* 実行の対象（D-105）。タブの列の右端に置く */
 .panel-target {
+  flex: none;
   margin-left: auto;
   align-self: center;
   padding: 0 12px;
-  overflow: hidden;
   color: var(--fg-secondary);
-  text-overflow: ellipsis;
   white-space: nowrap;
 }
 

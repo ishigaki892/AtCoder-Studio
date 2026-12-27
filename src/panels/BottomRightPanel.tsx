@@ -1,6 +1,7 @@
 // 右下パネル（原典 §4.8、D-043）：「提出結果」（Phase 6 作業 3。D-148）と「追跡」（Phase 31。D-253）のタブ。
 // デバッグ情報は、サイドバーの「実行とデバッグ」に置く（Phase 12 作業 1。D-182）
 import type { ReactNode } from "react";
+import { scrollToolbarSideways } from "../layout/toolbarScroll";
 
 export type BottomRightTab = "submissions" | "follow";
 
@@ -19,7 +20,7 @@ function BottomRightPanel({ tab, onTab, judging, children }: Props) {
   ];
   return (
     <div className="right-panel">
-      <div className="panel-tabs" role="tablist">
+      <div className="panel-tabs" role="tablist" onWheel={scrollToolbarSideways}>
         {tabs.map(([id, label]) => (
           <button
             key={id}

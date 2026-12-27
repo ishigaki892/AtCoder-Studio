@@ -1,6 +1,7 @@
 import { memo, useCallback, useEffect, useMemo, useRef, useState, type KeyboardEvent } from "react";
 import type { CaseResult, Diagnostic } from "../ipc/run";
 import type { LogEntry } from "./runLog";
+import { scrollToolbarSideways } from "../layout/toolbarScroll";
 import { copyText } from "./copyText";
 import { splitLocations } from "./logLinks";
 import { LocationButton, type OpenLocation } from "./LocationText";
@@ -225,6 +226,11 @@ function BottomPanel({
     },
     [],
   );
+  // タブの行が収まらずスクロールするときに、選んだタブ（テストの開始などで切り替わったものも）を見えるところに出す
+  useEffect(() => {
+    const index = PANEL_TABS.findIndex((tab) => tab.id === selected);
+    tabRefs.current[index]?.scrollIntoView({ block: "nearest", inline: "nearest" });
+  }, [selected]);
   const logIsEmpty = !log || log.every((entry) => entry.text === "");
 
   async function handleCopy() {
@@ -251,7 +257,7 @@ function BottomPanel({
 
   return (
     <>
-      <div className="panel-tabs" role="tablist" onKeyDown={handleKeyDown}>
+      <div className="panel-tabs" role="tablist" onKeyDown={handleKeyDown} onWheel={scrollToolbarSideways}>
         {PANEL_TABS.map((tab, index) => (
           <button
             key={tab.id}
