@@ -2288,6 +2288,42 @@ pub fn update_discord(
     Ok(())
 }
 
+// 問題文の欄の「ブラウザ」（D-304）。place は、欄の場所に置く（null なら隠して、キー入力を IDE の画面に戻す）
+#[cfg(feature = "online")]
+#[tauri::command]
+pub fn browser_place(
+    place: Option<crate::browser::Place>,
+    app: AppHandle,
+) -> Result<crate::browser::Page, String> {
+    ensure_primary(&app)?;
+    let hide = place.is_none();
+    let page = crate::browser::place(&app, place)?;
+    if hide {
+        crate::browser::focus_ide(&app);
+    }
+    Ok(page)
+}
+
+// URL を開く。URL に見えない文字は Google で検索する
+#[cfg(feature = "online")]
+#[tauri::command]
+pub fn browser_go(input: String, app: AppHandle) -> Result<(), String> {
+    crate::browser::go(&app, &input)
+}
+
+#[cfg(feature = "online")]
+#[tauri::command]
+pub fn browser_act(action: crate::browser::Action, app: AppHandle) -> Result<(), String> {
+    crate::browser::act(&app, action)
+}
+
+// 開いているページを、既定のブラウザで開く
+#[cfg(feature = "online")]
+#[tauri::command]
+pub fn browser_open_outside() -> Result<(), String> {
+    problem::open_url(&crate::browser::current_url()?)
+}
+
 // 問題の解説の一覧を既定のブラウザで開く（Phase 25 作業 2。D-244）。IDE は AtCoder を読まない
 #[cfg(feature = "online")]
 #[tauri::command]

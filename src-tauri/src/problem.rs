@@ -773,7 +773,7 @@ pub fn open_editorial(id: &ProblemId) -> Result<(), String> {
 }
 
 #[cfg(feature = "online")]
-fn open_url(url: &str) -> Result<(), String> {
+pub fn open_url(url: &str) -> Result<(), String> {
     let status = Command::new("/usr/bin/open")
         .arg(url)
         .status()

@@ -4,6 +4,8 @@
 
 mod app_files;
 mod atcoder_problems;
+#[cfg(feature = "online")]
+mod browser;
 mod commands;
 mod compare;
 mod complexity;
@@ -275,6 +277,14 @@ pub fn run() {
             commands::watch_contest_start,
             #[cfg(feature = "online")]
             commands::update_discord,
+            #[cfg(feature = "online")]
+            commands::browser_place,
+            #[cfg(feature = "online")]
+            commands::browser_go,
+            #[cfg(feature = "online")]
+            commands::browser_act,
+            #[cfg(feature = "online")]
+            commands::browser_open_outside,
             #[cfg(feature = "online")]
             commands::atcoder_refresh_submission,
             #[cfg(feature = "online")]

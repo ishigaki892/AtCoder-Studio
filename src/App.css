@@ -2287,6 +2287,91 @@ button.breadcrumb:focus-visible {
   overflow: auto;
 }
 
+/* 「問題文」「ブラウザ」のタブ（D-304）。スクロールするのはタブの下だけ */
+.problem.with-tabs {
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+}
+
+.problem-body {
+  flex: 1 1 0;
+  min-height: 0;
+  overflow: auto;
+}
+
+.browser-pane {
+  display: flex;
+  flex: 1 1 0;
+  flex-direction: column;
+  min-height: 0;
+}
+
+.problem-body[hidden],
+.browser-pane[hidden] {
+  display: none;
+}
+
+.browser-bar {
+  display: flex;
+  flex: none;
+  align-items: center;
+  gap: 4px;
+  padding: 8px 8px 10px;
+}
+
+.browser-button {
+  flex: none;
+  width: 24px;
+  height: 24px;
+  padding: 0;
+  border: none;
+  border-radius: 4px;
+  background: none;
+  color: var(--fg-secondary);
+  font: inherit;
+  cursor: pointer;
+}
+
+.browser-button:hover {
+  background: var(--bg-toolbar);
+  color: var(--fg-strong);
+}
+
+.browser-form {
+  flex: 1 1 0;
+  min-width: 0;
+}
+
+.browser-input {
+  width: 100%;
+  box-sizing: border-box;
+}
+
+.browser-links {
+  display: flex;
+  flex: none;
+  flex-wrap: wrap;
+  gap: 4px 12px;
+  padding: 0 12px 10px;
+  border-bottom: 1px solid var(--border);
+}
+
+.browser-loading {
+  color: var(--fg-muted);
+}
+
+.browser-notice {
+  flex: none;
+  padding: 0 12px 6px;
+}
+
+/* ここに WebKit の部品が重なる */
+.browser-page {
+  flex: 1 1 0;
+  min-height: 0;
+}
+
 .problem-empty {
   padding: 12px;
   color: var(--fg-muted);

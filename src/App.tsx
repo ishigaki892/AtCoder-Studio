@@ -92,6 +92,7 @@ import {
 } from "./ipc/workspace";
 import BottomPanel, { type PanelTab } from "./panels/BottomPanel";
 import ProblemPane from "./panels/ProblemPane";
+import BrowserPane from "./panels/BrowserPane";
 import ProblemSelector from "./panels/ProblemSelector";
 import ContestClock from "./panels/ContestClock";
 import VirtualClock from "./panels/VirtualClock";
@@ -604,6 +605,9 @@ function App() {
     setPythonFormatOnSave(pythonSettings.formatOnSave);
   }, [pythonSettings.formatOnSave]);
   const [settingsOpen, setSettingsOpen] = useState(false);
+  // 問題文の欄のタブ（D-304）。「ブラウザ」は、初めて選んだときに作り、あとは残す
+  const [problemTab, setProblemTab] = useState<"problem" | "browser">("problem");
+  const [browserOpened, setBrowserOpened] = useState(false);
   const [settingsSeq, setSettingsSeq] = useState(0);
   const settingsOpenRef = useRef(false);
   settingsOpenRef.current = settingsOpen;
@@ -2958,7 +2962,7 @@ function App() {
 
       <div className="right-column" ref={rightColumnRef} hidden={!rightColumn.visible}>
         <section
-          className="problem"
+          className={ONLINE ? "problem with-tabs" : "problem"}
           style={{ flexGrow: ONLINE && bottomRightPanel.visible ? 1 - bottomRightPanel.ratio : 1 }}
         >
           <PaneBoundary name={ONLINE ? "問題文" : "問題"}>
@@ -2985,7 +2989,29 @@ function App() {
               onOpenRecords={() => openExtra("past")}
             />
           )}
-          {ONLINE && <ProblemPane
+          {ONLINE && (
+            <div className="panel-tabs" role="tablist" aria-label="問題文の欄">
+              {([["problem", "問題文"], ["browser", "ブラウザ"]] as const).map(([id, label]) => (
+                <button
+                  key={id}
+                  type="button"
+                  role="tab"
+                  aria-selected={problemTab === id}
+                  className={`panel-tab ${problemTab === id ? "active" : ""}`}
+                  onClick={() => {
+                    setProblemTab(id);
+                    if (id === "browser") {
+                      setBrowserOpened(true);
+                    }
+                  }}
+                >
+                  {label}
+                </button>
+              ))}
+            </div>
+          )}
+          {ONLINE && browserOpened && <BrowserPane active={problemTab === "browser"} problem={currentProblem} />}
+          {ONLINE && <div className="problem-body" hidden={problemTab !== "problem"}><ProblemPane
             id={currentProblem}
             target={target}
             untrusted={untrusted}
@@ -3004,7 +3030,7 @@ function App() {
             folderBlocked={restartBlocked()}
             onRestart={restartProblem}
             onMakeRandom={makeRandomPrograms}
-          />}
+          /></div>}
           </PaneBoundary>
         </section>
         {ONLINE && <Splitter
