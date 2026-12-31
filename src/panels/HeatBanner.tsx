@@ -8,6 +8,10 @@ function HeatBanner({ profiled, onClear }: { profiled: Profiled; onClear: () => 
     `実行回数（${profiled.input}）`,
     top ? `最多：${top.line} 行目の ${countText(top.count)}` : "文のある行がありません",
   ];
+  if (profiled.slow.length > 0) {
+    const lines = [...new Set(profiled.slow.map((item) => item.line))];
+    notes.push(`遅い書き方：${lines.join("・")} 行目`);
+  }
   if (!profiled.finished) {
     notes.push("時間切れで打ち切ったので、そこまでの回数です");
   } else if (profiled.exitCode !== 0) {
@@ -16,7 +20,7 @@ function HeatBanner({ profiled, onClear }: { profiled: Profiled; onClear: () => 
   const text = notes.join("・");
   return (
     <div className="heat-banner">
-      <span className="heat-banner-text" title={`${text}\n組み込みの中の手間（sort・sum・配列のコピーなど）は数えません`}>
+      <span className="heat-banner-text" title={`${text}\n回数には、組み込みの中の手間（sort・sum・配列のコピーなど）は入りません`}>
         {text}
       </span>
       <span className="heat-legend" title="最多の行との比の対数で 5 段に分けています">

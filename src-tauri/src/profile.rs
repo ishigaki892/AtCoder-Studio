@@ -90,12 +90,131 @@ pub struct LineCount {
     pub count: u64,
 }
 
+// 要素をなめる操作（`a.insert(i, x)`・`x in a` など）の、行と操作ごとの合計（kpc 0.1.13 から。D-305）
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+struct Scan {
+    line: u32,
+    op: String,
+    // 呼んだ回数と、触った要素の数の合計
+    calls: u64,
+    items: u64,
+}
+
+// 時間のかかった、遅い書き方の行（画面に出す）
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SlowLine {
+    pub line: u32,
+    // 書き方・何に時間がかかるか・直し方
+    pub what: String,
+    pub why: String,
+    pub fix: String,
+    pub calls: u64,
+    pub items: u64,
+}
+
+impl Scan {
+    // 本当に時間がかかっているか。境目は kpc の profile::Scan::slow と同じ（約 0.2 秒にあたる）。
+    // 1 回だけの操作は、書き方を変えても速くならないので除く
+    fn slow(&self) -> bool {
+        let limit = match self.op.as_str() {
+            "sort" | "sorted" => 10_000_000,
+            _ => 500_000_000,
+        };
+        self.calls > 1 && self.items >= limit
+    }
+
+    // （書き方, 何に時間がかかるか, 直し方）。文は kpc の profile::Scan::advice に合わせる
+    fn advice(&self) -> (&str, &str, &str) {
+        let op = self.op.as_str();
+        match op {
+            "in" => (
+                "x in a",
+                "見つかるまで前から順に調べる",
+                "`set` か `hashset` に入れて調べる。値が小さい整数なら `[bool]` の印でもよい",
+            ),
+            "index" => (
+                op,
+                "見つかるまで前から順に調べる",
+                "値から位置を引く `map`（値が小さい整数なら配列）を先に作っておく",
+            ),
+            "count" => (
+                op,
+                "全部の要素を調べる",
+                "値ごとの個数を `map` か配列に数えておく",
+            ),
+            "insert" | "remove_at" => (
+                op,
+                "後ろの要素を 1 つずつずらす",
+                "先頭と末尾だけなら `deque`、小さい順に保つためなら `ordset`・`ordmultiset` を使う",
+            ),
+            "sum" => (
+                op,
+                "全部の要素を足す",
+                "`p = prefix(a)` を 1 回作って `p[r] - p[l]` で引く。途中で値が変わるなら `fenwick`、全体の合計だけなら変数で持つ",
+            ),
+            "max" | "min" | "argmax" | "argmin" => (
+                op,
+                "全部の要素を調べる",
+                "これまでの最大・最小を変数で持つ。取り出しながらなら `maxheap`・`minheap`、区間なら `segtree` を使う",
+            ),
+            "sort" | "sorted" => (
+                op,
+                "毎回並べ替える",
+                "ループの外で 1 回だけ並べ替える。要素を足しながらなら `multiset`・`minheap` を使う",
+            ),
+            "rev" | "reversed" => (
+                op,
+                "全部の要素を写す",
+                "逆から読むだけなら `for i in (0..n).rev()` や `a[^(i + 1)]` を使う",
+            ),
+            "slice" => (
+                "a[l..r]",
+                "切り出すたびに新しい配列・文字列に写す",
+                "写さずに `for i in l..r` で元の `a[i]` を読む。文字列を比べるだけなら `rolling_hash` を使う",
+            ),
+            "+" => (
+                "a + b",
+                "足すたびに全部を写した新しい配列を作る",
+                "末尾に足すなら `a += b` か `a.push(x)` を使う",
+            ),
+            "s = s +" => (
+                "s = s + x",
+                "足すたびに文字列の全部を写す",
+                "`s += x` と書く",
+            ),
+            // この先の kpc が足した操作
+            _ => (op, "多くの要素を触る", "ループの外に出せないか考える"),
+        }
+    }
+}
+
+// 遅い書き方の行（重い順）
+fn slow_lines(scans: &[Scan]) -> Vec<SlowLine> {
+    let mut slow: Vec<&Scan> = scans.iter().filter(|scan| scan.slow()).collect();
+    slow.sort_by(|a, b| b.items.cmp(&a.items).then(a.line.cmp(&b.line)));
+    slow.into_iter()
+        .map(|scan| {
+            let (what, why, fix) = scan.advice();
+            SlowLine {
+                line: scan.line,
+                what: what.to_string(),
+                why: why.to_string(),
+                fix: fix.to_string(),
+                calls: scan.calls,
+                items: scan.items,
+            }
+        })
+        .collect()
+}
+
 // 測った結果（Finish::Profiled に入れる）
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Profiled {
     // 文のある行だけ。一度も通らなかった行は 0
     pub lines: Vec<LineCount>,
+    // 時間のかかった、遅い書き方の行（重い順。kpc 0.1.13 より前なら空）
+    pub slow: Vec<SlowLine>,
     // 最後まで動いたか（偽なら、上限で打ち切ったところまでの回数）
     pub finished: bool,
     // 入力の説明（「test/input.txt」「sample-1」「生成器（seed 1）」など）
@@ -121,6 +240,9 @@ struct Output {
     version: u32,
     finished: bool,
     lines: Vec<LineCount>,
+    // kpc 0.1.13 から
+    #[serde(default)]
+    scans: Vec<Scan>,
 }
 
 fn parse(text: &str) -> Result<Output, String> {
@@ -232,6 +354,7 @@ fn measure(
     if let (Outcome::Exited(code), Some(text)) = (recorded.outcome, &recorded.output) {
         let output = parse(text).map_err(failed)?;
         return Ok(Profiled {
+            slow: slow_lines(&output.scans),
             lines: output.lines,
             finished: output.finished,
             input: recorded.label,
@@ -459,6 +582,27 @@ mod tests {
         assert!(parse("").is_err());
     }
 
+    // 遅い書き方は、時間のかかったものだけを、重い順に出す（D-305）
+    #[test]
+    fn picks_only_costly_scans() {
+        // kpc 0.1.13 より前の結果には scans がない
+        let old = parse(r#"{"version":1,"finished":true,"lines":[]}"#).unwrap();
+        assert!(slow_lines(&old.scans).is_empty());
+        let output = parse(
+            r#"{"version":1,"finished":true,"lines":[],"scans":[
+                {"line":5,"op":"sorted","calls":1000,"items":10000000},
+                {"line":4,"op":"in","calls":60000,"items":499999999},
+                {"line":3,"op":"insert","calls":60000,"items":1800000000},
+                {"line":6,"op":"sort","calls":1,"items":20000000},
+                {"line":7,"op":"new-op","calls":2,"items":500000000}]}"#,
+        )
+        .unwrap();
+        let slow = slow_lines(&output.scans);
+        let got: Vec<(u32, &str)> = slow.iter().map(|s| (s.line, s.what.as_str())).collect();
+        assert_eq!(got, [(3, "insert"), (7, "new-op"), (5, "sorted")]);
+        assert!(slow[0].fix.contains("`deque`"));
+    }
+
     #[test]
     fn reads_the_input_from_the_screen() {
         let read = |text: &str| serde_json::from_str::<ProfileInput>(text).unwrap();
@@ -580,6 +724,23 @@ mod tests {
         };
         assert!(!profiled.finished);
         assert!(count(profiled, 3).unwrap() > 1000);
+
+        // 遅い書き方の行が出る（kpc 0.1.13 以上）。軽い 2 行目の操作は出さない
+        std::fs::write(
+            dir.join("main.kp"),
+            "a = [i for i in 0..20000]\nprint(sum(a), 3 in a)\nc = 0\nfor i in 0..40000 {\n    if i in a { c += 1 }\n}\nprint(c)\n",
+        )
+        .unwrap();
+        let finish = run(ProfileInput::File, limit);
+        let Finish::Profiled(profiled) = &finish else {
+            panic!("{finish:?}");
+        };
+        let slow: Vec<(u32, &str)> = profiled
+            .slow
+            .iter()
+            .map(|s| (s.line, s.what.as_str()))
+            .collect();
+        assert_eq!(slow, [(5, "x in a")]);
 
         // 変換できないプログラム
         std::fs::write(dir.join("main.kp"), "print(1 +)\n").unwrap();

@@ -21,10 +21,9 @@ import type { Language } from "../ipc/workspace";
 import { japanesePhrases } from "./phrases";
 import { indentRainbow } from "./indentRainbow";
 import { errorLens } from "./errorLens";
-import { heatEffect, heatField } from "./heat";
+import { heatEffect, heatField, type Heat } from "./heat";
 import { lensEffect, lensField, setLensHandler, type LensId, type LensItem } from "./codeLens";
 import { stickyScroll } from "./stickyScroll";
-import type { LineCount } from "../ipc/run";
 import { fullWidthSpace } from "./fullWidthSpace";
 import { minimap, setMinimapOpen, setMinimapToggle } from "./minimap";
 import { SYNTAX_COLORS } from "./syntaxColors";
@@ -142,6 +141,14 @@ const editorTheme = EditorView.theme(
       color: "var(--fg-secondary)",
       whiteSpace: "pre",
     },
+    // 時間のかかった、遅い書き方の説明（D-305）
+    ".cm-heat-slow": {
+      marginLeft: "2em",
+      color: "var(--lens-warning)",
+      whiteSpace: "pre",
+    },
+    // 使っていない変数・関数（D-305）
+    ".cm-unnecessary": { opacity: "0.55" },
     // 診断のある行の色と行末のメッセージ（Phase 8 作業 5。D-158）。行の色は背景の画像として重ね、
     // 今いる行の色と合わせて見えるようにする
     ".cm-errorLens-line-error": {
@@ -373,7 +380,7 @@ type Props = {
   // デバッグで止まった行（D-146 2.6）。なければ null
   stoppedLine: StoppedLine | null;
   // 開いているタブに出す、行ごとの実行回数（Phase 53。D-290）。なければ null
-  heat: readonly LineCount[] | null;
+  heat: Heat | null;
   // 開いているタブの 1 行目の上に出す、押せる文字（D-292）。なければ空
   lens: readonly LensItem[];
   onLens: (id: LensId) => void;

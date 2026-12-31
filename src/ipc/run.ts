@@ -84,9 +84,15 @@ export type Finish =
 // 1 行の実行回数。line は main.kp の行（1 始まり）
 export type LineCount = { line: number; count: number };
 
+// 時間のかかった、遅い書き方の行（kpc 0.1.13 から。D-305）。what は書き方、why は何に時間がかかるか、fix は直し方。
+// calls は呼んだ回数、items は触った要素の数の合計
+export type SlowLine = { line: number; what: string; why: string; fix: string; calls: number; items: number };
+
 export type Profiled = {
   // 文のある行だけ。一度も通らなかった行は 0
   lines: LineCount[];
+  // 重い順
+  slow: SlowLine[];
   // 最後まで動いたか（false なら、時間切れで打ち切ったところまでの回数）
   finished: boolean;
   // 入力の説明（「test/input.txt」「sample-1」など）

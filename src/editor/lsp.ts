@@ -37,6 +37,7 @@ import { IdeWorkspace } from "./workspace";
 import { inlayHints, QUIESCENT_EVENT } from "./inlayHints";
 import { semanticTokens } from "./semanticTokens";
 import { requestSignature, signatureHints } from "./signature";
+import { fadeUnnecessary } from "./unnecessary";
 import { sanitizeDocHTML } from "./sanitize";
 import { isCppPath, isKpPath, isPythonPath } from "./language";
 import { isAppKey, isReadOnlyKey } from "./readOnlyKey";
@@ -189,7 +190,7 @@ const client = new LSPClient({
       log: logLine,
     }),
   sanitizeHTML: sanitizeDocHTML,
-  extensions: [serverDiagnostics(), serverCompletion(), hoverTooltips(), inlayHints(), semanticTokens(), signatureHints(), serverStatus],
+  extensions: [fadeUnnecessary(), serverDiagnostics(), serverCompletion(), hoverTooltips(), inlayHints(), semanticTokens(), signatureHints(), serverStatus],
 });
 
 // 起動 1 回分の接続

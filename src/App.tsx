@@ -2872,7 +2872,7 @@ function App() {
             onUpdate={updateTab}
             reveal={reveal}
             stoppedLine={stoppedLine ?? tracedLine}
-            heat={heatShown?.lines ?? null}
+            heat={heatShown}
             lens={lens}
             onLens={pressLens}
             minimapOpen={minimapVisible}

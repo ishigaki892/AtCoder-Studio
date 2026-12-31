@@ -13,7 +13,7 @@ const KEYWORDS = new Set([
 // 型の名前。int1・line は読み取りの型（int1 は 1 を引いて読み、line は行を丸ごと読む）
 const TYPES = new Set([
   "int", "int1", "i128", "float", "f80", "bool", "char", "str", "line", "mint", "dmint", "range", "deque",
-  "set", "multiset", "ordset", "ordmultiset", "map", "hashmap", "hashset", "minheap", "maxheap",
+  "set", "multiset", "ordset", "ordmultiset", "map", "hashmap", "hashset", "minheap", "maxheap", "option",
 ]);
 
 // comment はブロックコメントの入れ子の深さ（0 なら外）

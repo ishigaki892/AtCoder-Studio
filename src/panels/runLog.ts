@@ -1,6 +1,6 @@
 // 実行ログの中身と、終わり方の説明（Phase 2 作業 4）
 import type { Finish, LogKind } from "../ipc/run";
-import { countText, hottest } from "../editor/heat";
+import { countText, hottest, slowText } from "../editor/heat";
 
 // lsp は rust-analyzer の状態・失敗の理由・標準エラー（画面で足す行。Phase 3b-2 作業 3。D-130）
 export type LogEntryKind = LogKind | "lsp";
@@ -103,7 +103,9 @@ export function describeFinish(finish: Finish, testTitle = "サンプルテス�
       // 行ごとの実行回数（kp。Phase 53。D-290）
       const top = hottest(finish.lines);
       const most = top ? `最多は ${top.line} 行目の ${countText(top.count)}` : "文のある行がありません";
-      return `実行回数（${finish.input}）：${most}${finish.finished ? "" : "。時間切れで打ち切ったので、そこまでの回数です"}`;
+      // 遅い書き方の行（kpc 0.1.13 から。D-305）。「main.kp:8」は押すと移動できる
+      const slow = finish.slow.map((item) => `\nmain.kp:${item.line}: 遅い書き方：${slowText(item)}\n  直し方：${item.fix}`);
+      return `実行回数（${finish.input}）：${most}${finish.finished ? "" : "。時間切れで打ち切ったので、そこまでの回数です"}${slow.join("")}`;
     }
     case "traced":
       // watch の変数の移り変わり（kp。Phase 53。D-291）
