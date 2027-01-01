@@ -116,6 +116,8 @@ export type ProblemSettings = {
   kpCheck: boolean;
   // 開始前のコンテストを予約したときに、Rated で参加登録する（D-302。既定はオフ）
   registerRated: boolean;
+  // 「解説」を、問題文の欄の「ブラウザ」で開く（D-306。既定はオフ＝既定のブラウザで開く）
+  editorialInside: boolean;
 };
 
 // 選べる言語と、画面に出す名前（D-208）
@@ -132,7 +134,7 @@ export const PROBLEM_BUTTONS = [
   { name: "saveSamples", label: "サンプルを保存" },
   { name: "refresh", label: "再取得" },
   { name: "openPage", label: "公式ページ" },
-  // 解説の一覧を既定のブラウザで開く（Phase 25 作業 2。D-244）
+  // 解説の一覧を開く。開く先は editorialInside で決まる（Phase 25 作業 2。D-244・D-306）
   { name: "editorial", label: "解説" },
   { name: "createProblem", label: "この問題を作る" },
   // ランダムテストの生成器と愚直解を examples/ に置く（Phase 35 作業 2。D-259）
@@ -151,6 +153,7 @@ export const DEFAULT_PROBLEM_SETTINGS: ProblemSettings = {
   kpLowercase: false,
   kpCheck: true,
   registerRated: false,
+  editorialInside: false,
 };
 
 // settings.json の python の欄（Phase 19。D-221）。パスが空なら探す。設定の画面は処理系だけを変える

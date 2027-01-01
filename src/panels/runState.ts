@@ -6,6 +6,8 @@ export type RunState =
   | "idle"
   | "running"
   | "testing"
+  // サンプルテストの判定を出し終えて、続けて検査している（kp。D-295）。ほかの操作を始めると、検査を止める（D-307）
+  | "inspecting"
   // 実行時の検査付きでテストしている（kp。Phase 54。D-294）
   | "checking"
   | "randomTesting"
@@ -27,6 +29,11 @@ export type ButtonView = {
   disabledReason: string | null;
 };
 
+// ほかの操作を始められるか。検査の間は、検査を止めて始める（D-307）
+function startable(state: RunState): boolean {
+  return state === "idle" || state === "inspecting";
+}
+
 const BUSY = "別の処理を実行中です";
 const NO_TARGET = "実行の対象のファイルがありません";
 // D-128：信頼していない作業領域では、実行・サンプルテストを使わない。「信頼しない」も記録するので、開き直しても聞かない。
@@ -36,7 +43,7 @@ export const UNTRUSTED = "このフォルダを信頼していないので使え
 // 結果の「このケースだけ実行」「失敗したケースだけ再実行」を押せない理由。押せるなら null（Phase 4a 作業 2。D-023）。
 // 実行の対象は、そのテストを実行したときの対象（hasTarget）。今開いているファイルではない
 export function caseRunBlock(state: RunState, hasTarget: boolean, trusted: boolean): string | null {
-  if (state !== "idle") {
+  if (!startable(state)) {
     return BUSY;
   }
   if (!trusted) {
@@ -95,7 +102,7 @@ export function runButtons(
     // デバッグ中は、このボタンの代わりにデバッグの操作のボタンを並べる（debugButtons）
     debug: { label: "デバッグ", disabledReason: BUSY },
   });
-  if (state !== "idle") {
+  if (!startable(state)) {
     return busy(state);
   }
   const reason = !trusted ? UNTRUSTED : hasTarget ? null : NO_TARGET;
@@ -122,7 +129,7 @@ export function submitButton(
   sending: boolean,
 ): ButtonView {
   const reason =
-    state !== "idle"
+    !startable(state)
       ? BUSY
       : sending
         ? "提出を送っているところです"
@@ -140,7 +147,7 @@ export function submitButton(
 // 開いていて、ほかの処理の間でない（結果を実行ログに出すので、動いている処理のログと混ざらないように）
 export function copyButton(state: RunState, hasSource: boolean, copying: boolean): ButtonView {
   const reason =
-    state !== "idle" || copying
+    !startable(state) || copying
       ? BUSY
       : hasSource
         ? null

@@ -186,13 +186,14 @@ const ONLINE_SECTIONS: [&str; 5] = [
     "standings",
     "discord",
 ];
-const ONLINE_PROBLEM_KEYS: [&str; 6] = [
+const ONLINE_PROBLEM_KEYS: [&str; 7] = [
     "buttons",
     "mainLoop",
     "fillInput",
     "pythonLowercase",
     "kpLowercase",
     "registerRated",
+    "editorialInside",
 ];
 const ONLINE_COMMANDS: [&str; 1] = ["showContest"];
 
@@ -437,6 +438,8 @@ pub struct ProblemSettings {
     pub kp_check: bool,
     // 開始前のコンテストを予約したときに、Rated で参加登録する（D-302。既定はオフ）
     pub register_rated: bool,
+    // 「解説」を、問題文の欄の「ブラウザ」で開く（D-306。既定はオフ＝既定のブラウザで開く）
+    pub editorial_inside: bool,
 }
 
 impl ProblemSettings {
@@ -475,6 +478,7 @@ impl Default for ProblemSettings {
             kp_lowercase: false,
             kp_check: true,
             register_rated: false,
+            editorial_inside: false,
         }
     }
 }
@@ -513,6 +517,7 @@ fn parse_problem_settings(value: &Value, problems: &mut Vec<String>) -> ProblemS
         ("kpLowercase", &mut settings.kp_lowercase),
         ("kpCheck", &mut settings.kp_check),
         ("registerRated", &mut settings.register_rated),
+        ("editorialInside", &mut settings.editorial_inside),
     ] {
         match section.get(key) {
             None => {}
@@ -1109,6 +1114,7 @@ pub fn write_settings(
         "kpLowercase": problem_settings.kp_lowercase,
         "kpCheck": problem_settings.kp_check,
         "registerRated": problem_settings.register_rated,
+        "editorialInside": problem_settings.editorial_inside,
     });
     // 読むときと同じ決まりで確かめる（画面が確かめたものでも、範囲の外の値・知らない名前などは書かない）
     let checked = serde_json::json!({
@@ -1209,6 +1215,7 @@ pub fn write_default_settings(dir: &Path) -> Result<(), String> {
             "kpLowercase": false,
             "kpCheck": true,
             "registerRated": false,
+            "editorialInside": false,
         },
         "submit": { "testBeforeSubmit": true, "confirmDialog": true },
         "notify": { "judge": false, "contestStart": false },
@@ -2152,7 +2159,7 @@ mod tests {
         // 知らない名前・重なりは使わず、知らない名前は知らせる。並びは書いた順のまま読む
         fs::write(
             dir.0.join(SETTINGS_FILE),
-            r#"{"version": 1, "problem": {"fontSize": 15, "buttons": ["refresh", "nope", "refresh", "openPage"], "mainLoop": true, "fillInput": true, "language": "cpp", "timer": false, "pythonLowercase": true, "kpLowercase": true, "kpCheck": false, "registerRated": true}}"#,
+            r#"{"version": 1, "problem": {"fontSize": 15, "buttons": ["refresh", "nope", "refresh", "openPage"], "mainLoop": true, "fillInput": true, "language": "cpp", "timer": false, "pythonLowercase": true, "kpLowercase": true, "kpCheck": false, "registerRated": true, "editorialInside": true}}"#,
         )
         .unwrap();
         let loaded = load();
@@ -2168,6 +2175,7 @@ mod tests {
                 kp_lowercase: true,
                 kp_check: false,
                 register_rated: true,
+                editorial_inside: true,
             }
         );
         assert_eq!(loaded.appearance.problem_font_size, 15);
@@ -2209,6 +2217,7 @@ mod tests {
             kp_lowercase: true,
             kp_check: false,
             register_rated: true,
+            editorial_inside: true,
         };
         write_settings(
             &dir.0,
@@ -2273,7 +2282,7 @@ mod tests {
             "notify": {"judge": "yes"},
             "atcoderProblems": {"user": "a/b"},
             "standings": {"follow": "x"},
-            "problem": {"buttons": ["nope"], "mainLoop": 1, "fillInput": true, "pythonLowercase": true, "kpLowercase": true, "registerRated": true, "language": "cpp", "timer": "no"}
+            "problem": {"buttons": ["nope"], "mainLoop": 1, "fillInput": true, "pythonLowercase": true, "kpLowercase": true, "registerRated": true, "editorialInside": true, "language": "cpp", "timer": "no"}
         }"#;
         fs::write(&path, text).unwrap();
         let Ok(Loaded::Ok(loaded)) = load_settings(&dir.0) else {

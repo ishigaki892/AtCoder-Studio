@@ -476,6 +476,7 @@ function SettingsEditor(props: Props) {
     mainLoop: ONLINE && hit("main() に for も書く", "problem.mainLoop", "テストケースが複数", "問題文"),
     pythonLowercase: ONLINE && hit("Python の変数を小文字にする", "problem.pythonLowercase", "入力のコード", "小文字", "Python", "問題文"),
     kpLowercase: ONLINE && hit("kp の変数を小文字にする", "problem.kpLowercase", "入力のコード", "小文字", "kp", "競プロ専用言語", "問題文"),
+    editorialInside: ONLINE && hit("解説を IDE の中のブラウザで開く", "problem.editorialInside", "解説", "ブラウザ", "問題文"),
     registerRated: ONLINE && hit("予約したときに Rated で参加登録する", "problem.registerRated", "予約", "参加登録", "Rated", "レーティング", "コンテスト", "問題文"),
     timer: hit("経過時間を出す", "problem.timer", "経過時間", "時間", PROBLEM_SECTION_LABEL),
     testFirst: ONLINE && hit("提出の前のサンプルテスト", "submit.testBeforeSubmit", "提出"),
@@ -511,7 +512,7 @@ function SettingsEditor(props: Props) {
     view: show.rainbow || show.lens || show.crumbs || show.editorSize || show.problemSize || show.ui,
     keys: show.keys,
     colors: colorGroups.some((g) => g.shown),
-    problem: show.kpCheck || show.buttons || show.language || show.fillInput || show.mainLoop || show.pythonLowercase || show.kpLowercase || show.registerRated || show.timer,
+    problem: show.kpCheck || show.buttons || show.language || show.fillInput || show.mainLoop || show.pythonLowercase || show.kpLowercase || show.editorialInside || show.registerRated || show.timer,
     submit: show.testFirst || show.confirm,
     notify: show.judge || show.start,
     discord: show.discord || show.discordProblem,
@@ -851,6 +852,16 @@ function SettingsEditor(props: Props) {
               label="kp の入力のコードの変数を小文字にする（N → n、S_X → s_x。予約語・組み込みと同じになる名前は末尾に _）"
               checked={problemDraft.kpLowercase}
               onChange={(on) => change(setProblemDraft, (c) => ({ ...c, kpLowercase: on }))}
+            />
+          )}
+          {ONLINE && show.editorialInside && (
+            <CheckItem
+              title="解説を開く場所"
+              jsonKey="problem.editorialInside"
+              label="解説を IDE の中のブラウザで開く（問題文の欄の「ブラウザ」に切り替える。オフなら既定のブラウザ）"
+              checked={problemDraft.editorialInside}
+              onChange={(on) => change(setProblemDraft, (c) => ({ ...c, editorialInside: on }))}
+              note="「ブラウザ」で開いていたページは置き換わります（「←」で戻れます）。"
             />
           )}
           {ONLINE && show.registerRated && (

@@ -793,6 +793,18 @@ function ProblemSection({
       <p className="settings-note">
         kp の入力のコードで、read N: int を read n: int のように書きます。名前の決まりは Python と同じです。
       </p>
+      {/* 「解説」を開く先（D-306） */}
+      <label className="settings-check">
+        <input
+          type="checkbox"
+          checked={draft.editorialInside}
+          onChange={(event) => onChange({ ...draft, editorialInside: event.target.checked })}
+        />
+        解説を IDE の中のブラウザで開く
+      </label>
+      <p className="settings-note">
+        「解説」を押すと、問題文の欄の「ブラウザ」に切り替えて開きます。「ブラウザ」で開いていたページは置き換わります（「←」で戻れます）。オフなら、既定のブラウザで開きます。
+      </p>
       {/* 予約したときの参加登録（D-302） */}
       <label className="settings-check">
         <input

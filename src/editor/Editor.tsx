@@ -173,11 +173,12 @@ const editorTheme = EditorView.theme(
       backgroundColor: "var(--debug-stopped-line)",
       backgroundImage: "none",
     },
-    // 上端に固定する行（D-293）。行番号の列（z-index 200）より上、候補などの窓（500）より下に重ねる
+    // 上端に固定する行（D-293）。行番号の列は .cm-scroller（z-index 0）の中で重なるので、0 より大きければその上に出る。
+    // エディタの外のもの（右クリックのメニュー 10・パンくずのメニュー 20・設定の画面 100）より下にする
     ".cm-sticky": {
       position: "absolute",
       left: "0",
-      zIndex: "210",
+      zIndex: "5",
       overflow: "hidden",
       backgroundColor: "var(--bg-base)",
       borderBottom: "1px solid var(--border)",

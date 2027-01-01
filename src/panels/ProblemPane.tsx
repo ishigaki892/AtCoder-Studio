@@ -11,6 +11,7 @@ import {
   loadProblem,
   loadProblemImages,
   makeInput,
+  editorialUrl,
   openEditorialPage,
   openProblemPage,
   type GeneratedInput,
@@ -248,6 +249,8 @@ type Props = {
   onMakeRandom: (id: ProblemId) => Promise<string>;
   // メモのある問題の「✎」を押したとき（サイドバーの「メモ」を開く。Phase 39。D-263）
   onOpenMemo: () => void;
+  // URL を、問題文の欄の「ブラウザ」で開くとき（D-306）
+  onOpenInside: (url: string) => void;
   // 問題文の欄の問題のいちばん新しい AC の時刻（UNIX 時間の秒。時刻が分からなければ 0。AC がなければ null）。
   // 経過時間を止める（Phase 42。D-266。数え始めたあとの AC だけ。B-1）
   acceptedAt: number | null;
@@ -265,6 +268,7 @@ function ProblemPane({
   onMark,
   onRetry,
   onOpenMemo,
+  onOpenInside,
   acceptedAt,
   folderBlocked,
   onRestart,
@@ -562,7 +566,11 @@ function ProblemPane({
         openPage(problemId);
         break;
       case "editorial":
-        openEditorialPage(problemId).catch(() => {});
+        if (settings.editorialInside) {
+          onOpenInside(editorialUrl(problemId));
+        } else {
+          openEditorialPage(problemId).catch(() => {});
+        }
         break;
       case "createProblem":
         void create(problemId);

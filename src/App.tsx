@@ -92,7 +92,7 @@ import {
 } from "./ipc/workspace";
 import BottomPanel, { type PanelTab } from "./panels/BottomPanel";
 import ProblemPane from "./panels/ProblemPane";
-import BrowserPane from "./panels/BrowserPane";
+import BrowserPane, { type BrowserRequest } from "./panels/BrowserPane";
 import ProblemSelector from "./panels/ProblemSelector";
 import ContestClock from "./panels/ContestClock";
 import VirtualClock from "./panels/VirtualClock";
@@ -608,6 +608,8 @@ function App() {
   // 問題文の欄のタブ（D-304）。「ブラウザ」は、初めて選んだときに作り、あとは残す
   const [problemTab, setProblemTab] = useState<"problem" | "browser">("problem");
   const [browserOpened, setBrowserOpened] = useState(false);
+  // 「ブラウザ」で開いてほしいページ（「解説」。D-306）。押すたびに新しいものにする
+  const [browserRequest, setBrowserRequest] = useState<BrowserRequest | null>(null);
   const [settingsSeq, setSettingsSeq] = useState(0);
   const settingsOpenRef = useRef(false);
   settingsOpenRef.current = settingsOpen;
@@ -909,6 +911,28 @@ function App() {
   const runningRef = useRef(false);
   // 保存している間に「停止」が押されたら true（保存の後に始めない）
   const stopRequestedRef = useRef(false);
+  // 今の実行。ended は終わったら解決する。inspecting は、判定を出し終えて検査している間（kp。D-295）。
+  // interrupted は、検査の途中で別の操作を始めたので止めたか（D-307）
+  const currentRunRef = useRef<{
+    target: Target;
+    inspecting: boolean;
+    interrupted: boolean;
+    cases: CaseResult[];
+    ended: Promise<void>;
+  } | null>(null);
+
+  // 検査を止めて、終わるのを待つ（D-307）。続けて次の操作を始めてよければ、止めた実行を返す。
+  // 検査の間でない・ほかの操作がもう待っているときは null
+  async function interruptInspection() {
+    const run = currentRunRef.current;
+    if (run === null || !run.inspecting || run.interrupted) {
+      return null;
+    }
+    run.interrupted = true;
+    // 停止の命令が、次に始めるものに届かないように、両方を待つ
+    await Promise.all([stopRun().catch(() => {}), run.ended]);
+    return runningRef.current ? null : run;
+  }
 
   // 「実行」「サンプルテスト」「ランダムテスト」「対話テスト」「デバッグ」ボタン（kind がどれか）。
   // 実行中は、押したボタンが「停止」なので、止める（D-009・D-013）。
@@ -918,27 +942,40 @@ function App() {
   // デバッグ（Phase 5 作業 2。D-146）は、dev でビルドして lldb-dap で動かす。出力と経過は実行ログに出す
   // profile（kp の行ごとの実行回数。Phase 53。D-290）は、profileInput の入力で測り、結果を main.kp のエディタに出す。
   // trace（watch の変数の移り変わり。D-291）も、profileInput の入力で動かし、結果を中央の「移り変わり」のタブに出す。
-  // debugCase は、デバッグの標準入力にするケース（テスト結果の「このケースをデバッグ」。D-146 2.4）
+  // debugCase は、デバッグの標準入力にするケース（テスト結果の「このケースをデバッグ」。D-146 2.4）。
+  // 検査の途中で別の操作を始めたので止まったときだけ true を返す（D-307）
   async function handleStart(
     kind: "run" | "test" | "check" | "random" | "interactive" | "complexity" | "profile" | "trace" | "debug",
     cases?: string[],
     debugCase?: string,
     profileInput: ProfileInput = { kind: "file" },
-  ) {
+  ): Promise<boolean> {
     const test =
       kind === "test" || kind === "check" || kind === "random" || kind === "interactive" || kind === "complexity";
-    if (runningRef.current) {
+    if (runningRef.current && !currentRunRef.current?.inspecting) {
       stopRequestedRef.current = true;
       void stopRun();
-      return;
+      return false;
     }
     // 一部のケースの再実行と、ケースを選んだデバッグは、その結果を出した対象で行う
     const runOn = cases || debugCase || profileInput.kind === "case" ? testTarget : target;
-    if (runState !== "idle" || !runOn || (cases && kind !== "test" && kind !== "check" && kind !== "interactive")) {
-      return;
+    if (!runOn || (cases && kind !== "test" && kind !== "check" && kind !== "interactive")) {
+      return false;
+    }
+    // 検査の間なら、検査を止めてから始める（D-307）
+    let before = testState?.cases ?? [];
+    if (runningRef.current) {
+      const stopped = await interruptInspection();
+      if (stopped === null) {
+        return false;
+      }
+      before = stopped.cases;
+    } else if (runState !== "idle" && runState !== "inspecting") {
+      // runState は押したときのもの。検査を止めたあとに続けて呼ばれたときは、"inspecting" のまま残っている
+      return false;
     }
     // 結果のケースの一覧（一部のケースの再実行では、前の結果に入れ替えていく）
-    let merged = cases ? (testState?.cases ?? []) : [];
+    let merged = cases ? before : [];
     runningRef.current = true;
     stopRequestedRef.current = false;
     setRunState(
@@ -964,7 +1001,7 @@ function App() {
     if (!(await tabs.saveAll()) || stopRequestedRef.current) {
       runningRef.current = false;
       setRunState("idle");
-      return;
+      return false;
     }
     // 実行回数は main.kp の行に出すので、開いて手前に出し、測るときの文書を覚えておく
     const profilePath = runOn.package === "" ? "main.kp" : `${runOn.package}/main.kp`;
@@ -978,14 +1015,14 @@ function App() {
       if (profileDoc === null || stopRequestedRef.current) {
         runningRef.current = false;
         setRunState("idle");
-        return;
+        return false;
       }
       // watch がどこにもなければ、ビルドせずに書き方を案内する
       if (kind === "trace" && !/\bwatch[ \t]+[A-Za-z_]/.test(profileDoc.toString())) {
         showTrace(profilePath, profileDoc, null);
         runningRef.current = false;
         setRunState("idle");
-        return;
+        return false;
       }
     }
     setRunLog([]);
@@ -1023,7 +1060,17 @@ function App() {
     // デバッグを始めると、デバッグコンソールを前に出す（D-146 2.8）
     setPanelTab(test ? "results" : kind === "debug" ? "debugConsole" : "log");
     setBottomPanel((current) => ({ ...current, visible: true }));
+    let end = () => {};
+    const ended = new Promise<void>((resolve) => {
+      end = resolve;
+    });
+    const run = { target: runOn, inspecting: false, interrupted: false, cases: merged, ended };
+    currentRunRef.current = run;
     const onEvent = (event: RunEvent) => {
+      // 次の実行が始まったあとに届いた、前の実行の知らせは使わない
+      if (currentRunRef.current !== run) {
+        return;
+      }
       if (event.type === "log") {
         setRunLog((log) => appendLog(log ?? [], event.kind, event.text));
       } else if (event.type === "diagnostics") {
@@ -1032,6 +1079,10 @@ function App() {
         setTestState((state) => state && { ...state, running: event.name });
       } else if (event.type === "inspecting") {
         const inspecting = { name: event.name };
+        if (runningRef.current) {
+          run.inspecting = true;
+          setRunState("inspecting");
+        }
         setTestState((state) => state && { ...state, running: null, inspecting });
       } else if (event.type === "complexityStep") {
         const step = event.step;
@@ -1060,6 +1111,7 @@ function App() {
         }
       } else if (event.type === "case") {
         merged = mergeCase(merged, event.result);
+        run.cases = merged;
         const next = merged;
         setTestState((state) => state && { ...state, running: null, cases: next });
       } else {
@@ -1138,6 +1190,7 @@ function App() {
       setRunLog((log) => appendLog(log ?? [], "info", `\n実行できませんでした：${String(e)}\n`));
     } finally {
       runningRef.current = false;
+      run.inspecting = false;
       setRunState("idle");
       if (kind === "debug") {
         debug.end();
@@ -1150,7 +1203,9 @@ function App() {
       );
       // 結果は Rust 側が履歴に残したので、読み直す
       void refreshHistory();
+      end();
     }
+    return run.interrupted;
   }
 
   // 「提出結果」を出す（右列・右下パネルを閉じていれば開き、「追跡」を出していれば「提出結果」に切り替える。D-182・D-253）
@@ -1189,13 +1244,23 @@ function App() {
   async function handleSubmit() {
     const runOn = target;
     const problem = currentProblem;
-    if (sendingRef.current || runningRef.current || !runOn || !problem || submitView.disabledReason !== null) {
+    if (sendingRef.current || !runOn || !problem || submitView.disabledReason !== null) {
       return;
+    }
+    // 検査の間なら、検査を止めて、出ている判定で進む（D-307）
+    let judged = false;
+    if (runningRef.current) {
+      const stopped = await interruptInspection();
+      if (stopped === null) {
+        return;
+      }
+      judged = stopped.target.package === runOn.package && stopped.target.bin === runOn.bin;
     }
     // 提出の前のサンプルテスト（D-162）。テスト結果のタブに出る。通ったかは Rust 側が実行履歴で確かめ、
     // 通っていなければ送らない（ケースがなければ、テストをせずに確認のダイアログを出す）。
-    // 前回のテストがすべて AC で、そのあと何も変わっていなければ省く（D-298）
-    const skipped = submitSettings.testBeforeSubmit && (await canSkipTest(runOn));
+    // 前回のテストがすべて AC で、そのあと何も変わっていなければ省く（D-298）。
+    // 検査を止めたときも省く（通っていなければ、Rust 側が "needsTest" を返す。検査で問題が見つかっていれば、確認のダイアログが出る）
+    const skipped = submitSettings.testBeforeSubmit && ((await canSkipTest(runOn)) || judged);
     if (submitSettings.testBeforeSubmit && !skipped && !(await testBeforeSubmit())) {
       return;
     }
@@ -1239,7 +1304,11 @@ function App() {
       setSubmitNotice({ kind: "error", message: "別の処理を実行中なので、提出しませんでした" });
       return false;
     }
-    await handleStart("test");
+    if (await handleStart("test")) {
+      showSubmissions();
+      setSubmitNotice({ kind: "error", message: "検査の途中で別の操作を始めたので、提出しませんでした" });
+      return false;
+    }
     if (stopRequestedRef.current) {
       showSubmissions();
       setSubmitNotice({ kind: "error", message: "サンプルテストを止めたので、提出しませんでした" });
@@ -1319,10 +1388,14 @@ function App() {
   // ローカル版の「コードをコピー」（D-280）。保存してから、提出と同じく 1 つのファイルにまとめたものをクリップボードに入れ、
   // まとめたものと注意を実行ログに出す。ブラウザは開かない
   async function handleCopySource() {
-    if (sendingRef.current || runningRef.current || copyPath === null) {
+    if (sendingRef.current || copyPath === null) {
       return;
     }
     const file = copyPath;
+    // 検査の間なら、検査を止めてから（D-307）
+    if (runningRef.current && (await interruptInspection()) === null) {
+      return;
+    }
     sendingRef.current = true;
     setSending(true);
     const say = (text: string) => {
@@ -2070,8 +2143,8 @@ function App() {
     } else if (command === "openFolder") {
       void handleOpenWorkspace();
     } else if (command === "run" || command === "test") {
-      // 待機中だけ始める。実行中は何もしない（D-101）
-      if (!runningRef.current) {
+      // 待機中だけ始める。実行中は何もしない（D-101）。検査の間は、検査を止めて始める（D-307）
+      if (!runningRef.current || currentRunRef.current?.inspecting) {
         void handleStart(command === "test" ? "test" : "run");
       }
     } else if (command === "stop") {
@@ -2088,7 +2161,10 @@ function App() {
         } else if (debug.view.phase === "running") {
           debug.step("pause");
         }
-      } else if (!runningRef.current && buttons.debug.disabledReason === null) {
+      } else if (
+        (!runningRef.current || currentRunRef.current?.inspecting) &&
+        buttons.debug.disabledReason === null
+      ) {
         void handleStart("debug");
       }
     } else if (command === "toggleBreakpoint") {
@@ -2729,7 +2805,7 @@ function App() {
           test={buttons.test}
           // 記録している間は、対象が変わっても「停止」を残す
           trace={target?.language === "kp" || runState === "tracing" ? buttons.trace : null}
-          stoppable={["running", "checking", "randomTesting", "interactiveTesting", "measuring", "profiling"].includes(runState)}
+          stoppable={["running", "inspecting", "checking", "randomTesting", "interactiveTesting", "measuring", "profiling"].includes(runState)}
           debug={buttons.debug}
           submit={submitView}
           submitHint={submitHint}
@@ -3010,7 +3086,7 @@ function App() {
               ))}
             </div>
           )}
-          {ONLINE && browserOpened && <BrowserPane active={problemTab === "browser"} problem={currentProblem} />}
+          {ONLINE && browserOpened && <BrowserPane active={problemTab === "browser"} problem={currentProblem} request={browserRequest} />}
           {ONLINE && <div className="problem-body" hidden={problemTab !== "problem"}><ProblemPane
             id={currentProblem}
             target={target}
@@ -3023,6 +3099,11 @@ function App() {
             onMark={changeMark}
             onRetry={changeRetry}
             acceptedAt={currentProblem !== null ? acceptedAtOf(currentProblem.task) : null}
+            onOpenInside={(url) => {
+              setBrowserRequest({ url });
+              setBrowserOpened(true);
+              setProblemTab("browser");
+            }}
             onOpenMemo={() => {
               setSidebarView("memo");
               setSidebar((current) => ({ ...current, visible: true }));

@@ -11,7 +11,7 @@ import {
   type BrowserPage,
   type BrowserPlace,
 } from "../ipc/browser";
-import type { ProblemId } from "../ipc/problem";
+import { editorialUrl, type ProblemId } from "../ipc/problem";
 
 // 重なったら、部品を隠すもの
 const OVERLAYS = ".settings-backdrop, .context-menu, .breadcrumb-menu, .cm-tooltip";
@@ -38,19 +38,27 @@ function placeOf(element: HTMLElement): BrowserPlace | null {
   return { x: rect.left, y: rect.top, width: rect.width, height: rect.height };
 }
 
+// 外から開いてほしいページ（D-306）。同じ URL でも、押すたびに別のものを渡す
+export type BrowserRequest = { url: string };
+
 type Props = {
   // 「ブラウザ」のタブを選んでいる
   active: boolean;
   problem: ProblemId | null;
+  request: BrowserRequest | null;
 };
 
-function BrowserPane({ active, problem }: Props) {
+function BrowserPane({ active, problem, request }: Props) {
   const areaRef = useRef<HTMLDivElement>(null);
   const [page, setPage] = useState<BrowserPage>({ url: "", title: "", loading: false });
   // 入力の途中の文字（null なら、開いているページの URL を出す）
   const [draft, setDraft] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
   const timer = useRef<ReturnType<typeof setTimeout> | null>(null);
+  // 部品ができたか。部品は、場所を初めて伝えたときにできる。それまでに頼まれた URL は waiting に置く（D-306）
+  const ready = useRef(false);
+  const waiting = useRef<string | null>(null);
+  const handled = useRef<BrowserRequest | null>(null);
 
   function stopTimer() {
     if (timer.current !== null) {
@@ -95,7 +103,17 @@ function BrowserPane({ active, problem }: Props) {
       }
       last = key;
       placeBrowser(place)
-        .then(setPage)
+        .then((page) => {
+          setPage(page);
+          if (place !== null) {
+            ready.current = true;
+            const url = waiting.current;
+            waiting.current = null;
+            if (url !== null) {
+              go(url);
+            }
+          }
+        })
         .catch((e) => setNotice(String(e)));
     };
     const later = () => {
@@ -142,11 +160,23 @@ function BrowserPane({ active, problem }: Props) {
     });
   }
 
+  useEffect(() => {
+    if (request === null || handled.current === request) {
+      return;
+    }
+    handled.current = request;
+    if (ready.current) {
+      go(request.url);
+    } else {
+      waiting.current = request.url;
+    }
+  }, [request]);
+
   const contest = problem && `https://atcoder.jp/contests/${problem.contest}`;
   const links: [string, string, string][] = problem
     ? [
         ["問題", "この問題の公式ページ", `${contest}/tasks/${problem.task}`],
-        ["解説", "この問題の解説", `${contest}/tasks/${problem.task}/editorial?lang=ja`],
+        ["解説", "この問題の解説", editorialUrl(problem)],
         ["提出一覧", "この問題のみんなの提出", `${contest}/submissions?f.Task=${problem.task}`],
       ]
     : [];

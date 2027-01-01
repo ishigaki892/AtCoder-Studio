@@ -52,6 +52,11 @@ export function openEditorialPage(id: ProblemId): Promise<void> {
   return invoke<void>("open_editorial_page", { ...id });
 }
 
+// 問題の解説の一覧の URL（Rust 側の problem.rs の editorial_url と同じ）。IDE の中のブラウザで開くときに使う（D-306）
+export function editorialUrl(id: ProblemId): string {
+  return `https://atcoder.jp/contests/${id.contest}/tasks/${id.task}/editorial?lang=ja`;
+}
+
 // パッケージで選んだ問題（D-117）。なければ null
 export function problemChoice(packagePath: string): Promise<ProblemId | null> {
   return invoke<ProblemId | null>("problem_choice", { package: packagePath });
